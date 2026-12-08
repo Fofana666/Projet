@@ -127,19 +127,90 @@ Dès que le stock passe en dessous, une alerte `Stock bas` est créée ; à zér
 **Rapports** → période 1 / 7 / 30 / 90 jours → **Imprimer** ou **Export CSV**.
 **Paramètres → Sauvegardes → Créer une sauvegarde** (à faire chaque semaine).
 
+## 11. Intelligence : prévoir et réapprovisionner
+Ouvrez l'écran **Intelligence** (menu de gauche, groupe Pilotage).
+
+| Onglet | À quoi ça sert |
+|---|---|
+| **📋 Briefing** | Le résumé du jour : ventes d'hier vs aujourd'hui, produits à commander, points à vérifier. Bouton **« Recevoir sur WhatsApp »** pour l'envoyer sur votre téléphone. |
+| **🛒 Réappro** | La liste d'achat : produit, stock actuel, ventes des 30 derniers jours, **rupture dans X jours**, **quantité à commander**, **coût** et **revenus attendus**. Bouton **Exporter** pour donner la liste au fournisseur. |
+| **📊 Analyse** | Anomalies (annulations répétées, remises, stock négatif, écarts d'inventaire, vieux crédits…) et fiche client (fidèle, à recouvrer). |
+| **💬 Assistant** | Posez une question en français : « combien de riz en stock ? », « quels produits commander ? », « combien de crédits clients ? ». |
+
+Réglez la **couverture** (nombre de jours de vente à garder d'avance, 14 par défaut) et la
+**marge de sécurité** (3 jours) dans **Paramètres → Intelligence**. Tout est calculé sur votre
+serveur : **pas d'abonnement, pas besoin d'Internet**.
+
+## 12. Le code propriétaire (protection anti-erreur)
+Quand un employé touche à quelque chose de sensible, une fenêtre s'ouvre :
+« *Correction de stock est réservé au propriétaire. Demandez-lui son code.* »
+
+1. L'employé vous appelle, vous lui dictez votre code (ou vous le tapez vous-même).
+2. L'opération se fait.
+3. Elle apparaît dans **Sécurité → Journal** : qui, quand, ancienne valeur → nouvelle valeur.
+
+**Réglages utiles** (écran **Sécurité** → onglet *Règles*) :
+- **Verrouillage employé** : laissez-le activé.
+- Ce qui exige votre code : produit, stock, annulation, réimpression, dépense au-dessus du plafond.
+- **Plafond de dépense employé** (5 000 FCFA par défaut).
+- **Durée de session employé** (8 h par défaut) : au-delà, le code est redemandé.
+
+⚠️ Ne donnez pas votre code « pour aller plus vite » : toutes ses actions porteraient votre nom
+et vous ne pourriez plus distinguer vos corrections des siennes.
+
+## 13. Installer sur le téléphone et sur l'ordinateur
+Aucun magasin d'applications, aucun fichier à télécharger : c'est une **application web installable**.
+
+**Android (Chrome)**
+1. Ouvrez l'adresse du serveur (ex. `http://192.168.1.10:3000` sur le même Wi-Fi).
+2. Menu **⋮** → *Ajouter à l'écran d'accueil* → **Installer**.
+
+**iPhone (Safari)**
+1. Ouvrez l'adresse dans **Safari** (pas Chrome).
+2. Bouton **Partager** ⤴ → *Sur l'écran d'accueil* → **Ajouter**.
+
+**Ordinateur (Chrome / Edge)**
+1. Ouvrez l'adresse du serveur.
+2. Cliquez sur l'icône **Installer** à droite de la barre d'adresse.
+
+L'écran **Sécurité → Installation** affiche la procédure et propose un bouton d'installation
+directe. Une fois installée, l'application s'ouvre en plein écran, avec son icône, et propose
+les raccourcis **Caisse**, **Alertes** et **IA**.
+
+> Le téléphone et l'ordinateur doivent pouvoir joindre **le serveur** (même Wi-Fi, ou adresse
+> publique). Les données ne sont pas stockées dans le téléphone : elles restent sur votre serveur.
+
+## 14. En cas d'erreur d'un employé
+1. **Sécurité → Journal** : retrouvez la ligne (date, nom, ancienne → nouvelle valeur).
+2. **Produits & stock** → sélectionnez l'article → **Ajuster le stock** ou **Modifier** :
+   en tant que propriétaire, la correction est immédiate et tracée à votre nom.
+3. Si une vente a été enregistrée à tort : **Ventes** → la vente → **Annuler** (le stock revient).
+4. Exportez le journal (**Exporter le journal**) si vous devez garder une preuve.
+
 ## Rôles et droits
+
+> **Règle d'or : un employé ne modifie jamais le logiciel.** S'il doit corriger une erreur
+> (prix, quantité, vente), le logiciel lui demande **votre code** et enregistre l'opération
+> dans le journal. Sans votre code, rien ne change.
+
 | Action | Propriétaire | Caissier | Magasinier |
 |---|---|---|---|
 | Encaisser | ✅ | ✅ | — |
 | Voir toutes les ventes | ✅ | jour même + les siennes | — |
-| Annuler une vente | ✅ | ✅ (PIN propriétaire si activé) | — |
-| Gérer produits & stock | ✅ | voir seulement | ✅ |
-| Réception / inventaire | ✅ | — | ✅ |
+| Consulter le stock | ✅ | ✅ | ✅ |
+| **Corriger un produit / un stock** | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
+| Réception de marchandise | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
+| Annuler une vente | ✅ | 🔑 **code propriétaire** | — |
+| Dépense au-dessus du plafond | ✅ | 🔑 **code propriétaire** | — |
+| Petite dépense (sous le plafond) | ✅ | ✅ | — |
 | Rapports & marges | ✅ | ventes du jour | stock |
+| Écran Intelligence | ✅ complet | ruptures / réappro | ruptures / réappro |
 | Clients & crédits | ✅ | ✅ | — |
-| Paramètres & équipe | ✅ | — | — |
+| Paramètres, équipe, journal d'audit | ✅ | — | — |
 | Alertes WhatsApp / SMS | ✅ | voir | voir |
 | Créer / gérer les boutiques | ✅ | — | — |
+
+🔑 = le code du propriétaire est demandé, l'action est tracée à son nom dans le journal.
 
 ## Bonnes pratiques
 - Enregistrez **votre vrai numéro** comme numéro du propriétaire (pas celui de la caisse).
@@ -148,5 +219,11 @@ Dès que le stock passe en dessous, une alerte `Stock bas` est créée ; à zér
   autorisations de l'équipe.
 - Le propriétaire garde l'application ouverte sur son téléphone (indicateur **Direct** vert).
 - Un **PIN par personne** : ainsi chaque vente est attribuée à son caissier.
+- Changez votre **code propriétaire** dès l'installation (Paramètres → Équipe) et ne le
+  communiquez à personne : c'est lui qui protège vos corrections.
+- Vérifiez le **journal de sécurité** une fois par semaine : les tentatives refusées sont
+  souvent le signe d'une mauvaise manipulation (ou d'un problème à régler).
+- Regardez l'écran **Intelligence** chaque matin : le briefing coûte 10 secondes et évite
+  les ruptures.
 - Activez « code propriétaire pour annuler » pour éviter les effacements de ventes.
 - Vérifiez la **valeur du stock** une fois par semaine : c'est de l'argent immobilisé.

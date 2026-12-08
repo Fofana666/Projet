@@ -649,3 +649,24 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
 @media (max-width: 860px) {
   .store-chip { display: none; }
 }
+
+/* --------------------- Intelligence & Sécurité ------------------ */
+.insight.success { background: color-mix(in srgb, var(--brand-500) 10%, transparent); border-left: 3px solid var(--brand-500); }
+.insight.info { background: color-mix(in srgb, var(--blue-500) 9%, transparent); border-left: 3px solid var(--blue-500); }
+.insight.warning { background: color-mix(in srgb, var(--amber-500) 13%, transparent); border-left: 3px solid var(--amber-500); }
+.insight.danger { background: color-mix(in srgb, var(--red-500) 11%, transparent); border-left: 3px solid var(--red-500); }
+
+.steps { display: grid; gap: 10px; }
+.steps .step { display: flex; gap: 10px; align-items: flex-start; font-size: .84rem; line-height: 1.5; }
+.steps .step .n {
+  width: 24px; height: 24px; flex: 0 0 24px; border-radius: 50%;
+  display: grid; place-items: center; font-size: .75rem; font-weight: 800;
+  background: var(--bg-soft); color: var(--brand-700);
+}
+
+/* Sur mobile, le tableau des prévisions reste lisible */
+@media (max-width: 720px) {
+  .hide-mobile { display: none !important; }
+  .chart { height: 108px; }
+  .chart-col .chart-bar { max-width: 12px; }
+}

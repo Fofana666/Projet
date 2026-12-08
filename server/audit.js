@@ -1,0 +1,100 @@
+import { getDb, uid, nowISO, save } from './store.js';
+
+/* =================================================================
+   Journal d'audit — qui a corrigé quoi, quand, avec quel PIN
+   -----------------------------------------------------------------
+   Toute action sensible (correction de stock, modification de
+   produit, annulation, réglage, gestion d'équipe…) est tracée de
+   façon immuable. Seul le propriétaire peut consulter ce journal.
+   ================================================================= */
+
+export const AUDIT_LABELS = {
+  product_create: 'Création de produit',
+  product_update: 'Modification de produit',
+  product_delete: 'Archivage de produit',
+  product_image: 'Photo de produit',
+  stock_adjust: 'Correction de stock',
+  sale_create: 'Vente encaissée',
+  sale_cancel: 'Annulation de vente',
+  purchase_create: 'Réception de marchandise',
+  expense_create: 'Dépense enregistrée',
+  settings_update: 'Modification des paramètres',
+  user_create: 'Création de compte',
+  user_update: 'Modification de compte',
+  user_delete: 'Suppression de compte',
+  store_create: 'Création de boutique',
+  store_update: 'Modification de boutique',
+  client_create: 'Création de client',
+  client_pay: 'Règlement client',
+  backup_create: 'Sauvegarde',
+  backup_restore: 'Restauration',
+  alert_test: 'Test d’alerte',
+  stock_guard: 'Tentative de vente au-delà du stock',
+  owner_pin_ok: 'Code propriétaire validé',
+  owner_pin_refused: 'Code propriétaire refusé',
+  login: 'Connexion',
+  login_failed: 'Échec de connexion',
+};
+
+/**
+ * Enregistre une entrée d'audit.
+ * @param {object} opts
+ * @param {string} opts.action      clé de AUDIT_LABELS
+ * @param {object} [opts.actor]     utilisateur (req.user)
+ * @param {string} [opts.storeId]   boutique concernée
+ * @param {string} [opts.target]    id de l'objet modifié
+ * @param {string} [opts.label]     libellé lisible (nom du produit…)
+ * @param {object} [opts.before]    état avant
+ * @param {object} [opts.after]     état après
+ * @param {string} [opts.reason]    motif saisi
+ * @param {boolean} [opts.ownerAuthorized] correction validée par le PIN du propriétaire
+ */
+export function audit({
+  action,
+  actor = null,
+  storeId = '',
+  target = '',
+  label = '',
+  before = null,
+  after = null,
+  reason = '',
+  ownerAuthorized = false,
+  severity = 'info',
+} = {}) {
+  const db = getDb();
+  const entry = {
+    id: uid('aud_'),
+    action,
+    actionLabel: AUDIT_LABELS[action] || action,
+    actorId: actor?.id || '',
+    actorName: actor?.name || 'Système',
+    actorRole: actor?.role || 'system',
+    storeId: storeId || db.meta.currentStoreId || '',
+    target,
+    label,
+    before,
+    after,
+    reason,
+    ownerAuthorized: !!ownerAuthorized,
+    severity,
+    createdAt: nowISO(),
+  };
+  db.audit = db.audit || [];
+  db.audit.unshift(entry);
+  if (db.audit.length > 3000) db.audit.length = 3000;
+  save();
+  return entry;
+}
+
+/** Différences lisibles entre deux états (pour l'écran d'audit) */
+export function diffFields(before = {}, after = {}, fields = []) {
+  const out = [];
+  for (const f of fields) {
+    const a = before?.[f];
+    const b = after?.[f];
+    if (a === undefined && b === undefined) continue;
+    if (String(a ?? '') === String(b ?? '')) continue;
+    out.push({ field: f, before: a ?? '', after: b ?? '' });
+  }
+  return out;
+}

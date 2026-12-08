@@ -15,6 +15,11 @@ import {
 import {
   hashPin, verifyPin, issueToken, readToken, can, createUser, publicUser, ROLES,
 } from './auth.js';
+import { audit, diffFields, AUDIT_LABELS } from './audit.js';
+import {
+  aiOverview, reorderPlan, detectAnomalies, rhythmAnalysis, clientLoyalty,
+  buildBriefing, answerQuestion, askGenerative, forecastDemand,
+} from './ai.js';
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
@@ -80,18 +85,25 @@ const fail = (status, message, extra) => { throw new ApiError(status, message, e
 
 function wrap(handler) {
   return (req, res, next) => {
-    try {
-      handler(req, res, next);
-    } catch (err) {
+    const onError = (err) => {
+      if (res.headersSent) return;
       if (err instanceof ApiError) {
         return res.status(err.status).json({ error: err.message, ...err.extra });
       }
       // Erreurs métier levées avec un statut (ex. validation d'un nom ou d'un PIN)
       if (err?.status && Number.isInteger(err.status) && err.status < 500) {
-        return res.status(err.status).json({ error: err.message });
+        return res.status(err.status).json({ error: err.message, ...(err.data || err.extra || {}) });
       }
       console.error('Erreur API :', err);
       res.status(500).json({ error: 'Erreur interne du serveur' });
+    };
+    try {
+      // Les routes asynchrones doivent être attendues, sinon une erreur métier
+      // (code propriétaire refusé…) ferait tomber le serveur au lieu de répondre.
+      const result = handler(req, res, next);
+      if (result && typeof result.then === 'function') result.catch(onError);
+    } catch (err) {
+      onError(err);
     }
   };
 }
@@ -126,6 +138,46 @@ function requirePerm(perm) {
 }
 
 const userLabel = (u) => (u ? u.name : 'Système');
+const cur0 = () => getDb().settings.currency || 'FCFA';
+
+/* ------------------------------------------------------------------ */
+/*  Verrouillage : seul le propriétaire corrige le logiciel            */
+/* ------------------------------------------------------------------ */
+/**
+ * Contrôle qu'une modification sensible est autorisée.
+ * - Le propriétaire agit librement (et son action est tracée).
+ * - Un employé doit fournir le code PIN du propriétaire : la correction
+ *   est alors attribuée au propriétaire dans le journal d'audit.
+ */
+function ownerAuthorization(req, { action, pin, always = false } = {}) {
+  const db = getDb();
+  const user = req.user;
+  const locked = db.settings.employeeLock !== false || always;
+  if (user.role === 'owner') return { authorized: true, byOwner: true, actor: user };
+  if (!locked) return { authorized: true, byOwner: false, actor: user };
+
+  const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+  if (!owner) fail(400, 'Aucun propriétaire actif : contactez l’administrateur');
+  const code = String(pin || '').trim();
+  if (!code) {
+    fail(403, 'Action réservée au propriétaire : saisissez son code PIN pour corriger.', {
+      needsOwnerPin: true,
+      action,
+      actionLabel: AUDIT_LABELS[action] || action,
+    });
+  }
+  if (!verifyPin(code, owner.pinHash)) {
+    audit({
+      action: `${action}_denied`,
+      actor: user,
+      label: `Tentative refusée : ${AUDIT_LABELS[action] || action}`,
+      reason: 'Code PIN propriétaire incorrect',
+      severity: 'danger',
+    });
+    fail(403, 'Code du propriétaire incorrect');
+  }
+  return { authorized: true, byOwner: false, actor: owner, delegatedTo: user };
+}
 
 /* ------------------------------------------------------------------ */
 /*  Périmètre boutique (multi-boutiques)                               */
@@ -315,6 +367,13 @@ app.post('/api/auth/login', wrap((req, res) => {
     (u) => u.name.toLowerCase() === String(name).trim().toLowerCase(),
   );
   if (!user || user.active === false || !verifyPin(pin, user.pinHash)) {
+    audit({
+      action: 'login_failed',
+      actor: null,
+      label: `Tentative de connexion refusée (${String(name).slice(0, 40)})`,
+      reason: 'Nom ou code PIN incorrect',
+      severity: 'warning',
+    });
     fail(401, 'Nom ou code PIN incorrect');
   }
   user.lastLoginAt = nowISO();
@@ -323,6 +382,12 @@ app.post('/api/auth/login', wrap((req, res) => {
     user.activeStoreId = allowedStores[0]?.id || '';
   }
   save();
+  audit({
+    action: 'login',
+    actor: user,
+    storeId: user.activeStoreId || '',
+    label: `${user.name} s’est connecté(e)`,
+  });
   if (db.settings.notifyOnLogin && user.role !== 'owner') {
     notify({
       type: 'login',
@@ -471,8 +536,9 @@ app.get('/api/products/lookup/:code', requireAuth, requirePerm('products.view'),
   res.json(productOut(p, req));
 }));
 
-app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
+app.post('/api/products', requireAuth, requirePerm('products.view'), wrap((req, res) => {
   const db = getDb();
+  ownerAuthorization(req, { action: 'product_create', pin: req.body?.ownerPin });
   const b = req.body || {};
   const name = String(b.name || '').trim();
   if (name.length < 2) fail(400, 'Le nom du produit est trop court');
@@ -511,10 +577,12 @@ app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req
   res.status(201).json(productOut(product, req));
 }));
 
-app.put('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
+app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((req, res) => {
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
   const b = req.body || {};
+  const authz = ownerAuthorization(req, { action: 'product_update', pin: b.ownerPin });
+  const snapshot = { name: p.name, price: p.price, cost: p.cost, stock: p.stock, unit: p.unit };
   for (const key of ['name', 'sku', 'barcode', 'categoryId', 'unit', 'supplierId']) {
     if (b[key] !== undefined) p[key] = String(b[key]);
   }
@@ -537,6 +605,17 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((
   }
   p.updatedAt = nowISO();
   save();
+  audit({
+    action: 'product_update',
+    actor: authz.delegatedTo || authz.actor,
+    storeId: p.storeId,
+    target: p.id,
+    label: p.name,
+    before: snapshot,
+    after: { name: p.name, price: p.price, cost: p.cost, stock: p.stock, unit: p.unit },
+    ownerAuthorized: authz.byOwner || !!b.ownerPin,
+    reason: b.reason || '',
+  });
   res.json(productOut(p, req));
 }));
 
@@ -581,23 +660,48 @@ app.get('/api/public/product-image/:id.png', (req, res) => {
   return res.redirect(p.image);
 });
 
-app.delete('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
+app.delete('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((req, res) => {
   const db = getDb();
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
+  const authz = ownerAuthorization(req, { action: 'product_delete', pin: req.body?.ownerPin || req.query?.ownerPin });
   p.active = false;
   p.archivedAt = nowISO();
   save();
+  audit({
+    action: 'product_delete',
+    actor: authz.delegatedTo || authz.actor,
+    storeId: p.storeId,
+    target: p.id,
+    label: p.name,
+    ownerAuthorized: authz.byOwner || !!req.body?.ownerPin,
+  });
   res.json({ ok: true, archived: true });
 }));
 
 /* Ajustement de stock / inventaire */
-app.post('/api/stock/adjust', requireAuth, requirePerm('stock.manage'), wrap((req, res) => {
+app.post('/api/stock/adjust', requireAuth, requirePerm('stock.view'), wrap((req, res) => {
   const { productId, newQty, reason } = req.body || {};
   const p = productById(productId);
   if (!p) fail(404, 'Produit introuvable');
+  const authz = ownerAuthorization(req, {
+    action: 'stock_adjust',
+    pin: req.body?.ownerPin,
+    always: !!getDb().settings.requirePinForStockAdjust,
+  });
   const mv = setStock({
-    productId, newQty, reason: reason || 'Inventaire', actor: userLabel(req.user),
+    productId, newQty, reason: reason || 'Inventaire', actor: userLabel(authz.delegatedTo || authz.actor),
+  });
+  audit({
+    action: 'stock_adjust',
+    actor: authz.delegatedTo || authz.actor,
+    storeId: p.storeId,
+    target: p.id,
+    label: p.name,
+    before: { stock: mv.before },
+    after: { stock: mv.after },
+    reason: reason || 'Inventaire',
+    ownerAuthorized: authz.byOwner || !!req.body?.ownerPin,
   });
   notify({
     type: 'inventory',
@@ -829,6 +933,15 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
     createdAt: nowISO(),
   };
   db.sales.unshift(sale);
+  audit({
+    action: 'sale_create',
+    actor: req.user,
+    storeId: sale.storeId,
+    target: sale.id,
+    label: `Vente ${sale.number} · ${money(total, cur0())}`,
+    after: { total, paid, due: total - paid },
+    severity: 'info',
+  });
   for (const it of items) {
     addMovement({
       productId: it.productId,
@@ -978,15 +1091,12 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
   const sale = db.sales.find((s) => s.id === req.params.id);
   if (!sale) fail(404, 'Vente introuvable');
   if (sale.cancelled) fail(400, 'Vente déjà annulée');
-  if (!can(req.user, 'sales.cancel.any') && !can(req.user, 'sales.cancel')) {
-    fail(403, 'Action non autorisée');
-  }
-  if (db.settings.requirePinForCancel && !can(req.user, '*')) {
-    const owner = db.users.find((u) => u.role === 'owner');
-    if (!verifyPin(req.body?.ownerPin || '', owner?.pinHash)) {
-      fail(403, 'Le code du propriétaire est requis pour annuler une vente');
-    }
-  }
+  /* Annulation = correction du logiciel : validation du propriétaire, tracée. */
+  const authz = ownerAuthorization(req, {
+    action: 'sale_cancel',
+    pin: req.body?.ownerPin,
+    always: db.settings.requirePinForCancel !== false,
+  });
   sale.cancelled = true;
   sale.cancelledAt = nowISO();
   sale.cancelledBy = req.user.name;
@@ -1002,6 +1112,18 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
     });
   }
   save();
+  audit({
+    action: 'sale_cancel',
+    actor: authz.delegatedTo || authz.actor,
+    storeId: sale.storeId,
+    target: sale.id,
+    label: `Vente ${sale.number}`,
+    before: { total: sale.total, paid: sale.paid },
+    after: { cancelled: true },
+    reason: sale.cancelReason,
+    ownerAuthorized: authz.byOwner || !!req.body?.ownerPin,
+    severity: 'warning',
+  });
   notify({
     type: 'cancel',
     title: `Vente annulée — ${sale.number}`,
@@ -1034,6 +1156,8 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
 app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((req, res) => {
   const db = getDb();
   const b = req.body || {};
+  /* Réception de marchandise = modification du stock : validation du propriétaire */
+  const authz = ownerAuthorization(req, { action: 'stock_adjust', pin: b.ownerPin });
   const items = [];
   for (const raw of Array.isArray(b.items) ? b.items : []) {
     const p = productById(raw.productId);
@@ -1072,6 +1196,17 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((r
     });
   }
   save();
+  audit({
+    action: 'stock_adjust',
+    actor: authz.delegatedTo || authz.actor,
+    storeId: purchase.storeId,
+    target: purchase.id,
+    label: `Réception ${purchase.number}`,
+    before: { stock: null },
+    after: { items: items.map((it) => `${it.name} +${it.qty}`).join(', ') },
+    reason: 'Réception de marchandise',
+    ownerAuthorized: authz.byOwner || !!b.ownerPin,
+  });
   notify({
     type: 'purchase',
     title: `Réception ${purchase.number}`,
@@ -1116,6 +1251,14 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
   const amount = Number(req.body?.amount || 0);
   if (!label) fail(400, 'Libellé requis');
   if (!(amount > 0)) fail(400, 'Montant invalide');
+  /* Un employé ne peut enregistrer une dépense qu'en dessous du plafond
+     (ou avec le code du propriétaire) */
+  if (req.user.role !== 'owner') {
+    const cap = Number(db.settings.maxExpenseEmployee || 0);
+    if (db.settings.requirePinForExpense && cap > 0 && amount > cap) {
+      ownerAuthorization(req, { action: 'expense_create', pin: req.body?.ownerPin, always: true });
+    }
+  }
   const expense = {
     id: uid('exp_'),
     storeId: writeStore(req)?.id || '',
@@ -1551,6 +1694,32 @@ app.get('/api/notifications/:id/link', requireAuth, wrap((req, res) => {
   });
 }));
 
+/* Alerte libre envoyée par un employé (ex. stock insuffisant en caisse).
+   Contenu encadré : jamais de modification, seulement une information au propriétaire. */
+app.post('/api/alerts/manual', requireAuth, wrap(async (req, res) => {
+  const s = getDb().settings;
+  const raw = String(req.body?.message || '').trim().slice(0, 800);
+  if (!raw) fail(400, 'Message vide');
+  const isOwner = req.user.role === 'owner';
+  const label = userLabel(req.user);
+  const message = `🔔 SIGNALEMENT — ${s.businessName}\n\n${raw}\n\n👤 Signalé par : ${label} (${req.user.role})\n`
+    + `🗓️ ${new Date().toLocaleString('fr-FR')}`;
+  const entry = await queueAlert({
+    type: String(req.body?.type || 'info').slice(0, 20),
+    message,
+    shortMessage: raw.slice(0, 140),
+    meta: { manual: true, from: label, ownerRequested: isOwner },
+  });
+  audit({
+    action: 'stock_guard',
+    actor: req.user,
+    label: raw.split('\n')[0].slice(0, 120),
+    reason: 'Signalement envoyé au propriétaire',
+    severity: 'warning',
+  });
+  res.status(201).json({ ok: true, entry: entry || null, queued: !!entry });
+}));
+
 app.post('/api/alerts/test', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
   const s = getDb().settings;
   if (!s.ownerPhone) fail(400, 'Renseignez d’abord le numéro du propriétaire');
@@ -1772,6 +1941,244 @@ app.get('/api/print/thermal/:saleId', requireAuth, wrap((req, res) => {
 }));
 
 /* ------------------------------------------------------------------ */
+/*  Intelligence (prévisions, réappro, anomalies, assistant)           */
+/* ------------------------------------------------------------------ */
+const aiScope = (req) => scopeOf(req).id;
+
+/**
+ * Un employé n'a pas à voir les marges, le capital immobilisé ni les dettes
+ * des clients : son écran IA se limite à ce qui l'aide à vendre et à ranger.
+ */
+function sanitizeAiForStaff(req, data) {
+  if (req.user?.role === 'owner') return data;
+  const strip = (r) => ({ ...r, marginPct: null, capital: null, suggestedCost: null, cost: null });
+  const plan = {
+    ...data.plan,
+    rows: data.plan.rows.map(strip),
+    toOrder: data.plan.toOrder.map(strip),
+    deadStock: [],
+    deadCapital: 0,
+    investment: 0,
+    potentialRevenue: 0,
+  };
+  return {
+    ...data,
+    briefing: {
+      ...data.briefing,
+      text: 'Le briefing détaillé (recettes, marges, crédits) est réservé au propriétaire.\n'
+        + `À traiter aujourd'hui : ${data.plan.alerts.length} produit(s) à réapprovisionner.`,
+      due: 0,
+      stockValue: 0,
+      yesterdayRevenue: 0,
+    },
+    plan,
+    anomalies: data.anomalies.filter((a) => a.code === 'negative_stock' || a.code === 'inventory_gap'),
+    clients: [],
+    metrics: {
+      ...data.metrics,
+      deadCapital: 0,
+      last30Revenue: 0,
+      weekForecastRevenue: 0,
+    },
+  };
+}
+
+app.get('/api/ai/overview', requireAuth, wrap((req, res) => {
+  const data = aiOverview(aiScope(req));
+  res.json(sanitizeAiForStaff(req, data));
+}));
+
+app.get('/api/ai/forecast', requireAuth, wrap((req, res) => {
+  const data = reorderPlan(aiScope(req));
+  res.json({
+    generatedAt: data.generatedAt,
+    currency: data.currency,
+    horizonDays: data.horizonDays,
+    rows: data.rows,
+    investment: data.investment,
+    potentialRevenue: data.potentialRevenue,
+  });
+}));
+
+app.get('/api/ai/reorder', requireAuth, wrap((req, res) => {
+  res.json(reorderPlan(aiScope(req)));
+}));
+
+app.get('/api/ai/anomalies', requireAuth, wrap((req, res) => {
+  const days = Math.min(Math.max(Number(req.query.days || 14), 1), 120);
+  res.json({ days, anomalies: detectAnomalies(aiScope(req), days), generatedAt: nowISO() });
+}));
+
+app.get('/api/ai/rhythm', requireAuth, wrap((req, res) => {
+  res.json(rhythmAnalysis(aiScope(req)));
+}));
+
+app.get('/api/ai/clients', requireAuth, wrap((req, res) => {
+  res.json({ clients: clientLoyalty(aiScope(req)) });
+}));
+
+app.get('/api/ai/briefing', requireAuth, wrap((req, res) => {
+  if (!can(req.user, 'reports.view')) fail(403, 'Réservé au propriétaire');
+  res.json(buildBriefing(aiScope(req)));
+}));
+
+/* Envoi du briefing par WhatsApp (bouton « recevoir le résumé ») */
+app.post('/api/ai/briefing/send', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  const summary = buildBriefing(aiScope(req));
+  const entry = await queueAlert({
+    type: 'info',
+    message: `📊 RÉSUMÉ DU JOUR — ${db.settings.businessName}\n\n${summary.text}`,
+    shortMessage: `Résumé : ${summary.todayRevenue} ${summary.currency} aujourd'hui, ${summary.alerts} produit(s) à commander.`,
+    meta: { amount: 0, summary: true },
+  });
+  if (!entry) fail(400, 'Activez WhatsApp/SMS et vérifiez le numéro du propriétaire');
+  res.status(201).json({
+    ok: true,
+    entry,
+    whatsapp: whatsappLink({ phone: db.settings.ownerPhone, message: entry.message }),
+  });
+}));
+
+/* Assistant en langage naturel */
+app.post('/api/ai/ask', requireAuth, wrap(async (req, res) => {
+  const question = String(req.body?.question || '').slice(0, 500);
+  if (!question.trim()) fail(400, 'Posez une question');
+  const scope = aiScope(req);
+  const local = answerQuestion(question, scope);
+  const db = getDb();
+
+  /* Un employé ne voit que les réponses de caisse (pas les marges ni les crédits) */
+  if (!can(req.user, 'reports.view')) {
+    const allowed = /stock|reste|rupture|commander|reappro|produit/i.test(question);
+    if (!allowed) {
+      fail(403, 'Les questions financières sont réservées au propriétaire');
+    }
+  }
+
+  let provider = 'local';
+  let answer = local.answer;
+  if (db.settings.aiProvider === 'openai' && db.settings.aiApiKey) {
+    const plan = reorderPlan(scope);
+    const context = [
+      `Chiffre d'affaires du jour : ${buildBriefing(scope).todayRevenue}`,
+      `Produits à commander : ${plan.toOrder.slice(0, 8).map((p) => `${p.name} x${p.suggestedQty}`).join(', ') || 'aucun'}`,
+      `Ruptures : ${plan.alerts.filter((p) => p.urgency === 'rupture').map((p) => p.name).join(', ') || 'aucune'}`,
+      `Réponse locale calculée : ${local.answer}`,
+    ].join('\n');
+    const gen = await askGenerative(question, context, db.settings);
+    if (gen) {
+      provider = 'openai';
+      answer = gen;
+    }
+  }
+  res.json({ question, answer, provider, data: local.data || null, at: nowISO() });
+}));
+
+app.put('/api/ai/settings', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
+  const b = req.body || {};
+  if (b.aiEnabled !== undefined) db.settings.aiEnabled = !!b.aiEnabled;
+  if (b.aiProvider !== undefined && ['local', 'openai'].includes(b.aiProvider)) {
+    db.settings.aiProvider = b.aiProvider;
+  }
+  for (const k of ['aiApiKey', 'aiModel', 'aiBaseUrl']) {
+    if (b[k] !== undefined) db.settings[k] = String(b[k]).slice(0, 300);
+  }
+  for (const k of ['aiCoverageDays', 'aiSafetyDays']) {
+    if (b[k] !== undefined) db.settings[k] = Math.max(0, Math.min(180, Number(b[k]) || 0));
+  }
+  if (b.aiBriefingHour !== undefined) {
+    const m = String(b.aiBriefingHour).match(/^(\d{1,2}):(\d{2})$/);
+    if (m) db.settings.aiBriefingHour = `${String(Math.min(23, Number(m[1]))).padStart(2, '0')}:${m[2]}`;
+  }
+  if (b.aiBriefingEnabled !== undefined) db.settings.aiBriefingEnabled = !!b.aiBriefingEnabled;
+  if (b.aiAutoSend !== undefined) db.settings.aiBriefingEnabled = !!b.aiAutoSend;
+  save();
+  res.json({
+    aiEnabled: db.settings.aiEnabled,
+    aiProvider: db.settings.aiProvider,
+    aiCoverageDays: db.settings.aiCoverageDays,
+    aiSafetyDays: db.settings.aiSafetyDays,
+    hasKey: !!db.settings.aiApiKey,
+  });
+}));
+
+app.post('/api/ai/test', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  if (db.settings.aiProvider !== 'openai' || !db.settings.aiApiKey) {
+    return res.json({ ok: true, provider: 'local', message: 'Moteur local actif (hors ligne, gratuit).' });
+  }
+  const text = await askGenerative(
+    'Réponds simplement : « connexion OK ».',
+    `Boutique ${db.settings.businessName}`,
+    db.settings,
+  );
+  if (!text) fail(502, 'Connexion au fournisseur IA refusée (clé, modèle ou réseau)');
+  return res.json({ ok: true, provider: 'openai', message: text });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Journal d'audit (propriétaire uniquement)                          */
+/* ------------------------------------------------------------------ */
+app.get('/api/audit', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
+  const scope = scopeOf(req);
+  const limit = Math.min(Number(req.query.limit || 200), 1000);
+  const actions = String(req.query.actions || '').split(',').filter(Boolean);
+  let rows = db.audit.filter((a) => !scope.id || !a.storeId || a.storeId === scope.id);
+  if (actions.length) rows = rows.filter((a) => actions.includes(a.action));
+  if (req.query.actor) rows = rows.filter((a) => a.actorId === req.query.actor);
+  res.json({
+    entries: rows.slice(0, limit),
+    total: rows.length,
+    labels: AUDIT_LABELS,
+    actors: [...new Map(db.audit.map((a) => [a.actorId, { id: a.actorId, name: a.actorName, role: a.actorRole }])).values()],
+  });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  État du verrouillage des employés                                  */
+/* ------------------------------------------------------------------ */
+app.get('/api/security/state', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const s = db.settings;
+  const isOwner = req.user.role === 'owner';
+  res.json({
+    role: req.user.role,
+    isOwner,
+    canEditSoftware: isOwner,
+    locked: s.employeeLock !== false,
+    rules: {
+      productEdit: s.requirePinForProductEdit !== false,
+      stockAdjust: s.requirePinForStockAdjust !== false,
+      expensePin: s.requirePinForExpense !== false,
+      maxExpenseEmployee: Number(s.maxExpenseEmployee || 0),
+      cancel: s.requirePinForCancel !== false,
+      reprint: !!s.requirePinForReprint,
+    },
+    auditSize: (db.audit || []).length,
+    lastAudit: db.audit?.[0]?.createdAt || null,
+  });
+}));
+
+/* Vérification du code propriétaire (utilisée par les écrans de correction) */
+app.post('/api/security/verify-owner', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+  if (!owner) fail(400, 'Aucun propriétaire actif');
+  const ok = verifyPin(String(req.body?.pin || ''), owner.pinHash);
+  audit({
+    action: ok ? 'owner_pin_ok' : 'owner_pin_refused',
+    actor: req.user,
+    label: ok ? 'Code propriétaire validé' : 'Code propriétaire refusé',
+    severity: ok ? 'info' : 'danger',
+  });
+  if (!ok) fail(403, 'Code du propriétaire incorrect');
+  res.json({ ok: true, owner: { id: owner.id, name: owner.name } });
+}));
+
+/* ------------------------------------------------------------------ */
 /*  Paramètres & utilisateurs                                          */
 /* ------------------------------------------------------------------ */
 app.get('/api/settings', requireAuth, wrap((req, res) => {
@@ -1790,11 +2197,17 @@ app.get('/api/settings', requireAuth, wrap((req, res) => {
 app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
   const db = getDb();
   const allowed = Object.keys(defaultSettings());
-  const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate', 'dailyReportHour'];
+  const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency };
+  const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
+    'dailyReportHour', 'aiCoverageDays', 'aiSafetyDays', 'aiBriefingHour', 'aiBriefingEnabled',
+    'maxExpenseEmployee',
+    'employeeSessionHours', 'thermalCopies'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
-    'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour'];
+    'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour',
+    'aiEnabled', 'employeeLock', 'requirePinForStockAdjust', 'requirePinForProductEdit',
+    'requirePinForExpense', 'requirePinForReprint'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
     if (!isValidPhone(req.body.ownerPhone, country)) {
@@ -1811,6 +2224,14 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     else db.settings[key] = String(req.body[key]).slice(0, 400);
   }
   save({ immediate: true });
+  audit({
+    action: 'settings_update',
+    actor: req.user,
+    label: 'Paramètres du logiciel',
+    before: beforeSnapshot,
+    after: Object.fromEntries(Object.keys(req.body || {}).slice(0, 12).map((k) => [k, db.settings[k]])),
+    reason: req.body?.reason || '',
+  });
   res.json(db.settings);
 }));
 
@@ -1841,6 +2262,13 @@ app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap((req, res)
   user.storeIds = wanted;
   user.activeStoreId = wanted[0] || '';
   save();
+  audit({
+    action: 'user_create',
+    actor: req.user,
+    target: user.id,
+    label: `${user.name} (${ROLES[user.role]?.label || user.role})`,
+    after: { role: user.role, storeIds: wanted },
+  });
   notify({
     type: 'info',
     title: 'Nouvel utilisateur',
@@ -1901,6 +2329,13 @@ app.delete('/api/users/:id', requireAuth, requirePerm('users.manage'), wrap((req
   }
   db.users = db.users.filter((u) => u.id !== user.id);
   save();
+  audit({
+    action: 'user_delete',
+    actor: req.user,
+    target: user.id,
+    label: user.name,
+    severity: 'warning',
+  });
   res.json({ ok: true });
 }));
 
@@ -1930,6 +2365,61 @@ app.get('/api/export', requireAuth, requirePerm('reports.view'), wrap((req, res)
 /* ------------------------------------------------------------------ */
 /*  Fichiers statiques + SPA                                          */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/*  Installation sur téléphone / ordinateur (PWA)                      */
+/* ------------------------------------------------------------------ */
+app.get('/manifest.webmanifest', (req, res) => {
+  const db = getDb();
+  const name = db.settings.businessName || 'GestiStock';
+  res.type('application/manifest+json').send(JSON.stringify({
+    name: `${name} — GestiStock`,
+    short_name: 'GestiStock',
+    description: 'Gestion de stock, caisse et alertes en direct pour votre commerce.',
+    start_url: '/?source=pwa',
+    scope: '/',
+    display: 'standalone',
+    orientation: 'portrait-primary',
+    background_color: '#f6f7f9',
+    theme_color: '#0f766e',
+    lang: 'fr',
+    categories: ['business', 'productivity', 'finance'],
+    icons: [
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+    shortcuts: [
+      { name: 'Caisse', short_name: 'Caisse', url: '/?view=pos', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'Notifications', short_name: 'Alertes', url: '/?view=notifications', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+      { name: 'Intelligence', short_name: 'IA', url: '/?view=ai', icons: [{ src: '/icons/icon-192.png', sizes: '192x192' }] },
+    ],
+  }));
+});
+
+app.get('/sw.js', (req, res) => {
+  res.type('application/javascript').sendFile(path.join(PUBLIC_DIR, 'sw.js'));
+});
+
+/* Icônes générées à la volée (aucun fichier binaire à maintenir) */
+app.get('/icons/:size.png', (req, res) => {
+  const size = Math.min(1024, Math.max(48, Number(String(req.params.size).replace('\D', '')) || 192));
+  const maskable = String(req.params.size).includes('maskable');
+  const pad = maskable ? size * 0.16 : 0;
+  const inner = size - pad * 2;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#064e3b"/>
+    </linearGradient></defs>
+    <rect width="${size}" height="${size}" rx="${maskable ? 0 : size * 0.22}" fill="url(#g)"/>
+    <g transform="translate(${pad + inner * 0.14} ${pad + inner * 0.14}) scale(${(inner * 0.72) / 100})">
+      <path d="M50 6 L92 28 L92 72 L50 94 L8 72 L8 28 Z" fill="rgba(255,255,255,.16)" stroke="#fff" stroke-width="5" stroke-linejoin="round"/>
+      <path d="M8 28 L50 50 L92 28 M50 50 L50 94" stroke="#fff" stroke-width="5" fill="none" stroke-linejoin="round"/>
+      <circle cx="72" cy="30" r="9" fill="#fbbf24"/>
+    </g>
+  </svg>`;
+  res.type('image/svg+xml').set('Cache-Control', 'public, max-age=86400').send(svg);
+});
+
 const PUBLIC_DIR = path.join(ROOT, 'public');
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true }));
 app.get('*', (req, res, next) => {
@@ -1949,7 +2439,50 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Erreur serveur' });
 });
 
+/* ------------------------------------------------------------------ */
+/*  Briefing automatique du matin                                      */
+/*  À l'heure choisie (aiBriefingHour), le propriétaire reçoit le      */
+/*  résumé du jour sur WhatsApp/SMS. Aucun doublon dans la journée.    */
+/* ------------------------------------------------------------------ */
+const BRIEFING_KEY = 'lastBriefingDay';
+
+async function sendDailyBriefingIfDue() {
+  const db = getDb();
+  const s = db.settings;
+  if (s.aiEnabled === false || !s.aiBriefingEnabled) return;
+  if (!s.ownerPhone || s.alertsChannel === 'app') return;
+  const raw = s.aiBriefingHour;
+  const [hh, mm] = (typeof raw === 'number' ? `${raw}:00` : String(raw || '07:00'))
+    .split(':').map((x) => Number(x) || 0);
+  const now = new Date();
+  const due = now.getHours() * 60 + now.getMinutes();
+  const day = now.toISOString().slice(0, 10);
+  db.meta = db.meta || {};
+  if (db.meta[BRIEFING_KEY] === day) return;
+  if (due < hh * 60 + (mm || 0)) return;
+  db.meta[BRIEFING_KEY] = day;
+  save();
+  if (typeof buildBriefing !== 'function') return;
+  const summary = buildBriefing(db.meta.currentStoreId || '');
+  const entry = await queueAlert({
+    type: 'info',
+    message: `📊 BRIEFING DU MATIN — ${s.businessName}\n\n${summary.text}`,
+    shortMessage: `Résumé : ${summary.todayRevenue} ${summary.currency} hier, ${summary.alerts} produit(s) à commander.`,
+    meta: { briefing: true },
+  });
+  if (entry) {
+    audit({ action: 'alert_test', actor: null, label: 'Briefing du matin envoyé', severity: 'info' });
+  }
+}
+
+function startBriefingScheduler() {
+  const tick = () => { sendDailyBriefingIfDue().catch((e) => console.error('Briefing :', e.message)); };
+  setTimeout(tick, 20 * 1000);
+  setInterval(tick, 10 * 60 * 1000).unref?.();
+}
+
 app.listen(PORT, HOST, () => {
   console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
   console.log(`   Données : ${dataDir()}`);
+  startBriefingScheduler();
 });

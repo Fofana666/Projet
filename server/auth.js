@@ -71,16 +71,16 @@ export const ROLES = {
     label: 'Caissier',
     description: 'Encaissement, ventes, consultation du stock',
     perms: [
-      'pos.use', 'sales.create', 'sales.view.own', 'sales.cancel',
+      'pos.use', 'sales.create', 'sales.view.own',
       'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
-      'reports.daily', 'expenses.create',
+      'reports.daily',
     ],
   },
   magasinier: {
     label: 'Magasinier',
-    description: 'Réception marchandises, inventaire, stock',
+    description: 'Réception marchandises, inventaire, stock (validation du propriétaire requise)',
     perms: [
-      'products.view', 'products.manage', 'stock.view', 'stock.manage',
+      'products.view', 'stock.view', 'stock.manage',
       'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own',
     ],
   },
@@ -96,7 +96,26 @@ export function can(user, perm) {
 
 export function publicUser(u) {
   if (!u) return null;
-  return { id: u.id, name: u.name, role: u.role, phone: u.phone || '', active: u.active !== false };
+  return {
+    id: u.id, name: u.name, role: u.role, phone: u.phone || '',
+    active: u.active !== false, isOwner: u.role === 'owner',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Droits : l'employé consulte, le propriétaire corrige               */
+/* ------------------------------------------------------------------ */
+/** L'employé peut-il modifier le logiciel (produits, stock, réglages) ? */
+export function employeeCanEdit(user) {
+  if (!user) return false;
+  if (user.role === 'owner') return true;
+  // un magasinier gère la marchandise, mais uniquement si le propriétaire l'a autorisé
+  return false;
+}
+
+/** Boutiques autorisées (rappel : le propriétaire voit tout) */
+export function isOwnerRole(role) {
+  return role === 'owner';
 }
 
 /* ------------------------------------------------------------------ */

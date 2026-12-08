@@ -1,6 +1,7 @@
 import { api, state, loadProducts, loadSuppliers } from '../api.js';
 import {
   icon, money, num, esc, toast, openModal, confirmDialog, emptyState, fmtDate,
+  withOwnerPin,
 } from '../ui.js';
 
 export async function renderPurchases(root, ctx) {
@@ -239,11 +240,12 @@ export async function renderPurchases(root, ctx) {
       if (!lines.length) return m.setError('Ajoutez au moins un produit');
       const paidRaw = m.overlay.querySelector('#pu-paid').value;
       try {
-        await api.post('/api/purchases', {
+        await withOwnerPin((pin) => api.post('/api/purchases', {
+          ownerPin: pin,
           supplierId: m.overlay.querySelector('#pu-supplier').value,
           items: lines,
           paid: paidRaw === '' ? undefined : Number(paidRaw),
-        });
+        }), { action: 'stock_adjust' });
         m.close();
         purchases = await api.get('/api/purchases');
         products = await loadProducts();

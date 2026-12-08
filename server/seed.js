@@ -1,6 +1,7 @@
 import { getDb, save, uid, nowISO, defaultDb, defaultSettings, load, backupNow } from './store.js';
 import { hashPin } from './auth.js';
 import { notify } from './events.js';
+import { AUDIT_LABELS } from './audit.js';
 
 /* ------------------------------------------------------------------ */
 /*  Générateur de démonstration                                        */
@@ -50,6 +51,20 @@ export function seedDemo({ blank = false } = {}) {
     thermalWidth: '58',
     autoPrintThermal: false,
     taxRate: 0,
+    // Intelligence (moteur local, gratuit) + protection du logiciel
+    aiEnabled: true,
+    aiProvider: 'local',
+    aiCoverageDays: 14,
+    aiSafetyDays: 3,
+    aiBriefingHour: '07:00',
+    employeeLock: true,
+    requirePinForProductEdit: true,
+    requirePinForStockAdjust: true,
+    requirePinForExpense: true,
+    requirePinForCancel: true,
+    requirePinForReprint: false,
+    maxExpenseEmployee: 5000,
+    employeeSessionHours: 8,
   };
 
   /* Deux boutiques pour la démonstration multi-boutiques */
@@ -341,10 +356,65 @@ export function seedDemo({ blank = false } = {}) {
     clients,
     expenses,
     notifications,
+    audit: seedAudit({ users, mainStore, products, sales }),
   };
   Object.assign(db, next);
   save({ immediate: true });
   return true;
+}
+
+
+/* Journal d'audit de démonstration : quelques corrections tracées */
+function seedAudit({ users, mainStore, products, sales }) {
+  const owner = users.find((u) => u.role === 'owner');
+  const cashier = users.find((u) => u.role === 'caissier');
+  const mk = (o) => ({
+    id: uid('aud_'),
+    actorId: o.actor.id,
+    actorName: o.actor.name,
+    actorRole: o.actor.role,
+    storeId: mainStore.id,
+    target: o.target || '',
+    before: o.before || null,
+    after: o.after || null,
+    reason: o.reason || '',
+    ownerAuthorized: !!o.ownerAuthorized,
+    severity: o.severity || 'info',
+    ...o,
+  });
+  const entries = [
+    mk({
+      action: 'stock_adjust', actor: cashier, target: products[17].id,
+      label: products[17].name, before: { stock: 6 }, after: { stock: 3 },
+      reason: 'Inventaire', ownerAuthorized: true, severity: 'info',
+      createdAt: daysAgo(2, 18, 20),
+    }),
+    mk({
+      action: 'product_update', actor: owner, target: products[8].id,
+      label: products[8].name, before: { price: 2400 }, after: { price: 2500 },
+      reason: 'Nouveau tarif fournisseur', severity: 'info',
+      createdAt: daysAgo(4, 9, 5),
+    }),
+    mk({
+      action: 'sale_cancel', actor: cashier, target: sales.find((s) => s.cancelled)?.id || '',
+      label: 'Vente annulée (erreur de saisie)',
+      before: { total: 2400 }, after: { cancelled: true },
+      reason: 'Article scanné deux fois', ownerAuthorized: true, severity: 'warning',
+      createdAt: daysAgo(6, 17, 40),
+    }),
+    mk({
+      action: 'stock_adjust_denied', actor: cashier, label: 'Tentative refusée : Correction de stock',
+      reason: 'Code PIN propriétaire incorrect', severity: 'danger',
+      createdAt: daysAgo(2, 18, 19),
+    }),
+    mk({
+      action: 'login', actor: owner, label: `${owner.name} s’est connecté(e)`,
+      createdAt: daysAgo(0, 7, 30),
+    }),
+  ];
+  return entries
+    .map((e) => ({ actionLabel: AUDIT_LABELS[e.action] || e.action, ...e }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 export function emptyAll() {

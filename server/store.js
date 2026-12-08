@@ -72,6 +72,24 @@ export function defaultSettings() {
     maxDiscountPercent: 20,
     taxRate: 0,
     autoPrintReceipt: false,
+    // Moteur IA (prévisions, réappro, anomalies, assistant)
+    aiEnabled: true,
+    aiProvider: 'local',        // local (hors ligne) | openai (optionnel)
+    aiApiKey: '',
+    aiModel: 'gpt-4o-mini',
+    aiBaseUrl: 'https://api.openai.com/v1',
+    aiCoverageDays: 14,         // couverture visée pour le réapprovisionnement
+    aiSafetyDays: 3,            // stock de sécurité (jours de vente)
+    aiBriefingHour: '07:00',     // heure d'envoi du briefing (HH:MM)
+    aiBriefingEnabled: true,     // briefing automatique du matin
+    // Verrouillage employé (seul le propriétaire corrige le logiciel)
+    employeeLock: true,
+    requirePinForStockAdjust: true,
+    requirePinForProductEdit: true,
+    requirePinForExpense: true,
+    maxExpenseEmployee: 5000,
+    requirePinForReprint: false,
+    employeeSessionHours: 12,
     // Divers
     theme: 'light',
     receiptPrefix: 'VT',
@@ -157,7 +175,7 @@ export function load() {
     db.meta = { ...defaultDb().meta, ...db.meta };
     db.settings = { ...defaultSettings(), ...db.settings };
     for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
-      'purchases', 'suppliers', 'clients', 'expenses', 'notifications']) {
+      'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit']) {
       if (!Array.isArray(db[k])) db[k] = [];
     }
     migrate(db);

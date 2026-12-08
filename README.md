@@ -4,7 +4,11 @@ Logiciel de gestion pour petit commerce (boutique, alimentation, quincaillerie�
 le **caissier encaisse**, le **stock se met à jour tout seul**, et le **propriétaire
 reçoit une notification instantanée** sur son téléphone — à l'écran, par **WhatsApp**
 ou par **SMS** — sur le numéro qu'il a saisi à l'installation.
-Gère **plusieurs boutiques/dépôts** et imprime des **tickets thermiques 58 / 80 mm**.
+Gère **plusieurs boutiques/dépôts**, imprime des **tickets thermiques 58 / 80 mm**, et intègre
+une **intelligence de gestion** (prévisions, réapprovisionnement, anomalies) qui tourne
+**localement, gratuitement**. L'application **s'installe sur téléphone et ordinateur**, et
+**seul le propriétaire** peut modifier le logiciel : chaque employé doit saisir son code,
+et tout est journalisé.
 
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
@@ -22,6 +26,9 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 📷 **Photo par article** | Prise au téléphone (compressée automatiquement) ou URL ; affichée en caisse et envoyée sur WhatsApp. |
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
+| 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
+| 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**. Chaque correction, tentative refusée et connexion sont horodatées dans un **journal d'audit**. |
+| 📲 **Installation mobile + ordinateur** | Application installable (PWA) sur Android, iPhone et PC/Mac, avec icône, démarrage plein écran et raccourcis Caisse / Alertes / IA. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
 | 🧾 **Journal des ventes** | Toutes les ventes horodatées, avec le nom du caissier, le mode de paiement et le détail des articles. Export CSV. |
 | 💡 **Conseils automatiques** | « Journée faible », « 3 produits en rupture », « produits invendus depuis 30 jours », « meilleur jour de la semaine »… |
@@ -56,6 +63,45 @@ Chaque message contient : date et heure, boutique, caissier, **article**, **quan
 ### Impression thermique
 - Ticket 58 mm (portable) ou 80 mm (comptoir), 1 à N copies, QR code de la vente.
 - Impression automatique possible après chaque vente.
+
+### 🤖 Intelligence intégrée (stock + ventes)
+
+Tout est calculé **sur votre serveur**, sans abonnement ni connexion obligatoire :
+
+| Module | Ce qu'il fait |
+|---|---|
+| 📋 **Briefing** | Message du jour : ventes d'hier vs aujourd'hui, produits à commander, points à vérifier, crédits à recouvrer. Envoi possible sur WhatsApp en un clic. |
+| 🔮 **Prévision** | Demande quotidienne par produit (moyenne pondérée des 30 derniers jours corrigée par la tendance), quantités attendues pour la semaine. |
+| 🛒 **Réapprovisionnement** | Pour chaque produit : stock actuel, ventes 30 j, **rupture dans X jours**, **quantité à commander**, **coût** et **revenus attendus**. Couverture et marge de sécurité réglables. Liste exportable en CSV. |
+| 💤 **Capital dormant** | Produits sans vente depuis 30 jours et argent immobilisé. |
+| 🔍 **Anomalies** | Annulations répétées par caissier, remises inhabituelles, stock négatif, écarts d'inventaire, vieux crédits, ventes ou dépenses hors norme. |
+| 📅 **Rythme** | Meilleur / pire jour, heure de pointe, régularité de l'activité. |
+| 👥 **Fidélité clients** | Segmentation (fidèle, régulier, occasionnel, à recouvrer), panier moyen, dernière visite. |
+| 💬 **Assistant** | Questions en français : « combien de riz en stock ? », « quels produits commander ? », « combien de crédits ? », « que vais-je vendre la semaine prochaine ? ». Réponses calculées localement ; une clé API (optionnelle) permet de reformuler. |
+
+Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger) : **ni marges, ni capital, ni dettes clients**.
+
+### 🛡️ Le propriétaire seul modifie le logiciel
+
+- Un caissier ou un magasinier peut **vendre, consulter, recevoir**, mais **pas corriger** :
+  toute modification (produit, prix, stock, annulation de vente, réception, dépense au-delà
+  du plafond) déclenche une demande de **code propriétaire**.
+- Code refusé → opération bloquée **et** tentative enregistrée. Code accepté → l'opération
+  est appliquée **et** tracée (qui, quand, ancienne valeur → nouvelle valeur).
+- Le **journal d'audit** (écran Sécurité) conserve les 3 000 dernières opérations, exportable en CSV.
+- La caisse **ne permet jamais** de vendre plus que le stock connu : l'employé ne peut pas
+  « contourner » une quantité ; un signalement est envoyé au propriétaire.
+
+### 📲 Installer sur téléphone et ordinateur
+
+L'application est une **PWA** : aucun magasin d'applications, aucun fichier à télécharger.
+
+- **Android / Chrome** : menu ⋮ → *Ajouter à l'écran d'accueil*.
+- **iPhone / Safari** : Partager ⤴ → *Sur l'écran d'accueil*.
+- **Ordinateur** : icône *Installer* dans la barre d'adresse (Chrome/Edge).
+
+L'écran **Sécurité → Installation** rappelle la procédure avec un bouton d'installation directe.
+Les données restent sur votre serveur ; l'application installée est une fenêtre sur ce serveur.
 
 ### Pour le magasinier
 - Création / modification de produits, seuils d'alerte.
@@ -126,6 +172,20 @@ d'accueil »** pour l'utiliser comme une application.
 - téléversement depuis le téléphone (compression canvas 900 px) ou URL https
 - servies publiquement pour WhatsApp (`/api/public/product-image/<id>.png`)
 
+**Intelligence**
+- couverture du stock (jours) et marge de sécurité
+- heure du briefing et **envoi automatique chaque matin** sur WhatsApp
+- moteur : local (gratuit, hors ligne) ou IA générative avec clé API
+  (`OPENAI_API_KEY`, `AI_BASE_URL`, `AI_MODEL` en variables d'environnement, ou clé saisie à l'écran)
+- test de connexion
+
+**Sécurité (propriétaire seul)**
+- verrouillage employé (activé par défaut)
+- code exigé pour : modifier un produit, corriger le stock, annuler une vente,
+  réimprimer un reçu, dépense au-dessus du plafond
+- plafond de dépense employé, durée de session employé
+- journal d'audit exportable, test du code propriétaire
+
 **Imprimante thermique**
 - activation, 58 ou 80 mm, nombre de copies, QR code, impression automatique
 
@@ -166,11 +226,16 @@ server/
   events.js    bus temps réel + création des notifications
   alerts.js    alertes détaillées, numéros, file d'attente, Twilio / webhook
   whatsapp.js  WhatsApp Cloud API : texte, image, modèle, webhook, signatures
+  ai.js        moteur d'intelligence : prévisions, réappro, anomalies, assistant
+  audit.js     journal horodaté des corrections (qui, quand, avant → après)
   seed.js      données de démonstration / remise à zéro
 public/
-  index.html
+  index.html   + manifeste PWA (installation téléphone / ordinateur)
+  sw.js        service worker (coquille hors ligne, jamais les données)
   styles.css   design system (clair / sombre, mobile-first)
   js/          modules ES natifs, sans étape de build
+    views/ai.js        écran Intelligence
+    views/security.js  journal d'audit + règles + installation
 data/
   db.json      toutes vos données (sauvegardé automatiquement)
   backups/     copies de sécurité
@@ -188,6 +253,11 @@ data/
 - Changez le PIN du propriétaire dès l'installation.
 - Ne donnez le rôle *propriétaire* qu'aux personnes de confiance.
 - Activez « code propriétaire pour annuler » : un caissier ne peut pas effacer une vente.
+- Laissez le **verrouillage employé** actif : produit, stock, réception, annulation et grosse
+  dépense exigent votre code. L'employé peut toujours **vendre** et **consulter**.
+- Consultez le **journal de sécurité** : chaque tentative refusée y apparaît en rouge.
+- Le code propriétaire n'est jamais stocké sur l'appareil de l'employé, seulement vérifié
+  à chaque action puis oublié.
 - Faites une **sauvegarde par semaine** depuis Paramètres → Sauvegardes.
 - Les données restent **chez vous** : rien n'est envoyé sur Internet, sauf si vous
   activez explicitement l'envoi SMS automatique (Twilio / webhook) — et dans ce cas

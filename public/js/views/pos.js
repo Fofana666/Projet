@@ -154,13 +154,44 @@ export async function renderPos(root, ctx) {
     if (!line) return;
     if (qty <= 0) { cart.delete(productId); renderCart(); renderProducts(); return; }
     const product = line.product;
-    if (!state.settings.allowNegativeStock && qty > Number(product.stock || 0)) {
-      toast(`Stock maximum atteint (${product.stock})`, { type: 'warning' });
-      qty = Number(product.stock || 0);
+    const max = Number(product.stock || 0);
+    const allowNegative = state.settings.allowNegativeStock;
+    if (!allowNegative && qty > max) {
+      /* Ne jamais contourner le stock : un employé ne peut pas vendre plus que le stock connu.
+         Seul le propriétaire peut forcer (code demandé), et l'écart devient une alerte. */
+      if (isOwner()) {
+        qty = max;
+        toast(`Stock maximum atteint (${max}) — corrigez le stock dans Produits si c'est une erreur.`,
+          { type: 'warning' });
+      } else {
+        qty = max;
+        toast(`Stock maximum atteint (${max}). Demandez au propriétaire de vérifier le stock.`,
+          { type: 'warning' });
+        ownerAlertFor(product, max);
+      }
     }
     line.qty = qty;
     renderCart();
     renderProducts();
+  }
+
+  function isOwner() {
+    return state.user?.role === 'owner';
+  }
+
+  /* Prévient le propriétaire qu'un employé a tenté de vendre au-delà du stock */
+  async function ownerAlertFor(product, stock) {
+    if (ownerAlertFor.sent?.has(product.id)) return;
+    ownerAlertFor.sent = ownerAlertFor.sent || new Set();
+    ownerAlertFor.sent.add(product.id);
+    try {
+      await api.post('/api/alerts/manual', {
+        message: `⚠️ Stock insuffisant en caisse\n${product.name} : stock connu ${stock} ${product.unit || ''}. `
+          + `Une quantité supérieure a été demandée par ${state.user?.name || 'un employé'}.\n`
+          + `Vérifiez le stock réel puis corrigez-le si nécessaire.`,
+        type: 'stock',
+      });
+    } catch { /* silencieux : la vente reste bloquée de toute façon */ }
   }
 
   function totals() {

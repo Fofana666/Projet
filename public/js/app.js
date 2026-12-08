@@ -13,6 +13,8 @@ import { renderClients } from './views/clients.js';
 import { renderPurchases } from './views/purchases.js';
 import { renderReports } from './views/reports.js';
 import { renderSettings } from './views/settings.js';
+import { renderAI } from './views/ai.js';
+import { renderSecurity } from './views/security.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
@@ -26,14 +28,16 @@ const VIEWS = {
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: 'Relations' },
   notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: 'Pilotage' },
   reports: { label: 'Rapports', short: 'Rapports', icon: 'chart', perm: 'reports.view', render: renderReports, group: 'Pilotage' },
+  ai: { label: 'Intelligence', short: 'IA', icon: 'spark', perm: null, render: renderAI, group: 'Pilotage' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: 'Système' },
+  security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: 'Système' },
 };
 
 const PERMS = {
   owner: ['*'],
-  caissier: ['pos.use', 'sales.create', 'sales.view.own', 'sales.cancel', 'products.view',
-    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'expenses.create'],
-  magasinier: ['products.view', 'products.manage', 'stock.view', 'stock.manage',
+  caissier: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
+    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily'],
+  magasinier: ['products.view', 'stock.view', 'stock.manage',
     'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own'],
 };
 
@@ -63,6 +67,24 @@ const nav = {
 };
 
 const app = document.getElementById('app');
+
+/* ------------------------------------------------------------------ */
+/*  Installation (téléphone / ordinateur)                              */
+/* ------------------------------------------------------------------ */
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  window.__deferredInstall = e;   // proposé depuis Paramètres → Installation
+});
+window.addEventListener('appinstalled', () => {
+  window.__deferredInstall = null;
+  toast('GestiStock est installé sur cet appareil', { type: 'success' });
+});
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* hors ligne indisponible */ });
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /*  Démarrage                                                          */
@@ -376,6 +398,8 @@ function subtitleFor(key) {
     case 'purchases': return 'Entrées de marchandises et fournisseurs';
     case 'notifications': return 'Tout ce qui se passe dans votre commerce';
     case 'reports': return 'Recettes, marges et performances';
+    case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
+    case 'security': return 'Journal des modifications et protection du logiciel';
     case 'settings': return 'Boutique, équipe et alertes';
     default: return todayLabel();
   }

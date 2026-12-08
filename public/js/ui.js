@@ -37,6 +37,11 @@ const P = {
   tag: '<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0l-8-8A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6l8 8a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
   whatsapp: '<path d="M12 2a10 10 0 0 0-8.5 15.2L2 22l4.9-1.4A10 10 0 1 0 12 2z"/><path d="M8.5 7.8c-.3 0-.7.1-.9.5-.3.4-.9 1-.9 2 0 1 .7 2.1 1 2.4.3.4 1.6 2.4 3.9 3.4 1.9.8 2.3.7 2.7.6.5 0 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2 0-.1-.2-.2-.4-.3l-1.5-.7c-.2-.1-.4-.1-.5.1l-.7.8c-.1.2-.3.2-.5.1-.2-.1-.9-.3-1.6-1-.6-.5-1-1.2-1.1-1.4-.1-.2 0-.3.1-.4l.4-.5c.1-.2.2-.3.2-.5 0-.1 0-.2-.1-.3l-.6-1.5c-.2-.4-.4-.4-.5-.4z"/>',
   store: '<path d="M3 9l1.5-5h15L21 9"/><path d="M4 9v11h16V9"/><path d="M9 20v-6h6v6"/><path d="M3 9h18"/>',
+  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
+  phoneDown: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 18h.01"/>',
+  desktop: '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3l2 2-1.5 1.5L22 8l-2 2-1.5-1.5L17 10l1.5 1.5"/>',
 };
 
 export function icon(name, cls = '') {
@@ -276,4 +281,86 @@ export function toCSV(rows) {
     const s = String(cell ?? '');
     return /[",;\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   }).join(';')).join('\r\n');
+}
+
+/* ------------------------------------------------------------------ */
+/*  Autorisation propriétaire                                          */
+/*  Un employé ne corrige rien sans le code du propriétaire.           */
+/* ------------------------------------------------------------------ */
+const OWNER_ACTION_LABELS = {
+  product_create: 'Créer un produit',
+  product_update: 'Modifier un produit',
+  product_delete: 'Supprimer un produit',
+  stock_adjust: 'Corriger une quantité en stock',
+  sale_cancel: 'Annuler une vente',
+  expense_large: 'Enregistrer une grosse dépense',
+};
+
+/**
+ * Demande le code PIN du propriétaire et le renvoie (ou null si annulé).
+ * Le code n'est jamais enregistré sur l'appareil.
+ */
+export function askOwnerPin(reason = 'Cette correction est réservée au propriétaire du magasin.') {
+  return new Promise((resolve) => {
+    let settled = false;
+    const m = openModal({
+      title: 'Code du propriétaire',
+      narrow: true,
+      body: `
+        <div class="insight warning"><span class="ii">🔒</span><div>${esc(reason)}</div></div>
+        <div class="field" style="margin-top:14px">
+          <label>Code confidentiel du propriétaire</label>
+          <input class="input" type="password" inputmode="numeric" maxlength="8"
+            autocomplete="off" data-owner-pin placeholder="••••" />
+          <div class="hint">L’opération sera enregistrée dans le journal à votre nom.</div>
+        </div>
+        <div data-pin-error></div>`,
+      footer: `<button class="btn" data-cancel>Annuler</button>
+        <button class="btn btn-primary" data-ok>Autoriser</button>`,
+      onClose: () => { if (!settled) resolve(null); },
+    });
+    const input = m.overlay.querySelector('[data-owner-pin]');
+    input.focus();
+    const submit = () => {
+      const pin = input.value.trim();
+      if (!pin) { input.focus(); return; }
+      settled = true;
+      m.close();
+      resolve(pin);
+    };
+    m.overlay.querySelector('[data-ok]').addEventListener('click', submit);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    m.overlay.querySelector('[data-cancel]').addEventListener('click', () => { settled = true; m.close(); resolve(null); });
+  });
+}
+
+/**
+ * Enveloppe une requête sensible : si le serveur répond « code propriétaire
+ * requis », on demande le code à l'écran puis on relance une seule fois.
+ * @param {(pin?:string)=>Promise<any>} action
+ * @param {{action?:string, reason?:string}} opts
+ */
+export async function withOwnerPin(action, { action: actionKey = '', reason } = {}) {
+  let pin;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      return await action(pin);
+    } catch (err) {
+      const needsPin = err?.data?.needsOwnerPin || err?.needsOwnerPin
+        || (/code du propriétaire/i.test(err?.message || '') && err?.status === 403);
+      if (!needsPin) throw err;
+      // Mauvais code : on redemande tout de suite, sans perdre la saisie du formulaire.
+      const label = err?.data?.actionLabel || OWNER_ACTION_LABELS[actionKey] || '';
+      const wrong = pin ? 'Code refusé. Réessayez avec le bon code du propriétaire.' : '';
+      pin = await askOwnerPin(reason || (label
+        ? `${wrong} « ${label} » est réservé au propriétaire. Demandez-lui son code pour valider cette correction.`
+        : `${wrong} Cette correction est réservée au propriétaire du magasin.`));
+      if (!pin) {
+        const cancel = new Error('Opération annulée : le code du propriétaire est nécessaire.');
+        cancel.cancelled = true;
+        throw cancel;
+      }
+    }
+  }
+  throw new Error('Code du propriétaire incorrect (trop de tentatives).');
 }

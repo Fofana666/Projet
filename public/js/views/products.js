@@ -2,6 +2,7 @@ import { api, state, loadProducts, loadSuppliers } from '../api.js';
 import {
   icon, money, num, esc, toast, openModal, confirmDialog, emptyState,
   statePill, downloadText, toCSV, debounce, fmtDate, timeAgo,
+  withOwnerPin,
 } from '../ui.js';
 
 export async function renderProducts(root, ctx) {
@@ -339,8 +340,10 @@ export async function renderProducts(root, ctx) {
       };
       if (!payload.name) return m.setError('Le nom du produit est obligatoire');
       try {
-        if (isEdit) await api.put(`/api/products/${p.id}`, payload);
-        else await api.post('/api/products', payload);
+        await withOwnerPin((pin) => (isEdit
+          ? api.put(`/api/products/${p.id}`, { ...payload, ownerPin: pin })
+          : api.post('/api/products', { ...payload, ownerPin: pin })),
+        { action: isEdit ? 'product_update' : 'product_create' });
         m.close();
         await refreshProducts();
         renderTable();
@@ -367,7 +370,8 @@ export async function renderProducts(root, ctx) {
       });
       if (!ok) return;
       try {
-        await api.del(`/api/products/${p.id}`);
+        await withOwnerPin((pin) => api.del(`/api/products/${p.id}`, { body: { ownerPin: pin } }),
+          { action: 'product_delete' });
         await refreshProducts();
         renderTable();
         toast('Produit archivé', { type: 'info' });
@@ -407,9 +411,9 @@ export async function renderProducts(root, ctx) {
       const newQty = Number(m.overlay.querySelector('#s-qty').value);
       if (!Number.isFinite(newQty) || newQty < 0) return m.setError('Quantité invalide');
       try {
-        await api.post('/api/stock/adjust', {
-          productId: p.id, newQty, reason: m.overlay.querySelector('#s-reason').value,
-        });
+        await withOwnerPin((pin) => api.post('/api/stock/adjust', {
+          productId: p.id, newQty, reason: m.overlay.querySelector('#s-reason').value, ownerPin: pin,
+        }), { action: 'stock_adjust' });
         m.close();
         await refreshProducts();
         renderTable();
@@ -505,7 +509,8 @@ export async function renderProducts(root, ctx) {
       btn.textContent = 'Enregistrement…';
       for (const c of changes) {
         try {
-          await api.post('/api/stock/adjust', { ...c, reason: 'Inventaire' });
+          await withOwnerPin((pin) => api.post('/api/stock/adjust', { ...c, reason: 'Inventaire', ownerPin: pin }),
+            { action: 'stock_adjust' });
         } catch (err) { toast(err.message, { type: 'danger' }); }
       }
       mvt.close();

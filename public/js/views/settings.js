@@ -221,6 +221,55 @@ export async function renderSettings(root, ctx) {
             <div id="wa-result" class="small" style="margin-top:10px"></div>
           </div>
 
+          <div class="card-pad" style="border-top:1px solid var(--border);margin-top:14px">
+            <div class="row" style="gap:9px;align-items:flex-start">
+              <div style="font-size:1.4rem">🤖</div>
+              <div style="flex:1;min-width:0">
+                <strong style="font-size:.9rem">Intelligence — prévisions & réappro</strong>
+                <div class="muted" style="font-size:.76rem;margin-top:2px">
+                  Le moteur local calcule tout sur votre serveur, sans Internet ni abonnement.
+                </div>
+              </div>
+              <span class="pill" id="ai-provider-pill">
+                ${state.settings.aiProvider === 'openai' ? 'IA en ligne' : 'moteur local'}
+              </span>
+            </div>
+            <div class="form-grid" style="margin-top:10px">
+              <div class="field"><label>Couverture du stock (jours)</label>
+                <input class="input" type="number" min="1" max="120" id="ai-coverage"
+                  value="${Number(state.settings.aiCoverageDays || 14)}" />
+                <div class="hint">Combien de jours de vente vous voulez avoir d’avance.</div></div>
+              <div class="field"><label>Marge de sécurité (jours)</label>
+                <input class="input" type="number" min="0" max="60" id="ai-safety"
+                  value="${Number(state.settings.aiSafetyDays || 3)}" />
+                <div class="hint">Stock tampon en cas de forte demande.</div></div>
+              <div class="field"><label>Heure du briefing WhatsApp</label>
+                <input class="input" type="time" id="ai-hour" value="${esc(typeof state.settings.aiBriefingHour === 'number' ? `${state.settings.aiBriefingHour}:00` : (state.settings.aiBriefingHour || '07:00'))}" />
+                <div class="hint">Envoyé une fois par jour à cette heure (si le téléphone est joignable).</div></div>
+              <div class="field"><label>Moteur</label>
+                <select class="select" id="ai-provider">
+                  <option value="local" ${state.settings.aiProvider !== 'openai' ? 'selected' : ''}>Local (gratuit, hors ligne)</option>
+                  <option value="openai" ${state.settings.aiProvider === 'openai' ? 'selected' : ''}>IA générative (clé API)</option>
+                </select></div>
+            </div>
+            <div class="field" style="margin-top:8px">
+              <label>Clé API (optionnelle — jamais nécessaire)</label>
+              <input class="input" id="ai-key" type="password" value="${esc(state.settings.aiApiKey || '')}"
+                placeholder="sk-… (laissez vide pour le moteur local)" />
+              <div class="hint">Si vous la renseignez, l’assistant reformule ses réponses. Vos chiffres restent sur votre serveur.</div>
+            </div>
+            <label class="row" style="gap:10px;margin-top:8px;cursor:pointer">
+              <input type="checkbox" id="ai-auto-brief" ${state.settings.aiBriefingEnabled !== false ? 'checked' : ''}
+                style="width:20px;height:20px;accent-color:var(--brand-600)" />
+              <span class="small">Recevoir le briefing automatiquement chaque matin sur WhatsApp</span>
+            </label>
+            <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+              <button class="btn btn-sm btn-primary" id="ai-save">${icon('check')} Enregistrer l'IA</button>
+              <button class="btn btn-sm" id="ai-test">🔌 Tester</button>
+            </div>
+            <div id="ai-result" class="small" style="margin-top:8px"></div>
+          </div>
+
           <details style="margin-top:6px">
             <summary style="cursor:pointer;font-size:.85rem;font-weight:650;color:var(--text-soft);padding:6px 0">
               Paramètres avancés du fournisseur SMS
@@ -405,6 +454,36 @@ export async function renderSettings(root, ctx) {
       state.settings = await api.put('/api/settings', payload);
       toast('Règles de caisse enregistrées', { type: 'success' });
     } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  /* ------------------------- Intelligence ----------------------- */
+  const aiResult = root.querySelector('#ai-result');
+  root.querySelector('#ai-save')?.addEventListener('click', async () => {
+    try {
+      const saved = await api.put('/api/ai/settings', {
+        aiEnabled: true,
+        aiProvider: root.querySelector('#ai-provider').value,
+        aiApiKey: root.querySelector('#ai-key').value.trim(),
+        aiCoverageDays: Number(root.querySelector('#ai-coverage').value || 14),
+        aiSafetyDays: Number(root.querySelector('#ai-safety').value || 3),
+        aiBriefingHour: root.querySelector('#ai-hour').value || '07:00',
+        aiBriefingEnabled: root.querySelector('#ai-auto-brief')?.checked !== false,
+      });
+      state.settings = { ...state.settings, ...(saved.settings || saved) };
+      aiResult.innerHTML = '<span style="color:var(--brand-600);font-weight:600">✅ Réglages IA enregistrés.</span>';
+      toast('Intelligence configurée', { type: 'success' });
+    } catch (err) {
+      aiResult.innerHTML = `<span style="color:var(--red-500)">${esc(err.message)}</span>`;
+    }
+  });
+  root.querySelector('#ai-test')?.addEventListener('click', async () => {
+    aiResult.textContent = 'Analyse en cours…';
+    try {
+      const r = await api.post('/api/ai/test');
+      aiResult.innerHTML = `<span style="color:var(--brand-600);font-weight:600">✅ ${esc(r.message)}</span>`;
+    } catch (err) {
+      aiResult.innerHTML = `<span style="color:var(--red-500)">${esc(err.message)}</span>`;
+    }
   });
 
   /* ------------------- API WhatsApp Business -------------------- */

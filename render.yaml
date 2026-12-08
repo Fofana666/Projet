@@ -1,0 +1,22 @@
+# Configuration Render — déploiement en un clic de GestiStock
+# https://render.com/docs/blueprint-spec
+services:
+  - type: web
+    name: gestistock
+    runtime: node
+    plan: free
+    region: frankfurt
+    branch: main
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: NODE_ENV
+        value: production
+      # Astuce : ajoutez un disque (Disks → mount /var/data) puis mettez
+      # GESTISTOCK_DATA_DIR = /var/data pour garder les données entre déploiements.
+      - key: GESTISTOCK_DATA_DIR
+        value: /opt/render/project/src/data

@@ -92,6 +92,10 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 - La caisse **ne permet jamais** de vendre plus que le stock connu : l'employé ne peut pas
   « contourner » une quantité ; un signalement est envoyé au propriétaire.
 
+> 🌍 **Mettre l'application en ligne** (accessible en 4G, depuis n'importe où) :
+> suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) — Render en une quinzaine de minutes, ou un tunnel
+> Cloudflare depuis votre ordinateur. Le fichier `render.yaml` est déjà prêt.
+
 ### 📲 Installer sur téléphone et ordinateur
 
 L'application est une **PWA** : aucun magasin d'applications, aucun fichier à télécharger.

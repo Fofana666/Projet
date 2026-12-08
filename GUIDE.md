@@ -177,6 +177,9 @@ L'écran **Sécurité → Installation** affiche la procédure et propose un bou
 directe. Une fois installée, l'application s'ouvre en plein écran, avec son icône, et propose
 les raccourcis **Caisse**, **Alertes** et **IA**.
 
+> 🌍 Pour utiliser l'application **hors de chez vous** (4G, autre lieu), il faut la mettre
+> en ligne : voir [DEPLOIEMENT.md](DEPLOIEMENT.md).
+
 > Le téléphone et l'ordinateur doivent pouvoir joindre **le serveur** (même Wi-Fi, ou adresse
 > publique). Les données ne sont pas stockées dans le téléphone : elles restent sur votre serveur.
 

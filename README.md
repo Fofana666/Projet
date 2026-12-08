@@ -102,6 +102,9 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 > 🫆 **Sécurité** : guide complet des protections (2FA, verrou propriétaire, journal
 > inviolable, note sur 100) → [SECURITE.md](SECURITE.md).
 
+> 🐳 **Docker** : `docker build -t gestistock . && docker run -p 3000:3000 -v gestistock-data:/data gestistock`
+> (le `Dockerfile` est inclus ; le volume `/data` conserve la base et les sauvegardes).
+
 > 🌍 **Mettre l'application en ligne** (accessible en 4G, depuis n'importe où) :
 > suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) — Render en une quinzaine de minutes, ou un tunnel
 > Cloudflare depuis votre ordinateur. Le fichier `render.yaml` est déjà prêt.

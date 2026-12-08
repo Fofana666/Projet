@@ -6,7 +6,7 @@ services:
     runtime: node
     plan: free
     region: frankfurt
-    branch: main
+    branch: arena/344027a7-projet
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
@@ -16,7 +16,14 @@ services:
         value: 20
       - key: NODE_ENV
         value: production
-      # Astuce : ajoutez un disque (Disks → mount /var/data) puis mettez
-      # GESTISTOCK_DATA_DIR = /var/data pour garder les données entre déploiements.
+      # Disque persistant : Render → Disks → Mount path /var/data (1 Go, ~1 $/mois).
+      # Sans disque, les données sont perdues à chaque redéploiement.
       - key: GESTISTOCK_DATA_DIR
-        value: /opt/render/project/src/data
+        value: /var/data
+      # À renseigner dans Render → Environment (facultatif mais recommandé) :
+      #   PUBLIC_URL = https://<votre-service>.onrender.com
+      #   OPENAI_API_KEY = sk-...   (assistant IA génératif)
+    disk:
+      name: gestistock-data
+      mountPath: /var/data
+      sizeGB: 1

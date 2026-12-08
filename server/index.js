@@ -1,5 +1,7 @@
 import express from 'express';
 import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import {
   getDb, save, uid, nowISO, defaultSettings, backupNow, listBackups,
   restoreBackup, dataDir, ROOT, migrate,
@@ -36,6 +38,7 @@ import {
 } from './logic.js';
 
 const app = express();
+const PUBLIC_DIR_ICONS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'icons');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 
@@ -2885,13 +2888,28 @@ app.get('/sw.js', (req, res) => {
   res.type('application/javascript').sendFile(path.join(PUBLIC_DIR, 'sw.js'));
 });
 
-/* Icônes générées à la volée (aucun fichier binaire à maintenir) */
-app.get('/icons/:size.png', (req, res) => {
-  const size = Math.min(1024, Math.max(48, Number(String(req.params.size).replace('\D', '')) || 192));
-  const maskable = String(req.params.size).includes('maskable');
+/* Icônes d'installation : vraies images PNG (obligatoires pour installer
+   l'application sur un téléphone). Servies depuis public/icons, avec repli
+   sur une icône générée si les fichiers sont absents. */
+app.get('/icons/:file', (req, res) => {
+  const file = String(req.params.file || '');
+  const m = /^(icon-192|icon-512|icon-maskable-512)\.png$/.exec(file);
+  const legacy = /^(192|512|maskable-512)\.png$/.exec(file); // anciennes adresses
+  const name = m ? m[1] : (legacy ? `icon-${legacy[1]}` : null);
+  if (!name) return res.status(404).end();
+  const onDisk = path.join(PUBLIC_DIR_ICONS, `${name}.png`);
+  res.type('image/png').set('Cache-Control', 'public, max-age=604800');
+  if (fs.existsSync(onDisk)) return res.sendFile(onDisk);
+  return res.send(fallbackIcon(name));
+});
+
+/* Icône de secours (SVG) utilisée seulement si public/icons est vide */
+function fallbackIcon(name) {
+  const size = name.includes('192') ? 192 : 512;
+  const maskable = name.includes('maskable');
   const pad = maskable ? size * 0.16 : 0;
   const inner = size - pad * 2;
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">
     <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#10b981"/><stop offset="1" stop-color="#064e3b"/>
     </linearGradient></defs>
@@ -2902,8 +2920,7 @@ app.get('/icons/:size.png', (req, res) => {
       <circle cx="72" cy="30" r="9" fill="#fbbf24"/>
     </g>
   </svg>`;
-  res.type('image/svg+xml').set('Cache-Control', 'public, max-age=86400').send(svg);
-});
+}
 
 const PUBLIC_DIR = path.join(ROOT, 'public');
 

@@ -13,7 +13,13 @@ et tout est journalisé.
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
 
+> **Voir l'application en ligne :** GitHub n'héberge que le **code** — il ne peut pas exécuter
+> un serveur Node.js. Pour obtenir une adresse publique qui affiche réellement l'application,
+> suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) (Render : ~10 minutes, `render.yaml` est déjà prêt).
+> En local : `npm install` puis `npm start` → <http://localhost:3000>.
+
 ---
+
 
 ## ✨ Ce que fait l'application
 

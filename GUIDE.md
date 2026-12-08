@@ -26,11 +26,13 @@ c'est ce numéro qui recevra les alertes. Choisissez l'indicatif du pays, puis l
 canal : WhatsApp (gratuit, recommandé), SMS, les deux, ou application seule.
 
 ## 3 bis. Alertes WhatsApp / SMS (le point important)
+Voir aussi le guide détaillé de branchement de l'API : **WHATSAPP.md**.
 Le numéro saisi à l'installation devient la cible des alertes. Trois modes :
 
 | Mode | Coût | Ce qui se passe |
 |---|---|---|
 | **WhatsApp** (recommandé) | Gratuit | Le message est préparé ; vous l'envoyez d'un geste depuis votre téléphone. |
+| **API WhatsApp Business (Cloud API)** | Quelques centaines de FCFA/mois | Part **automatiquement**, avec la **photo de l'article**, même application fermée. |
 | **SMS via Twilio / webhook** | Payant | Part automatiquement vers votre numéro, même application fermée. |
 | **Application seule** | Gratuit | Alerte visuelle sur l'écran tant que l'application est ouverte. |
 
@@ -41,6 +43,31 @@ Réglages utiles dans **Paramètres → Alertes WhatsApp / SMS** :
 - **journal d'envoi** : renvoyer une alerte qui a échoué.
 
 Sur une notification : bouton **💬 Partager sur WhatsApp** pour transmettre au destinataire.
+Le détail d'une notification affiche le message complet prêt à envoyer (date, heure,
+article, quantité, prix unitaire, stock restant).
+
+### Ce que contient chaque alerte
+- 🗓️ la **date** et 🕒 l'**heure** exactes ;
+- 🏪 la boutique et 👤 le caissier ;
+- 📋 pour **chaque article** : nom, **quantité**, **prix unitaire**, sous-total et
+  **stock restant** — ou **❌ RUPTURE** quand il n'y en a plus ;
+- 💰 le total, le montant payé, le reste dû et le client (pour un crédit) ;
+- 🖼️ la **photo de l'article**, si vous l'avez renseignée.
+
+### Ajouter une photo à un article
+**Produits & stock → Nouveau produit** (ou ✏️ sur un article) → **📷 Prendre / choisir
+une photo**. La photo est compressée automatiquement (900 px) : elle s'affiche en caisse
+et part avec l'alerte WhatsApp.
+
+### Brancher l'envoi automatique (API WhatsApp Business)
+**Paramètres → Alertes WhatsApp / SMS → API WhatsApp Business** :
+1. Mode d'envoi → **Cloud API (automatique)** ;
+2. collez le **Phone number ID** et le **jeton permanent** fournis par Meta ;
+3. *Enregistrer l'API* → **🔌 Tester la connexion** → **💬 Envoyer un message test** ;
+4. copiez l'**URL du webhook** pour recevoir les accusés de livraison.
+
+Tout est expliqué pas à pas dans **WHATSAPP.md** (création du compte Meta, jeton
+permanent, fenêtre de 24 h, modèle approuvé, dépannage).
 
 ## 3 ter. Plusieurs boutiques
 **Paramètres → Mes boutiques → Nouvelle boutique** : donnez-lui un nom, une adresse

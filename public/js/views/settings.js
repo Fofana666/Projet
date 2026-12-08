@@ -138,6 +138,7 @@ export async function renderSettings(root, ctx) {
               <label>Envoi automatique</label>
               <select class="select" id="a-provider">
                 <option value="simule" ${state.settings.smsProvider === 'simule' ? 'selected' : ''}>Préparer le message (gratuit)</option>
+                <option value="cloud" ${state.settings.smsProvider === 'cloud' ? 'selected' : ''}>API WhatsApp Business (Cloud API)</option>
                 <option value="twilio" ${state.settings.smsProvider === 'twilio' ? 'selected' : ''}>Twilio (SMS automatique)</option>
                 <option value="webhook" ${state.settings.smsProvider === 'webhook' ? 'selected' : ''}>Webhook / passerelle locale</option>
               </select>
@@ -147,6 +148,77 @@ export async function renderSettings(root, ctx) {
               <input class="input" id="a-min" inputmode="numeric" value="${num(state.settings.alertMinAmount || 0)}" />
               <span class="help">0 = toutes les alertes. Ex. 10 000 → seulement les grosses ventes.</span>
             </div>
+          </div>
+
+          <div style="margin-top:16px;padding:14px;border-radius:12px;background:var(--bg-soft);border:1px solid var(--border)">
+            <div class="row" style="gap:8px;margin-bottom:10px">
+              <strong style="font-size:.9rem">💬 API WhatsApp Business (Cloud API)</strong>
+              <div class="spacer"></div>
+              <span class="pill" id="wa-status-pill">${state.settings.waProvider === 'cloud' ? 'activée' : 'non branchée'}</span>
+            </div>
+            <p class="small muted" style="margin-bottom:12px">
+              Envoi <strong>100 % automatique</strong> vers le numéro du propriétaire, avec la photo de l'article.
+              Créez une application sur <a href="https://developers.facebook.com/apps" target="_blank" rel="noopener">developers.facebook.com</a> →
+              WhatsApp → « API Setup », puis copiez le <em>Phone number ID</em> et le jeton permanent.
+            </p>
+            <div class="form-grid">
+              <div class="field">
+                <label>Mode d'envoi WhatsApp</label>
+                <select class="select" id="wa-provider">
+                  <option value="link" ${state.settings.waProvider !== 'cloud' ? 'selected' : ''}>Lien wa.me (manuel, gratuit)</option>
+                  <option value="cloud" ${state.settings.waProvider === 'cloud' ? 'selected' : ''}>Cloud API (automatique)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Phone number ID</label>
+                <input class="input" id="wa-phone-id" value="${esc(state.settings.waPhoneNumberId || '')}" placeholder="109xxxxxxxxxxxx" />
+              </div>
+              <div class="field" style="grid-column:1/-1">
+                <label>Jeton d'accès permanent</label>
+                <input class="input" id="wa-token" type="password" value="${esc(state.settings.waToken || '')}" placeholder="EAAG…" />
+                <span class="help">Généré dans Meta → Paramètres de l'application → Utilisateurs système (jeton permanent).</span>
+              </div>
+              <div class="field">
+                <label>Jeton de vérification du webhook</label>
+                <input class="input" id="wa-verify" value="${esc(state.settings.waVerifyToken || '')}" placeholder="ex : gestistock-2026" />
+              </div>
+              <div class="field">
+                <label>App Secret (optionnel)</label>
+                <input class="input" id="wa-secret" type="password" value="${esc(state.settings.waAppSecret || '')}" placeholder="vérifie la signature" />
+              </div>
+              <div class="field">
+                <label>Version de l'API</label>
+                <input class="input" id="wa-version" value="${esc(state.settings.waApiVersion || 'v20.0')}" placeholder="v20.0" />
+              </div>
+              <div class="field">
+                <label>Modèle approuvé (hors 24 h)</label>
+                <input class="input" id="wa-template" value="${esc(state.settings.waTemplateName || '')}" placeholder="alerte_vente" />
+              </div>
+              <div class="field">
+                <label>Langue du modèle</label>
+                <input class="input" id="wa-lang" value="${esc(state.settings.waTemplateLang || 'fr')}" placeholder="fr" />
+              </div>
+            </div>
+            <div style="margin-top:10px">
+              ${switchRow('waUseTemplate', 'Utiliser le modèle approuvé', 'Obligatoire si le propriétaire n’a pas écrit au numéro dans les 24 h.')}
+              ${switchRow('waSendPhoto', 'Envoyer la photo de l’article', 'L’image part avec la légende (date, heure, quantité, prix, stock).')}
+            </div>
+            <div class="field" style="margin-top:12px">
+              <label>URL à coller dans Meta → WhatsApp → Configuration → Webhook</label>
+              <div class="row" style="gap:6px">
+                <input class="input mono" id="wa-webhook-url" readonly
+                  value="${esc(`${location.origin}/api/whatsapp/webhook`)}" style="font-size:.78rem" />
+                <button class="btn btn-sm" id="copy-webhook">Copier</button>
+              </div>
+              <span class="help">Abonnez-vous au champ « messages » pour recevoir les accusés de livraison.</span>
+            </div>
+            <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+              <button class="btn btn-primary btn-sm" id="wa-save">${icon('check')} Enregistrer l'API</button>
+              <button class="btn btn-sm" id="wa-test">🔌 Tester la connexion</button>
+              <button class="btn btn-sm" id="wa-send-test">💬 Envoyer un message test</button>
+              <button class="btn btn-sm btn-ghost" id="wa-deliver">📤 Envoyer les alertes en attente</button>
+            </div>
+            <div id="wa-result" class="small" style="margin-top:10px"></div>
           </div>
 
           <details style="margin-top:6px">
@@ -335,6 +407,89 @@ export async function renderSettings(root, ctx) {
     } catch (err) { toast(err.message, { type: 'danger' }); }
   });
 
+  /* ------------------- API WhatsApp Business -------------------- */
+  const waResult = root.querySelector('#wa-result');
+  const showWaResult = (ok, html) => {
+    if (!waResult) return;
+    waResult.innerHTML = `<div class="insight ${ok ? 'success' : 'danger'}" style="margin-top:4px">
+      <span class="ii">${ok ? '✅' : '⛔'}</span><div>${html}</div></div>`;
+  };
+  const openExternal = (url) => {
+    const w = window.open(url, '_blank');
+    if (!w) toast('Autorisez les fenêtres surgissantes pour WhatsApp', { type: 'warning' });
+  };
+
+  root.querySelector('#wa-save').addEventListener('click', async () => {
+    const payload = {
+      waProvider: root.querySelector('#wa-provider').value,
+      waPhoneNumberId: root.querySelector('#wa-phone-id').value.trim(),
+      waToken: root.querySelector('#wa-token').value.trim(),
+      waVerifyToken: root.querySelector('#wa-verify').value.trim(),
+      waAppSecret: root.querySelector('#wa-secret').value.trim(),
+      waApiVersion: root.querySelector('#wa-version').value.trim() || 'v20.0',
+      waTemplateName: root.querySelector('#wa-template').value.trim(),
+      waTemplateLang: root.querySelector('#wa-lang').value.trim() || 'fr',
+    };
+    const box = root.querySelector('#wa-save').closest('div[style*="background"]');
+    box?.querySelectorAll('input[type=checkbox]').forEach((i) => { payload[i.dataset.key] = i.checked; });
+    payload.smsProvider = root.querySelector('#wa-provider').value === 'cloud' ? 'cloud' : state.settings.smsProvider;
+    try {
+      state.settings = await api.put('/api/settings', payload);
+      const pill = root.querySelector('#wa-status-pill');
+      if (pill) {
+        const on = state.settings.waProvider === 'cloud';
+        pill.className = `pill ${on ? 'pill-success' : ''}`;
+        pill.textContent = on ? 'activée' : 'non branchée';
+      }
+      showWaResult(true, 'Configuration WhatsApp enregistrée.'
+        + (state.settings.waProvider === 'cloud'
+          ? ' Les alertes partiront automatiquement.'
+          : ' Mode lien wa.me : envoi manuel.'));
+      toast('API WhatsApp enregistrée', { type: 'success' });
+    } catch (err) { showWaResult(false, esc(err.message)); }
+  });
+
+  root.querySelector('#wa-test').addEventListener('click', async () => {
+    showWaResult(true, 'Test de connexion en cours…');
+    try {
+      const r = await api.post('/api/whatsapp/test');
+      showWaResult(true, `Connexion réussie.<br/>
+        Numéro : <strong>${esc(r.displayPhoneNumber || '—')}</strong><br/>
+        Nom vérifié : <strong>${esc(r.verifiedName || '—')}</strong><br/>
+        Qualité : <strong>${esc(r.quality || '—')}</strong>`);
+    } catch (err) { showWaResult(false, esc(err.message)); }
+  });
+
+  root.querySelector('#wa-send-test').addEventListener('click', async () => {
+    showWaResult(true, 'Envoi du message de test…');
+    try {
+      const r = await api.post('/api/whatsapp/test-message');
+      showWaResult(true, `Message envoyé à <strong>${esc(state.settings.ownerPhone || '')}</strong>.
+        ${r.entry?.providerMessageId ? `<br/><span class="mono">id : ${esc(r.entry.providerMessageId)}</span>` : ''}`);
+      toast('Message test envoyé sur WhatsApp', { type: 'success' });
+    } catch (err) { showWaResult(false, esc(err.message)); }
+  });
+
+  root.querySelector('#wa-deliver').addEventListener('click', async () => {
+    try {
+      const r = await api.post('/api/alerts/deliver');
+      showWaResult(r.failed === 0, `${r.sent} alerte(s) envoyée(s)${r.failed ? `, ${r.failed} échec(s)` : ''}.
+        ${r.errors?.length ? `<br/><span class="small">${esc(r.errors[0])}</span>` : ''}`);
+      toast(`${r.sent} alerte(s) envoyée(s)`, { type: r.failed ? 'warning' : 'success' });
+    } catch (err) { showWaResult(false, esc(err.message)); }
+  });
+
+  root.querySelector('#copy-webhook').addEventListener('click', async () => {
+    const value = root.querySelector('#wa-webhook-url').value;
+    try {
+      await navigator.clipboard.writeText(value);
+      toast('URL du webhook copiée', { type: 'success' });
+    } catch {
+      root.querySelector('#wa-webhook-url').select();
+      toast('Sélectionnez puis copiez l’URL', { type: 'info' });
+    }
+  });
+
   /* ------------------- Alertes WhatsApp / SMS ------------------ */
   root.querySelector('#save-alerts').addEventListener('click', async () => {
     const phoneRaw = root.querySelector('#a-phone').value.replace(/[^0-9]/g, '');
@@ -367,6 +522,17 @@ export async function renderSettings(root, ctx) {
   });
 
   root.querySelector('#test-alert').addEventListener('click', async () => {
+    /* Cloud API branchée : on envoie réellement */
+    if (state.settings.waProvider === 'cloud') {
+      try {
+        const r = await api.post('/api/whatsapp/test-message');
+        toast('Message de test envoyé sur WhatsApp', { type: 'success' });
+        return r;
+      } catch (err) {
+        toast(`Envoi impossible : ${err.message}`, { type: 'danger' });
+        return null;
+      }
+    }
     try {
       const res = await api.post('/api/alerts/test');
       openAlertActions(res, 'Test d’alerte');
@@ -410,6 +576,9 @@ export async function renderSettings(root, ctx) {
           <span class="pill pill-info">${data.counts.ready} à envoyer</span>
           <span class="pill pill-danger">${data.counts.failed} échec(s)</span>
           <span class="pill">${esc(data.ownerPhoneDisplay || 'aucun numéro')}</span>
+          <div style="flex:1"></div>
+          ${state.settings.waProvider === 'cloud'
+    ? '<button class="btn btn-sm btn-primary" id="outbox-send-all">📤 Tout envoyer</button>' : ''}
         </div>
         ${data.outbox.length ? `<div class="table-wrap" style="max-height:52vh;overflow-y:auto"><table>
           <thead><tr><th>Date</th><th>Type</th><th>Message</th><th>Statut</th><th></th></tr></thead>
@@ -423,6 +592,15 @@ export async function renderSettings(root, ctx) {
             <td style="text-align:right">${o.status !== 'pending' ? `<button class="btn btn-sm" data-resend="${esc(o.id)}">Renvoyer</button>` : ''}</td>
           </tr>`).join('')}</tbody></table></div>`
     : emptyState('📭', 'Aucune alerte pour le moment', 'Les messages préparés apparaîtront ici.')}`;
+      m2.body.querySelector('#outbox-send-all')?.addEventListener('click', async () => {
+        try {
+          const r = await api.post('/api/alerts/deliver');
+          toast(`${r.sent} alerte(s) envoyée(s)${r.failed ? ` · ${r.failed} échec(s)` : ''}`,
+            { type: r.failed ? 'warning' : 'success' });
+          m2.close();
+          openOutbox();
+        } catch (err) { toast(err.message, { type: 'danger' }); }
+      });
       m2.body.querySelectorAll('[data-resend]').forEach((b) => b.addEventListener('click', async () => {
         try {
           await api.post(`/api/alerts/${b.dataset.resend}/resend`);

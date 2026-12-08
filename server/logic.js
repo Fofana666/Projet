@@ -39,6 +39,7 @@ export function addMovement({ productId, type, qty, reason = '', actor = '', ref
   product.updatedAt = nowISO();
   const mv = {
     id: uid('mvt_'),
+    storeId: product.storeId,
     productId,
     productName: product.name,
     type, // in | out | adjust
@@ -97,23 +98,56 @@ export function checkStockAlerts(product, actor = '') {
   }
   if (prev === state) return; // évite le spam
   lastAlert.set(product.id, state);
+  const db = getDb();
+  const cur = db.settings.currency || 'FCFA';
+  const stock = Number(product.stock || 0);
+  const seuil = thresholdOf(product);
+  const alertBase = {
+    items: [{
+      name: product.name,
+      qty: stock,
+      unit: product.unit || '',
+      price: Number(product.price || 0),
+      lineTotal: stock * Number(product.price || 0),
+      stock,
+      note: stock <= 0 ? 'RUPTURE TOTALE — réapprovisionnement urgent' : `Seuil d'alerte : ${seuil}`,
+    }],
+    total: null,
+    imageUrl: product.image || '',
+  };
+
   if (state === 'out') {
     notify({
       type: 'out_of_stock',
       title: `Rupture : ${product.name}`,
-      message: `Le stock de « ${product.name} » est épuisé. Pensez à réapprovisionner.`,
+      message: `Le stock de « ${product.name} » est épuisé (0 ${product.unit || 'unité'}). `
+        + `Prix de vente : ${money(product.price, cur)}. Réapprovisionnez vite.`,
       actor,
       severity: 'danger',
       meta: { productId: product.id },
+      alert: {
+        ...alertBase,
+        extraLines: [
+          '🚫 Plus rien en stock : les ventes de cet article sont bloquées',
+          `🏷️ Prix de vente : ${money(product.price, cur)}`,
+        ],
+      },
     });
   } else {
     notify({
       type: 'low_stock',
       title: `Stock bas : ${product.name}`,
-      message: `Il ne reste que ${product.stock} ${product.unit || 'unité(s)'} de « ${product.name} » (seuil ${thresholdOf(product)}).`,
+      message: `Il ne reste que ${stock} ${product.unit || 'unité(s)'} de « ${product.name} » (seuil ${seuil}).`,
       actor,
       severity: 'warning',
       meta: { productId: product.id },
+      alert: {
+        ...alertBase,
+        extraLines: [
+          `⚠️ Stock restant : ${stock} ${product.unit || ''} (seuil ${seuil})`,
+          `🏷️ Prix de vente : ${money(product.price, cur)}`,
+        ],
+      },
     });
   }
 }

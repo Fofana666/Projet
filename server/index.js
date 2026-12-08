@@ -6,8 +6,12 @@ import {
 } from './store.js';
 import {
   normalizePhone, whatsappLink, smsLink, queueAlert, resendAlert, displayPhone,
-  isValidPhone,
+  isValidPhone, buildDetailedAlert, whenText, moneyText,
 } from './alerts.js';
+import {
+  waStatus, waConfigured, testConnection, sendText, sendImage, sendRich,
+  verifyWebhookSignature, handleWebhookEvent, GRAPH,
+} from './whatsapp.js';
 import {
   hashPin, verifyPin, issueToken, readToken, can, createUser, publicUser, ROLES,
 } from './auth.js';
@@ -23,7 +27,44 @@ const HOST = process.env.HOST || '0.0.0.0';
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
-app.use(express.json({ limit: '8mb' }));
+
+/* Le webhook WhatsApp est monté AVANT le parseur JSON : Meta signe le corps
+   brut, il faut donc le conserver tel quel. */
+app.get('/api/whatsapp/webhook', (req, res) => {
+  const db = getDb();
+  const mode = req.query['hub.mode'];
+  const token = String(req.query['hub.verify_token'] || '');
+  const challenge = req.query['hub.challenge'] || '';
+  const expected = String(db.settings.waVerifyToken || '');
+  if (mode === 'subscribe' && expected && token === expected) {
+    return res.type('text/plain').send(String(challenge));
+  }
+  res.status(403).json({ error: 'Vérification du webhook refusée (jeton incorrect)' });
+});
+
+app.post('/api/whatsapp/webhook',
+  express.raw({ type: '*/*', limit: '2mb' }),
+  (req, res) => {
+    const db = getDb();
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
+    const signature = req.headers['x-hub-signature-256'];
+    if (db.settings.waAppSecret
+      && !verifyWebhookSignature(raw, signature, db.settings.waAppSecret)) {
+      return res.status(401).json({ error: 'Signature invalide' });
+    }
+    try {
+      const payload = JSON.parse(raw.toString('utf8') || '{}');
+      const summary = handleWebhookEvent(payload);
+      if (summary.statuses.length || summary.messages.length) {
+        broadcast('wa-webhook', summary);
+      }
+    } catch (err) {
+      console.error('Webhook WhatsApp :', err.message);
+    }
+    res.sendStatus(200);
+  });
+
+app.use(express.json({ limit: '12mb' }));
 
 /* ------------------------------------------------------------------ */
 /*  Utilitaires API                                                    */
@@ -375,9 +416,26 @@ app.delete('/api/categories/:id', requireAuth, requirePerm('products.manage'), w
 /* ------------------------------------------------------------------ */
 /*  Produits                                                           */
 /* ------------------------------------------------------------------ */
-function productOut(p) {
+/** Accepte une URL http(s) ou une image en data URI (photo prise au téléphone, ≤ 3 Mo) */
+function normalizeImage(raw) {
+  const v = String(raw || '').trim();
+  if (!v) return '';
+  if (/^data:image\/(png|jpe?g|webp|gif);base64,/i.test(v)) {
+    if (v.length > 4_200_000) fail(413, 'Photo trop lourde (3 Mo maximum après compression)');
+    return v;
+  }
+  if (/^https?:\/\//i.test(v)) return v.slice(0, 2000);
+  fail(400, 'Photo invalide : utilisez une URL ou téléversez une image');
+}
+
+function productOut(p, req = null) {
   const state = stockState(p);
-  return { ...p, state, alertThreshold: thresholdOf(p) };
+  return {
+    ...p,
+    state,
+    alertThreshold: thresholdOf(p),
+    imageUrl: req ? publicImageUrl(req, p) : '',
+  };
 }
 
 app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, res) => {
@@ -386,7 +444,9 @@ app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, r
   const category = req.query.category || '';
   const state = req.query.state || '';
   const scope = scopeOf(req);
-  let items = db.products.filter((p) => (p.storeId || scope.id) === scope.id).map(productOut);
+  let items = db.products
+    .filter((p) => (p.storeId || scope.id) === scope.id)
+    .map((p) => productOut(p, req));
   if (req.query.active === '0') items = items.filter((p) => p.active === false);
   else items = items.filter((p) => p.active !== false);
   if (q) {
@@ -408,7 +468,7 @@ app.get('/api/products/lookup/:code', requireAuth, requirePerm('products.view'),
     (x) => x.barcode === code || x.sku?.toLowerCase() === code.toLowerCase(),
   );
   if (!p) fail(404, 'Produit inconnu');
-  res.json(productOut(p));
+  res.json(productOut(p, req));
 }));
 
 app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
@@ -432,6 +492,7 @@ app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req
     alertThreshold: b.alertThreshold === '' || b.alertThreshold == null
       ? null : Number(b.alertThreshold),
     supplierId: b.supplierId || '',
+    image: normalizeImage(b.image),
     active: b.active !== false,
     createdAt: nowISO(),
     updatedAt: nowISO(),
@@ -447,7 +508,7 @@ app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req
     });
     save();
   }
-  res.status(201).json(productOut(product));
+  res.status(201).json(productOut(product, req));
 }));
 
 app.put('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
@@ -464,6 +525,7 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((
     p.alertThreshold = b.alertThreshold === '' || b.alertThreshold == null
       ? null : Number(b.alertThreshold);
   }
+  if (b.image !== undefined) p.image = normalizeImage(b.image);
   if (b.active !== undefined) p.active = !!b.active;
   if (b.stock !== undefined && Number(b.stock) !== Number(p.stock)) {
     setStock({
@@ -475,8 +537,49 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((
   }
   p.updatedAt = nowISO();
   save();
-  res.json(productOut(p));
+  res.json(productOut(p, req));
 }));
+
+/* ------------------------------------------------------------------ */
+/*  Photos des articles (affichées dans l'app et envoyées sur WhatsApp)*/
+/* ------------------------------------------------------------------ */
+/** URL publique absolue d'une photo d'article (requise par l'API WhatsApp) */
+function publicImageUrl(req, product) {
+  if (!product?.image) return '';
+  if (/^https?:\/\//i.test(product.image)) return product.image;
+  const base = (process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+  return `${base}/api/public/product-image/${product.id}.png`;
+}
+
+app.post('/api/products/:id/photo', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
+  const p = productById(req.params.id);
+  if (!p) fail(404, 'Produit introuvable');
+  p.image = normalizeImage(req.body?.image);
+  p.updatedAt = nowISO();
+  save();
+  res.json({ ok: true, image: p.image });
+}));
+
+app.delete('/api/products/:id/photo', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
+  const p = productById(req.params.id);
+  if (!p) fail(404, 'Produit introuvable');
+  p.image = '';
+  save();
+  res.json({ ok: true });
+}));
+
+/* Sert la photo d'un article (URL publique utilisable par WhatsApp Cloud API) */
+app.get('/api/public/product-image/:id.png', (req, res) => {
+  const p = productById(req.params.id);
+  if (!p || !p.image) return res.status(404).send('Image introuvable');
+  const m = /^data:(image\/(png|jpe?g|webp|gif));base64,(.+)$/i.exec(p.image);
+  if (m) {
+    const buf = Buffer.from(m[3], 'base64');
+    res.type(m[1]).set('Cache-Control', 'public, max-age=86400').send(buf);
+    return undefined;
+  }
+  return res.redirect(p.image);
+});
 
 app.delete('/api/products/:id', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
   const db = getDb();
@@ -504,7 +607,7 @@ app.post('/api/stock/adjust', requireAuth, requirePerm('stock.manage'), wrap((re
     severity: 'info',
     meta: { productId, before: mv.before, after: mv.after },
   });
-  res.json({ movement: mv, product: productOut(p) });
+  res.json({ movement: mv, product: productOut(p, req) });
 }));
 
 app.get('/api/movements', requireAuth, requirePerm('stock.view'), wrap((req, res) => {
@@ -616,6 +719,16 @@ app.post('/api/clients/:id/pay', requireAuth, requirePerm('clients.manage'), wra
     actor: userLabel(req.user),
     severity: 'success',
     meta: { clientId: client.id },
+    alert: {
+      total: amount - remaining,
+      paid: amount - remaining,
+      clientName: client.name,
+      extraLines: [
+        `👥 Client : ${client.name}`,
+        `💰 Montant reçu : ${money(amount - remaining, db.settings.currency)}`,
+        `⏳ Restant dû : ${money(Math.max(0, clientOut(client).debt), db.settings.currency)}`,
+      ],
+    },
   });
   res.json({ applied: amount - remaining, remaining, client: clientOut(client) });
 }));
@@ -733,6 +846,30 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
   const articleCount = items.reduce((s, it) => s + it.qty, 0);
   const summary = items.map((it) => `${it.qty}× ${it.name}`).join(', ');
 
+  const alertImage = (() => {
+    for (const it of items) {
+      const p = productById(it.productId);
+      const url = publicImageUrl(req, p);
+      if (url) return url;
+    }
+    return '';
+  })();
+
+  /* Détail complet pour WhatsApp/SMS : article, quantité, prix unitaire, stock */
+  const alertItems = items.map((it) => {
+    const p = productById(it.productId);
+    const stock = Number(p?.stock ?? 0);
+    return {
+      name: it.name,
+      qty: it.qty,
+      unit: p?.unit || '',
+      price: it.price,
+      lineTotal: it.lineTotal,
+      stock,
+      note: stock <= 0 ? 'Réapprovisionnement urgent' : undefined,
+    };
+  });
+
   if (db.settings.notifyOnEverySale) {
     notify({
       type: 'sale',
@@ -741,6 +878,15 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
       actor: sale.cashierName,
       severity: 'success',
       meta: { saleId: sale.id, total, items: articleCount },
+      alert: {
+        items: alertItems,
+        total,
+        paid,
+        due,
+        clientName: sale.clientName,
+        extraLines: [`💳 Paiement : ${paymentMethod}`, `🧾 Reçu : ${sale.number}`],
+        imageUrl: alertImage,
+      },
     });
   }
   if (total >= Number(db.settings.largeSaleThreshold || 0) && db.settings.largeSaleThreshold > 0) {
@@ -751,6 +897,15 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
       actor: sale.cashierName,
       severity: 'success',
       meta: { saleId: sale.id, total },
+      alert: {
+        items: alertItems,
+        total,
+        paid,
+        due,
+        clientName: sale.clientName,
+        extraLines: [`🧾 Reçu : ${sale.number}`],
+        imageUrl: alertImage,
+      },
     });
   }
   if (due > 0 && db.settings.notifyOnCredit) {
@@ -761,6 +916,18 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
       actor: sale.cashierName,
       severity: 'warning',
       meta: { saleId: sale.id, clientId, due },
+      alert: {
+        items: alertItems,
+        total,
+        paid,
+        due,
+        clientName: sale.clientName,
+        extraLines: [
+          `👥 Client : ${sale.clientName || 'non renseigné'}`,
+          '⏳ Montant à recouvrer',
+        ],
+        imageUrl: alertImage,
+      },
     });
   }
 
@@ -842,6 +1009,21 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
     actor: req.user.name,
     severity: 'danger',
     meta: { saleId: sale.id },
+    alert: {
+      items: sale.items.map((it) => {
+        const p = productById(it.productId);
+        return {
+          name: it.name, qty: it.qty, unit: p?.unit || '', price: it.price,
+          lineTotal: it.lineTotal, stock: Number(p?.stock ?? 0),
+        };
+      }),
+      total: sale.total,
+      extraLines: [
+        `🧾 Reçu annulé : ${sale.number}`,
+        `📝 Motif : ${sale.cancelReason || 'non précisé'}`,
+        '♻️ Stock réintégré automatiquement',
+      ],
+    },
   });
   res.json({ ok: true, sale });
 }));
@@ -897,6 +1079,18 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((r
     actor: req.user.name,
     severity: 'info',
     meta: { purchaseId: purchase.id, total },
+    alert: {
+      items: items.map((it) => {
+        const p = productById(it.productId);
+        return {
+          name: it.name, qty: it.qty, unit: p?.unit || '', price: it.unitCost,
+          lineTotal: it.lineTotal, stock: Number(p?.stock ?? 0),
+        };
+      }),
+      total,
+      paid: purchase.paid,
+      extraLines: [`🚚 Fournisseur : ${purchase.supplierName || 'non renseigné'}`],
+    },
   });
   res.status(201).json(purchase);
 }));
@@ -942,6 +1136,18 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
       actor: req.user.name,
       severity: 'warning',
       meta: { expenseId: expense.id, amount },
+      alert: {
+        items: [{
+          name: label,
+          qty: 1,
+          price: amount,
+          lineTotal: amount,
+          note: req.body?.note ? `Note : ${req.body.note}` : undefined,
+        }],
+        total: amount,
+        paid: amount,
+        extraLines: [`🗂️ Catégorie : ${expense.category}`],
+      },
     });
   }
   res.status(201).json(expense);
@@ -1334,7 +1540,9 @@ app.get('/api/notifications/:id/link', requireAuth, wrap((req, res) => {
   const n = db.notifications.find((x) => x.id === req.params.id);
   if (!n) fail(404, 'Notification introuvable');
   const s = db.settings;
-  const message = `[${s.businessName}] ${n.title}\n${n.message}`;
+  /* On renvoie le texte détaillé déjà préparé (article, qté, PU, stock) */
+  const queued = (db.outbox || []).find((o) => o.meta?.notifId === n.id);
+  const message = queued?.message || `[${s.businessName}] ${n.title}\n${n.message}`;
   res.json({
     whatsapp: whatsappLink({ phone: s.ownerPhone, message }),
     sms: smsLink({ phone: s.ownerPhone, message }),
@@ -1370,6 +1578,122 @@ app.post('/api/alerts/clear', requireAuth, requirePerm('settings.manage'), wrap(
   db.outbox = keep;
   save();
   res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  API WhatsApp Business (Cloud API)                                  */
+/* ------------------------------------------------------------------ */
+app.get('/api/whatsapp/status', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
+  const s = db.settings;
+  res.json({
+    ...waStatus(),
+    phoneNumberId: s.waPhoneNumberId || '',
+    ownerPhone: displayPhone(s.ownerPhone || ''),
+    apiVersion: s.waApiVersion || 'v20.0',
+    templateName: s.waTemplateName || '',
+    templateLang: s.waTemplateLang || 'fr',
+    useTemplate: !!s.waUseTemplate,
+    sendPhoto: s.waSendPhoto !== false,
+    hasToken: !!s.waToken,
+    channel: s.alertsChannel || 'app',
+    provider: s.smsProvider || 'simule',
+    webhookPath: '/api/whatsapp/webhook',
+  });
+}));
+
+app.post('/api/whatsapp/test', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const result = await testConnection();
+  res.json({ ok: true, ...result });
+}));
+
+/* Envoi d'un message de test réel vers le numéro du propriétaire */
+app.post('/api/whatsapp/test-message', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  if (!waConfigured()) fail(400, 'Renseignez le Phone number ID et le jeton d’accès, puis activez l’envoi automatique');
+  const s = db.settings;
+  if (!s.ownerPhone) fail(400, 'Renseignez le numéro du propriétaire');
+  const w = whenText();
+  const text = [
+    '✅ TEST GESTISTOCK',
+    `🏪 ${s.businessName}`,
+    `🗓️ ${w.date}`,
+    `🕒 ${w.time}`,
+    '',
+    'Si vous lisez ce message, les alertes WhatsApp sont bien branchées.',
+    'Vous recevrez désormais : ventes, crédits, ruptures de stock.',
+    '',
+    !s.waUseTemplate
+      ? 'Rappel Meta : pour écrire hors de la fenêtre de 24 h, répondez « bonjour » à ce message pour ouvrir la conversation, ou utilisez un modèle approuvé.'
+      : `Modèle utilisé : ${s.waTemplateName || '—'}`,
+  ].join('\n');
+  const result = await sendRich({
+    to: s.ownerPhone,
+    text,
+    templateVars: [s.businessName, w.full, 'Test de connexion'],
+  });
+  const db2 = getDb();
+  db2.outbox = db2.outbox || [];
+  const entry = {
+    id: uid('out_'), type: 'test', to: normalizePhone(s.ownerPhone, s.ownerPhoneCountry),
+    channel: 'whatsapp-api', message: text, shortMessage: 'GestiStock : test OK',
+    meta: {}, status: 'sent', provider: 'cloud',
+    providerMessageId: result?.messages?.[0]?.id || '',
+    attempts: 1, lastError: '', createdAt: nowISO(), sentAt: nowISO(),
+  };
+  db2.outbox.unshift(entry);
+  save();
+  res.status(201).json({ ok: true, entry, result });
+}));
+
+/* Journal des messages WhatsApp entrants (utile pour le support) */
+app.get('/api/whatsapp/webhook/log', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const meta = getDb().meta;
+  res.json({
+    lastWebhookAt: meta.waLastWebhookAt || null,
+    events: (meta.waWebhook?.events || []).slice(0, 10),
+    messages: (meta.waWebhook?.messages || []).slice(0, 20),
+  });
+}));
+
+/* Envoyer une notification (ou un rappel de stock) sur WhatsApp, avec photo */
+app.post('/api/whatsapp/send-individual', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  if (!waConfigured()) fail(400, 'API WhatsApp non configurée');
+  const { to, text, imageUrl } = req.body || {};
+  if (!text) fail(400, 'Message vide');
+  const result = await sendRich({ to: to || getDb().settings.ownerPhone, text, imageUrl });
+  res.json({ ok: true, result });
+}));
+
+/* Envoi automatique immédiat de toutes les alertes en attente */
+app.post('/api/alerts/deliver', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  if (!waConfigured()) fail(400, 'API WhatsApp non configurée');
+  const pending = (db.outbox || []).filter((o) => o.status !== 'sent');
+  const results = { sent: 0, failed: 0, errors: [] };
+  for (const entry of pending.slice(0, 25)) {
+    try {
+      const result = await sendRich({
+        to: entry.to,
+        text: entry.message,
+        imageUrl: entry.meta?.imageUrl || '',
+        templateVars: entry.meta?.templateVars || [entry.message],
+      });
+      entry.status = 'sent';
+      entry.sentAt = nowISO();
+      entry.lastError = '';
+      entry.provider = 'cloud';
+      entry.providerMessageId = result?.messages?.[0]?.id || '';
+      results.sent += 1;
+    } catch (err) {
+      entry.status = 'failed';
+      entry.lastError = String(err.message || err).slice(0, 240);
+      results.failed += 1;
+      results.errors.push(err.message);
+    }
+  }
+  save();
+  res.json(results);
 }));
 
 /* ------------------------------------------------------------------ */
@@ -1469,7 +1793,8 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate', 'dailyReportHour'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
-    'requirePinForDiscount', 'autoPrintReceipt'];
+    'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
+    'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
     if (!isValidPhone(req.body.ownerPhone, country)) {

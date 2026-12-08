@@ -47,6 +47,18 @@ export function defaultSettings() {
     alertMinAmount: 0,         // n'alerter hors app qu'au-delà de ce montant (0 = tout)
     alertQuietStart: 0,        // heures calmes (22 = 22h)
     alertQuietEnd: 0,
+    // API WhatsApp Business (Cloud API — Meta)
+    waProvider: 'link',        // link (wa.me) | cloud (envoi automatique)
+    waPhoneNumberId: '',       // "Phone number ID" du tableau de bord Meta
+    waToken: '',               // jeton permanent d'accès
+    waVerifyToken: '',         // mot choisi pour vérifier le webhook
+    waAppSecret: '',           // optionnel : vérification de signature
+    waApiVersion: 'v20.0',
+    waTemplateName: '',        // modèle approuvé (hors fenêtre 24 h)
+    waTemplateLang: 'fr',
+    waUseTemplate: false,
+    waSendPhoto: true,         // envoyer la photo de l'article
+    alertIncludeHour: true,
     // Impression thermique
     thermalEnabled: false,
     thermalWidth: '58',        // 58 | 80 mm

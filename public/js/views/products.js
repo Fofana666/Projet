@@ -134,8 +134,15 @@ export async function renderProducts(root, ctx) {
     const value = Math.max(0, p.stock) * Number(p.cost || 0);
     return `<tr data-pid="${esc(p.id)}">
               <td>
-                <div class="strong small">${esc(p.name)} ${p.active === false ? '<span class="pill">archivé</span>' : ''}</div>
-                <div class="muted" style="font-size:.71rem">${esc(p.sku || '')}${p.barcode ? ` · ${esc(p.barcode)}` : ''}</div>
+                <div class="row" style="gap:9px;flex-wrap:nowrap">
+                  ${p.image
+    ? `<img src="${esc(p.image)}" alt="" style="width:38px;height:38px;border-radius:9px;object-fit:cover;border:1px solid var(--border);flex:0 0 38px" />`
+    : `<div style="width:38px;height:38px;border-radius:9px;background:var(--bg-soft);display:grid;place-items:center;font-size:16px;flex:0 0 38px">📦</div>`}
+                  <div style="min-width:0">
+                    <div class="strong small truncate">${esc(p.name)} ${p.active === false ? '<span class="pill">archivé</span>' : ''}</div>
+                    <div class="muted" style="font-size:.71rem">${esc(p.sku || '')}${p.barcode ? ` · ${esc(p.barcode)}` : ''}</div>
+                  </div>
+                </div>
               </td>
               <td class="hide-mobile soft small">
                 ${cat ? `<span class="pill" style="background:${esc(cat.color)}22;color:${esc(cat.color)}">${esc(cat.name)}</span>` : '<span class="muted">—</span>'}
@@ -182,6 +189,27 @@ export async function renderProducts(root, ctx) {
       wide: true,
       body: `
         <div class="form-grid">
+          <div class="field" style="grid-column:1/-1">
+            <label>Photo de l'article</label>
+            <div class="row" style="gap:12px;align-items:flex-start">
+              <div id="photo-box" style="width:74px;height:74px;border-radius:12px;border:1px dashed var(--border-strong);display:grid;place-items:center;overflow:hidden;flex:0 0 74px;background:var(--bg-soft)">
+                ${p?.image ? `<img src="${esc(p.image)}" style="width:100%;height:100%;object-fit:cover" />` : '<span style="font-size:24px">📷</span>'}
+              </div>
+              <div style="flex:1;min-width:0">
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <label class="btn btn-sm" style="cursor:pointer;margin:0">
+                    📷 Prendre / choisir une photo
+                    <input type="file" id="f-photo" accept="image/*" capture="environment" hidden />
+                  </label>
+                  <button type="button" class="btn btn-sm btn-ghost" id="f-photo-clear">Retirer</button>
+                </div>
+                <span class="help" style="margin-top:4px;display:block">
+                  Recommandée : elle part avec l'alerte WhatsApp. Photo compressée automatiquement.
+                </span>
+                <input class="input" id="f-image-url" placeholder="ou collez un lien https://…" value="${p?.image && !p.image.startsWith('data:') ? esc(p.image) : ''}" style="margin-top:6px;font-size:.8rem;padding:6px 9px" />
+              </div>
+            </div>
+          </div>
           <div class="field" style="grid-column:1/-1">
             <label>Nom du produit *</label>
             <input class="input" id="f-name" placeholder="Ex : Riz parfumé 5 kg" value="${esc(p?.name || '')}" />
@@ -239,6 +267,46 @@ export async function renderProducts(root, ctx) {
         <button class="btn btn-primary" id="f-save">${isEdit ? 'Enregistrer' : 'Créer le produit'}</button>`,
     });
 
+    /* ----- Photo de l'article (compression côté téléphone) ----- */
+    let photoData = p?.image || '';
+    const photoBox = m.overlay.querySelector('#photo-box');
+    const fileInput = m.overlay.querySelector('#f-photo');
+    const urlInput = m.overlay.querySelector('#f-image-url');
+
+    const paintPhoto = () => {
+      if (!photoBox) return;
+      photoBox.innerHTML = photoData
+        ? `<img src="${esc(photoData)}" style="width:100%;height:100%;object-fit:cover" />`
+        : '<span style="font-size:24px">📷</span>';
+    };
+
+    fileInput?.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      if (!file) return;
+      try {
+        photoData = await compressImage(file, 900, 0.72);
+        paintPhoto();
+        if (urlInput) urlInput.value = '';
+        toast('Photo prête', { type: 'success' });
+      } catch (err) {
+        toast(`Photo refusée : ${err.message}`, { type: 'danger' });
+      }
+    });
+
+    m.overlay.querySelector('#f-photo-clear')?.addEventListener('click', () => {
+      photoData = '';
+      if (fileInput) fileInput.value = '';
+      if (urlInput) urlInput.value = '';
+      paintPhoto();
+    });
+
+    urlInput?.addEventListener('input', () => {
+      if (urlInput.value.trim()) {
+        photoData = urlInput.value.trim();
+        paintPhoto();
+      }
+    });
+
     const priceEl = m.overlay.querySelector('#f-price');
     const costEl = m.overlay.querySelector('#f-cost');
     const marginEl = m.overlay.querySelector('#f-margin');
@@ -267,6 +335,7 @@ export async function renderProducts(root, ctx) {
         alertThreshold: m.overlay.querySelector('#f-threshold').value,
         barcode: m.overlay.querySelector('#f-barcode').value.trim(),
         sku: m.overlay.querySelector('#f-sku').value.trim(),
+        image: photoData,
       };
       if (!payload.name) return m.setError('Le nom du produit est obligatoire');
       try {
@@ -502,4 +571,41 @@ export async function renderProducts(root, ctx) {
 
   renderTable();
   loadMovements();
+}
+
+
+/* ------------------------------------------------------------------ */
+/*  Compression d'image côté navigateur (canvas)                       */
+/*  Réduit une photo de téléphone à ~900 px et 72 % de qualité.        */
+/* ------------------------------------------------------------------ */
+function compressImage(file, maxSize = 900, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    if (!file.type.startsWith('image/')) {
+      reject(new Error('le fichier n’est pas une image'));
+      return;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      reject(new Error('fichier trop lourd (12 Mo maximum)'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('lecture impossible'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('image illisible'));
+      img.onload = () => {
+        const ratio = Math.min(1, maxSize / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * ratio));
+        const h = Math.max(1, Math.round(img.height * ratio));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx2 = canvas.getContext('2d');
+        ctx2.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
 }

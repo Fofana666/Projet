@@ -39,6 +39,13 @@ export function seedDemo({ blank = false } = {}) {
     smsProvider: 'simule',
     alertMinAmount: 0,
     // Impression thermique d'un reçu 58 mm
+    // API WhatsApp Business (à renseigner par le propriétaire dans Paramètres)
+    waProvider: 'link',
+    waPhoneNumberId: '',
+    waToken: '',
+    waVerifyToken: 'gestistock-demo',
+    waApiVersion: 'v20.0',
+    waSendPhoto: true,
     thermalEnabled: true,
     thermalWidth: '58',
     autoPrintThermal: false,

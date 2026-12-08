@@ -17,7 +17,9 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | Fonction | Détail |
 |---|---|
 | 🔔 **Notifications en direct** | Chaque vente, crédit, dépense, annulation ou rupture de stock arrive instantanément (technologie *Server-Sent Events*, pas besoin de recharger la page). |
-| 💬 **Alertes WhatsApp / SMS** | Le numéro du propriétaire est **saisi à l'installation** : chaque événement peut partir sur son téléphone (lien WhatsApp prêt à envoyer, ou SMS automatique via Twilio / webhook, avec journal et renvoi). |
+| 💬 **Alertes WhatsApp** | Numéro saisi **à l'installation**. Deux modes : lien `wa.me` (gratuit) ou **API WhatsApp Business (Cloud API)** pour un envoi 100 % automatique — voir [WHATSAPP.md](WHATSAPP.md). |
+| 🖼️ **Alertes détaillées** | Chaque alerte contient **date, heure, boutique, article, quantité, prix unitaire, stock restant ou RUPTURE**, le caissier et la **photo de l'article**. |
+| 📷 **Photo par article** | Prise au téléphone (compressée automatiquement) ou URL ; affichée en caisse et envoyée sur WhatsApp. |
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
@@ -35,9 +37,14 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 - Blocage si le stock est insuffisant (paramétrable).
 
 ### Alertes hors application
-- **WhatsApp** : le message est préparé (produits, montant, caissier, heure) et s'ouvre
-  dans WhatsApp en un geste — gratuit, sans crédit SMS.
+- **WhatsApp (Cloud API)** : envoi automatique du message **et de la photo de l'article**,
+  avec accusés de livraison via webhook. Configuration guidée dans les paramètres
+  — guide complet : [WHATSAPP.md](WHATSAPP.md).
+- **WhatsApp (lien `wa.me`)** : message préparé, envoyé en un geste — gratuit.
 - **SMS automatique** : Twilio (SID + token + expéditeur) ou votre passerelle locale via webhook.
+
+Chaque message contient : date et heure, boutique, caissier, **article**, **quantité**,
+**prix unitaire**, **stock restant ou rupture**, total et mode de paiement.
 - **Filtres utiles** : montant minimum, heures calmes (ex. 22 h → 7 h), types d'événements.
 - **Journal d'envoi** : chaque alerte est archivée (envoyée / prête / échec) et peut être renvoyée.
 
@@ -109,8 +116,15 @@ d'accueil »** pour l'utiliser comme une application.
 **Alertes WhatsApp / SMS**
 - numéro du propriétaire (saisi à l'installation, modifiable)
 - canal : application seule, WhatsApp, SMS, ou les deux
-- envoi automatique : préparation du message (gratuit) / Twilio / webhook
-- montant minimum d'alerte, heures calmes, journal d'envoi et test
+- **API WhatsApp Business** : Phone number ID, jeton permanent, jeton de vérification,
+  App Secret, version d'API, modèle approuvé et sa langue, envoi de la photo
+- URL de webhook prête à copier, test de connexion et message de test réel
+- envoi automatique : préparation du message (gratuit) / Cloud API / Twilio / webhook
+- montant minimum d'alerte, heures calmes, journal d'envoi, renvoi et « tout envoyer »
+
+**Photos des articles**
+- téléversement depuis le téléphone (compression canvas 900 px) ou URL https
+- servies publiquement pour WhatsApp (`/api/public/product-image/<id>.png`)
 
 **Imprimante thermique**
 - activation, 58 ou 80 mm, nombre de copies, QR code, impression automatique
@@ -150,7 +164,8 @@ server/
   auth.js      PIN haché (scrypt), jetons signés (HMAC), rôles & permissions
   logic.js     stock, alertes, statistiques, formatage monétaire
   events.js    bus temps réel + création des notifications
-  alerts.js    WhatsApp / SMS : normalisation des numéros, envoi, file d'attente
+  alerts.js    alertes détaillées, numéros, file d'attente, Twilio / webhook
+  whatsapp.js  WhatsApp Cloud API : texte, image, modèle, webhook, signatures
   seed.js      données de démonstration / remise à zéro
 public/
   index.html
@@ -177,8 +192,9 @@ data/
 - Les données restent **chez vous** : rien n'est envoyé sur Internet, sauf si vous
   activez explicitement l'envoi SMS automatique (Twilio / webhook) — et dans ce cas
   seuls le texte de l'alerte et votre numéro sortent.
-- En mode WhatsApp, l'application prépare simplement un lien : aucun message ne part
-  sans votre geste.
+- En mode lien `wa.me`, l'application prépare seulement un message : rien ne part sans
+  votre geste. En mode Cloud API, seuls le texte de l'alerte, le numéro du propriétaire
+  et l'éventuelle photo de l'article transitent par Meta — tout le reste reste chez vous.
 
 ---
 
@@ -196,7 +212,7 @@ data/
 ## ☕ Avancement possible
 
 Cette base est faite pour grandir : lecteur de code-barres USB, application mobile
-native, passage à PostgreSQL pour plusieurs dizaines de caisses, ou intégration directe
-de l'API WhatsApp Business (Cloud API) à la place du lien wa.me.
+native, passage à PostgreSQL pour plusieurs dizaines de caisses, ou réponses
+automatiques du propriétaire par WhatsApp (« stock », « jour »).
 
 Version 1.0 — faite pour les commerçants qui veulent garder l'œil sur tout. 👁️

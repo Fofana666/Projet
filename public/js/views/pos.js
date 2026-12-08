@@ -117,7 +117,9 @@ export async function renderPos(root, ctx) {
       ${list.map((p) => `
         <button class="product-tile ${p.state === 'out' ? 'out' : ''}" data-pid="${esc(p.id)}">
           <div class="row" style="gap:6px">
-            <span class="pemoji">${emojiFor(p)}</span>
+            ${p.image
+    ? `<img src="${esc(p.image)}" alt="" style="width:34px;height:34px;border-radius:8px;object-fit:cover;border:1px solid var(--border)" />`
+    : `<span class="pemoji">${emojiFor(p)}</span>`}
             ${p.state !== 'ok' ? `<span class="pill ${p.state === 'out' ? 'pill-danger' : 'pill-warning'}" style="font-size:.62rem;padding:1px 6px">${p.state === 'out' ? 'rupture' : `reste ${p.stock}`}</span>` : ''}
           </div>
           <div class="pname">${esc(p.name)}</div>

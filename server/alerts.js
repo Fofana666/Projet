@@ -1,4 +1,5 @@
 import { getDb, uid, nowISO, save } from './store.js';
+import { waConfigured, deliverWhatsApp } from './whatsapp.js';
 
 /* =================================================================
    Alertes hors application : WhatsApp (lien/Cloud API) et SMS
@@ -104,7 +105,7 @@ async function sendViaWebhook(settings, to, body) {
  * sur Internet : le message est conservé et peut être ouvert dans
  * WhatsApp depuis l'application (mode le plus économique).
  */
-export async function queueAlert({ type = 'info', message, meta = {} }) {
+export async function queueAlert({ type = 'info', message, shortMessage = '', meta = {} }) {
   const db = getDb();
   const s = db.settings;
   const channel = s.alertsChannel || 'app';
@@ -119,6 +120,7 @@ export async function queueAlert({ type = 'info', message, meta = {} }) {
     to: normalizePhone(s.ownerPhone, s.ownerPhoneCountry),
     channel,
     message,
+    shortMessage,
     meta,
     status: 'pending',
     provider: s.smsProvider || 'simule',
@@ -131,7 +133,23 @@ export async function queueAlert({ type = 'info', message, meta = {} }) {
   if (db.outbox.length > 300) db.outbox.length = 300;
   save();
 
-  // Envoi automatique si un vrai fournisseur est configuré
+  /* --- 1) API WhatsApp Business : envoi automatique (photo + légende) --- */
+  const wantsWhatsAppApi = (entry.provider === 'cloud' || s.smsProvider === 'cloud' || s.waProvider === 'cloud')
+    && waConfigured();
+  if (wantsWhatsAppApi) {
+    try {
+      entry.attempts += 1;
+      await deliverWhatsApp(entry);
+      return entry;
+    } catch (err) {
+      entry.status = 'failed';
+      entry.lastError = String(err.message || err).slice(0, 240);
+      save();
+      return entry;
+    }
+  }
+
+  // --- 2) Autres fournisseurs (Twilio / webhook) ---
   const canAutoSend = entry.provider === 'twilio'
     ? !!(s.twilioSid && s.twilioToken && s.twilioFrom)
     : entry.provider === 'webhook' ? !!s.smsWebhookUrl : false;
@@ -139,7 +157,7 @@ export async function queueAlert({ type = 'info', message, meta = {} }) {
   if (canAutoSend) {
     try {
       entry.attempts += 1;
-      if (entry.provider === 'twilio') await sendViaTwilio(s, entry.to, message);
+      if (entry.provider === 'twilio') await sendViaTwilio(s, entry.to, shortMessage || message);
       else await sendViaWebhook(s, entry.to, message);
       entry.status = 'sent';
       entry.sentAt = nowISO();
@@ -165,7 +183,11 @@ export async function resendAlert(id) {
   const s = db.settings;
   try {
     entry.attempts += 1;
-    if (entry.provider === 'twilio') await sendViaTwilio(s, entry.to, entry.message);
+    if ((s.waProvider === 'cloud' || entry.channel === 'whatsapp-api') && waConfigured()) {
+      await deliverWhatsApp(entry);
+      return entry;
+    }
+    if (entry.provider === 'twilio') await sendViaTwilio(s, entry.to, entry.shortMessage || entry.message);
     else if (entry.provider === 'webhook') await sendViaWebhook(s, entry.to, entry.message);
     else {
       entry.status = 'ready';
@@ -183,9 +205,113 @@ export async function resendAlert(id) {
   return entry;
 }
 
+export const CURRENCY_SYMBOLS = { FCFA: 'FCFA', '€': '€', $: '$', MAD: 'MAD', GNF: 'GNF', CDF: 'CDF' };
+
+export function moneyText(n, currency = 'FCFA') {
+  const value = Math.round(Number(n) || 0);
+  return `${value.toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ')} ${currency}`;
+}
+
+export function whenText(at = new Date()) {
+  const d = at instanceof Date ? at : new Date(at);
+  const date = d.toLocaleDateString('fr-FR', { weekday: 'long', day: '2-digit', month: 'long', year: 'numeric' });
+  const time = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  return { date, time, full: `${date} à ${time}` };
+}
+
+/**
+ * Construit un message d'alerte détaillé lisible sur WhatsApp / SMS.
+ * Le propriétaire voit : date, heure, boutique, article, quantité,
+ * prix unitaire, stock restant (ou rupture) et le caissier.
+ */
+export function buildDetailedAlert({
+  type = 'sale',
+  businessName = 'GestiStock',
+  storeName = '',
+  actor = '',
+  at = new Date(),
+  currency = 'FCFA',
+  items = [],
+  total = null,
+  paid = null,
+  due = null,
+  clientName = '',
+  extraLines = [],
+  title = '',
+} = {}) {
+  const w = whenText(at);
+  const head = {
+    sale: '🧾 NOUVELLE VENTE',
+    large_sale: '💰 GROSSE VENTE',
+    credit: '📝 VENTE À CRÉDIT',
+    low_stock: '⚠️ STOCK BAS',
+    out_of_stock: '🚫 RUPTURE DE STOCK',
+    purchase: '📦 RÉCEPTION DE MARCHANDISE',
+    expense: '💸 DÉPENSE',
+    cancel: '↩️ VENTE ANNULÉE',
+    payment: '✅ DETTE RÉGLÉE',
+    inventory: '📋 INVENTAIRE',
+    test: '✅ TEST D’ALERTE',
+  }[type] || 'ℹ️ ALERTE';
+
+  const lines = [];
+  lines.push(`${head}${title ? ` — ${title}` : ''}`);
+  lines.push(`🏪 ${businessName}${storeName && storeName !== businessName ? ` (${storeName})` : ''}`);
+  lines.push(`🗓️ ${w.date}`);
+  lines.push(`🕒 ${w.time}`);
+  if (actor) lines.push(`👤 Caissier : ${actor}`);
+
+  if (items.length) {
+    lines.push('');
+    lines.push('📋 DÉTAIL :');
+    for (const it of items) {
+      lines.push(`• ${it.name}`);
+      const qty = Number(it.qty || 0);
+      const unit = it.unit ? ` ${it.unit}` : '';
+      lines.push(`   Quantité : ${qty}${unit}`);
+      if (it.price !== undefined && it.price !== null) {
+        lines.push(`   Prix unitaire : ${moneyText(it.price, currency)}`);
+      }
+      if (it.lineTotal !== undefined && qty > 1) {
+        lines.push(`   Sous-total : ${moneyText(it.lineTotal, currency)}`);
+      }
+      if (it.stock !== undefined && it.stock !== null) {
+        const stock = Number(it.stock);
+        lines.push(stock <= 0
+          ? '   Stock : ❌ RUPTURE (0 disponible)'
+          : `   Stock restant : ${stock}${unit}`);
+      }
+      if (it.note) lines.push(`   ${it.note}`);
+    }
+  }
+
+  if (total !== null && total !== undefined) {
+    lines.push('');
+    lines.push(`💰 TOTAL : ${moneyText(total, currency)}`);
+    if (paid !== null && paid !== undefined) lines.push(`💵 Payé : ${moneyText(paid, currency)}`);
+    if (due) lines.push(`⏳ Reste à payer : ${moneyText(due, currency)}`);
+    if (clientName) lines.push(`👥 Client : ${clientName}`);
+  }
+
+  for (const l of extraLines.filter(Boolean)) lines.push(l);
+
+  lines.push('');
+  lines.push(`— GestiStock · ${w.time} ${w.date.split(' ').slice(0, 3).join(' ')}`);
+  return lines.join('\n');
+}
+
+/** Version courte (SMS : 160 caractères par segment) */
+export function buildShortAlert({ type = 'sale', businessName = '', at = new Date(), items = [], total, currency = 'FCFA' } = {}) {
+  const h = new Date(at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+  const d = new Date(at).toLocaleDateString('fr-FR');
+  const first = items[0];
+  if (!first) return `${businessName} ${h} ${d} : ${type}`;
+  return `${businessName} ${d} ${h} - ${first.qty}x ${first.name} a ${moneyText(first.price, currency)}`
+    + `${total ? ` = ${moneyText(total, currency)}` : ''}`
+    + `${first.stock !== undefined ? (Number(first.stock) <= 0 ? ' RUPTURE' : ` stock ${first.stock}`) : ''}`;
+}
+
 export function buildAlertText({ businessName, title, message, at = new Date() }) {
-  const time = at.toLocaleString('fr-FR', {
-    day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit',
-  });
-  return `[${businessName}] ${title}\n${message}\n(${time})`;
+  const w = whenText(at);
+  return `[${businessName}] ${title}\n${message}\n🗓️ ${w.date} · 🕒 ${w.time}`;
 }

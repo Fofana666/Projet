@@ -172,6 +172,13 @@ export async function renderNotifications(root, ctx) {
       el.addEventListener('click', async () => {
         const n = items.find((x) => x.id === el.dataset.nid);
         if (!n) return;
+        queuedText = '';
+        try {
+          const link = await api.get(`/api/notifications/${n.id}/link`);
+          queuedText = link.whatsapp
+            ? decodeURIComponent(new URL(link.whatsapp).searchParams.get('text') || '')
+            : '';
+        } catch { queuedText = ''; }
         if (!n.read) {
           try {
             await api.post('/api/notifications/read', { ids: [n.id] });
@@ -194,16 +201,27 @@ export async function renderNotifications(root, ctx) {
   }
 
   async function sendWhatsApp(n) {
+    /* Cloud API branchée : envoi direct, sans quitter l'application */
+    if (state.settings.waProvider === 'cloud' && n.alertStatus === 'sent') {
+      toast('Cette alerte a déjà été envoyée sur WhatsApp', { type: 'info' });
+      return;
+    }
     try {
       const data = await api.get(`/api/notifications/${n.id}/link`);
       if (!data.hasPhone) {
         toast('Renseignez le numéro du propriétaire dans Paramètres → Alertes', { type: 'warning' });
         return;
       }
+      if (state.settings.waProvider === 'cloud' && n.alertId) {
+        await api.post(`/api/alerts/${n.alertId}/resend`);
+        toast('Alerte renvoyée par l’API WhatsApp', { type: 'success' });
+        return;
+      }
       window.open(data.whatsapp, '_blank');
     } catch (err) { toast(err.message, { type: 'danger' }); }
   }
 
+  let queuedText = '';
   function openDetail(n) {
     const modal = openModal({
       title: n.title,
@@ -211,6 +229,12 @@ export async function renderNotifications(root, ctx) {
         <div class="insight ${n.severity}" style="margin-bottom:14px">
           <span class="ii">${ICONS[n.type] || 'ℹ️'}</span>
           <div style="white-space:pre-line">${esc(n.message)}</div>
+        </div>
+        <div class="field">
+          <label>Message prêt à envoyer (WhatsApp / SMS)</label>
+          <textarea class="textarea mono" readonly rows="9" style="font-size:.76rem"
+            >${esc(queuedText)}</textarea>
+          <span class="help">Date, heure, article, quantité, prix unitaire et stock restant sont inclus.</span>
         </div>
         <table>
           <tbody>

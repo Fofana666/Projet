@@ -1,5 +1,5 @@
 import { getDb, uid, nowISO, save } from './store.js';
-import { queueAlert, buildAlertText } from './alerts.js';
+import { queueAlert, buildAlertText, buildDetailedAlert, buildShortAlert } from './alerts.js';
 
 /* ------------------------------------------------------------------ */
 /*  Bus d'événements temps réel (SSE)                                  */
@@ -54,7 +54,10 @@ export const NOTIF_TYPES = {
  * @param {object} [opts.meta]     données machines (saleId, productId, ...)
  * @param {string} [opts.severity] info | success | warning | danger
  */
-export function notify({ type = 'info', title, message, actor = '', meta = {}, severity = 'info' } = {}) {
+export function notify({
+  type = 'info', title, message, actor = '', meta = {}, severity = 'info',
+  alert = null, // données détaillées pour WhatsApp / SMS (articles, stock, photo…)
+} = {}) {
   const db = getDb();
   // Le numéro du propriétaire est saisi à l'installation : c'est la cible des alertes.
   const notif = {
@@ -78,15 +81,41 @@ export function notify({ type = 'info', title, message, actor = '', meta = {}, s
   // --- relais WhatsApp / SMS vers le téléphone du propriétaire ---
   try {
     if (shouldRelay(type)) {
-      const text = buildAlertText({
+      const store = db.stores.find((x) => x.id === notif.storeId);
+      const detailed = buildDetailedAlert({
+        type,
         businessName: db.settings.businessName || 'GestiStock',
+        storeName: store?.name || '',
+        actor,
+        at: notif.createdAt,
+        currency: db.settings.currency || 'FCFA',
         title,
-        message,
+        ...(alert || {}),
       });
-      queueAlert({ type, message: text, meta: { ...meta, notifId: notif.id } })
+      const short = buildShortAlert({
+        type,
+        businessName: db.settings.businessName || '',
+        at: notif.createdAt,
+        items: alert?.items || [],
+        total: alert?.total,
+        currency: db.settings.currency || 'FCFA',
+      });
+      queueAlert({
+        type,
+        message: detailed,
+        shortMessage: short,
+        meta: {
+          ...meta,
+          notifId: notif.id,
+          imageUrl: alert?.imageUrl || '',
+          amount: alert?.total ?? meta.total ?? meta.amount ?? 0,
+        },
+      })
         .then((entry) => {
           if (entry) {
             notif.alertStatus = entry.status;
+            notif.alertId = entry.id;
+            save();
             broadcast('alert-queued', { id: entry.id, status: entry.status, type });
           }
         })

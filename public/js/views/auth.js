@@ -1,4 +1,4 @@
-import { api, state, setToken } from '../api.js';
+import { api, state, setToken, setStore } from '../api.js';
 import { icon, toast, esc, initials } from '../ui.js';
 
 const SIDE = `
@@ -251,6 +251,46 @@ export function renderLogin(root, { onDone }) {
                 <input class="input" name="phone" placeholder="+225 …" />
               </div>
             </div>
+            <div class="field" style="padding:12px;border-radius:12px;background:var(--bg-soft)">
+              <label style="display:flex;align-items:center;gap:6px">
+                📱 Numéro du propriétaire (alertes WhatsApp / SMS) *
+              </label>
+              <div class="row" style="gap:6px;margin-top:4px">
+                <select class="select" name="ownerPhoneCountry" style="width:auto;min-width:112px">
+                  <option value="CI" selected>🇨🇮 +225</option>
+                  <option value="SN">🇸🇳 +221</option>
+                  <option value="ML">🇲🇱 +223</option>
+                  <option value="BF">🇧🇫 +226</option>
+                  <option value="GN">🇬🇳 +224</option>
+                  <option value="TG">🇹🇬 +228</option>
+                  <option value="BJ">🇧🇯 +229</option>
+                  <option value="CM">🇨🇲 +237</option>
+                  <option value="CD">🇨🇩 +243</option>
+                  <option value="NG">🇳🇬 +234</option>
+                  <option value="GH">🇬🇭 +233</option>
+                  <option value="FR">🇫🇷 +33</option>
+                </select>
+                <input class="input" name="ownerPhone" required inputmode="tel" placeholder="07 00 00 00 00" style="flex:1" />
+              </div>
+              <span class="help">C'est sur ce numéro que vous recevrez chaque vente, crédit ou rupture de stock. Modifiable plus tard.</span>
+            </div>
+            <div class="field">
+              <label>Comment souhaitez-vous être alerté ?</label>
+              <div class="user-pick" id="channel-pick" style="grid-template-columns:1fr 1fr">
+                ${[['whatsapp', '💬 WhatsApp', 'Ouvrir WhatsApp (gratuit)'],
+    ['sms', '✉️ SMS', 'Nécessite un forfait SMS'],
+    ['both', '🔔 Les deux', 'WhatsApp + SMS'],
+    ['app', '📱 Application seule', 'Sans frais, écran ouvert']]
+    .map(([v, l, d]) => `
+                  <button type="button" class="user-option ${v === 'whatsapp' ? 'selected' : ''}" data-channel="${v}">
+                    <div style="flex:1;text-align:left">
+                      <div class="strong" style="font-size:.85rem">${l}</div>
+                      <div class="small muted">${d}</div>
+                    </div>
+                  </button>`).join('')}
+              </div>
+              <input type="hidden" name="alertsChannel" value="whatsapp" />
+            </div>
             <div class="form-grid">
               <div class="field">
                 <label>Monnaie</label>
@@ -281,6 +321,13 @@ export function renderLogin(root, { onDone }) {
     </div>`;
 
     const form = root.querySelector('#setup-form');
+    const channelInput = form.querySelector('[name=alertsChannel]');
+    form.querySelectorAll('[data-channel]').forEach((b) => b.addEventListener('click', () => {
+      form.querySelectorAll('[data-channel]').forEach((x) => x.classList.remove('selected'));
+      b.classList.add('selected');
+      channelInput.value = b.dataset.channel;
+    }));
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       const btn = form.querySelector('button[type=submit]');
@@ -291,7 +338,10 @@ export function renderLogin(root, { onDone }) {
         const data = await api.post('/api/setup', Object.fromEntries(fd.entries()));
         setToken(data.token);
         state.user = data.user;
-        toast('Votre commerce est prêt !', { type: 'success', title: 'Bienvenue' });
+        if (data.store?.id) setStore(data.store.id);
+        toast('Votre commerce est prêt ! Vous recevrez vos alertes sur ce numéro.', {
+          type: 'success', title: 'Bienvenue',
+        });
         onDone();
       } catch (err) {
         toast(err.message, { type: 'danger' });

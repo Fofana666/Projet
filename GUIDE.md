@@ -20,8 +20,41 @@ Choisissez votre nom sur l'écran d'accueil, puis tapez votre code PIN.
 ```bash
 node server/seed.js --empty
 ```
-Rechargez la page : l'assistant vous demande le nom de la boutique, votre nom et un
-code PIN de propriétaire (4 à 8 chiffres).
+Rechargez la page : l'assistant vous demande le nom de la boutique, votre nom, un
+code PIN de propriétaire (4 à 8 chiffres) **et votre numéro de téléphone** —
+c'est ce numéro qui recevra les alertes. Choisissez l'indicatif du pays, puis le
+canal : WhatsApp (gratuit, recommandé), SMS, les deux, ou application seule.
+
+## 3 bis. Alertes WhatsApp / SMS (le point important)
+Le numéro saisi à l'installation devient la cible des alertes. Trois modes :
+
+| Mode | Coût | Ce qui se passe |
+|---|---|---|
+| **WhatsApp** (recommandé) | Gratuit | Le message est préparé ; vous l'envoyez d'un geste depuis votre téléphone. |
+| **SMS via Twilio / webhook** | Payant | Part automatiquement vers votre numéro, même application fermée. |
+| **Application seule** | Gratuit | Alerte visuelle sur l'écran tant que l'application est ouverte. |
+
+Réglages utiles dans **Paramètres → Alertes WhatsApp / SMS** :
+- tester l'envoi (« Envoyer un test ») ;
+- **montant minimum** : n'alerter par message qu'au-delà de 10 000 FCFA par exemple ;
+- **heures calmes** : plus de messages entre 22 h et 7 h ;
+- **journal d'envoi** : renvoyer une alerte qui a échoué.
+
+Sur une notification : bouton **💬 Partager sur WhatsApp** pour transmettre au destinataire.
+
+## 3 ter. Plusieurs boutiques
+**Paramètres → Mes boutiques → Nouvelle boutique** : donnez-lui un nom, une adresse
+et un responsable. Ensuite :
+- changez de boutique avec le bouton en haut de l'écran (ou le menu « Plus » sur téléphone) ;
+- chaque boutique a son stock, ses ventes, ses clients et ses alertes ;
+- dans **Équipe**, cochez les boutiques autorisées pour chaque membre ;
+- le tableau de bord du propriétaire compare les boutiques du jour.
+
+## 3 quater. Imprimante thermique 58 / 80 mm
+**Paramètres → Imprimante thermique** : activez, choisissez 58 mm (portable) ou 80 mm
+(comptoir). Après chaque vente, le bouton **Ticket 58 mm** ouvre un ticket calibré ;
+« Imprimer » l'envoie à l'imprimante (Xprinter, Epson TM…). Le QR code optionnel
+permet de retrouver la vente.
 
 ## 4. Premiers pas recommandés
 1. **Paramètres → Ma boutique** : nom, adresse, téléphone, monnaie.
@@ -78,8 +111,14 @@ Dès que le stock passe en dessous, une alerte `Stock bas` est créée ; à zér
 | Rapports & marges | ✅ | ventes du jour | stock |
 | Clients & crédits | ✅ | ✅ | — |
 | Paramètres & équipe | ✅ | — | — |
+| Alertes WhatsApp / SMS | ✅ | voir | voir |
+| Créer / gérer les boutiques | ✅ | — | — |
 
 ## Bonnes pratiques
+- Enregistrez **votre vrai numéro** comme numéro du propriétaire (pas celui de la caisse).
+- Testez une alerte après l'installation : « Paramètres → Envoyer un test ».
+- Un compte par boutique n'est pas nécessaire : utilisez le multi-boutiques et les
+  autorisations de l'équipe.
 - Le propriétaire garde l'application ouverte sur son téléphone (indicateur **Direct** vert).
 - Un **PIN par personne** : ainsi chaque vente est attribuée à son caissier.
 - Activez « code propriétaire pour annuler » pour éviter les effacements de ventes.

@@ -4,9 +4,13 @@
 
 const TOKEN_KEY = 'gestistock.token';
 
+const STORE_KEY = 'gestistock.store';
+
 export const state = {
   token: localStorage.getItem(TOKEN_KEY) || '',
   user: null,
+  stores: [],
+  store: localStorage.getItem(STORE_KEY) || '',   // boutique active
   settings: {},
   roles: {},
   products: [],
@@ -19,6 +23,12 @@ export const state = {
   online: false,
   lastSale: null,
 };
+
+export function setStore(id) {
+  state.store = id || '';
+  if (id) localStorage.setItem(STORE_KEY, id);
+  else localStorage.removeItem(STORE_KEY);
+}
 
 export function setToken(token) {
   state.token = token || '';
@@ -41,6 +51,7 @@ async function request(method, path, body, opts = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  if (state.store) headers['X-Store-Id'] = state.store;
   let res;
   try {
     res = await fetch(path, {
@@ -103,6 +114,16 @@ export async function loadNotifications() {
   state.notifications = data.items;
   state.unread = data.unread;
   return data;
+}
+
+/* Bascule vers une autre boutique puis recharge les référentiels */
+export async function switchStore(id) {
+  await api.post(`/api/stores/${encodeURIComponent(id)}/switch`);
+  setStore(id);
+  state.products = [];
+  state.categories = [];
+  state.clients = [];
+  state.notifications = [];
 }
 
 /* Abonnement temps réel */

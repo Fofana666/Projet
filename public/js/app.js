@@ -1,5 +1,5 @@
 import {
-  api, state, setToken, setUnauthorizedHandler, connectEvents,
+  api, state, setToken, setStore, switchStore, setUnauthorizedHandler, connectEvents,
   loadSettings, loadNotifications,
 } from './api.js';
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
@@ -79,6 +79,11 @@ async function boot() {
   try {
     const me = await api.get('/api/auth/me');
     state.user = me.user;
+    state.stores = me.stores || [];
+    if (!state.store || !state.stores.some((st) => st.id === state.store)) {
+      state.store = me.currentStore || me.stores?.[0]?.id || '';
+      if (state.store) setStore(state.store);
+    }
     await loadSettings();
     window.__gsCurrency = state.settings.currency || 'FCFA';
     renderShell();
@@ -93,6 +98,11 @@ function renderAuth() {
   renderLogin(app, { onDone: async () => {
     const me = await api.get('/api/auth/me');
     state.user = me.user;
+    state.stores = me.stores || [];
+    if (!state.stores.some((st) => st.id === state.store)) {
+      state.store = me.currentStore || me.stores?.[0]?.id || '';
+      if (state.store) setStore(state.store);
+    }
     await loadSettings();
     window.__gsCurrency = state.settings.currency || 'FCFA';
     renderShell();
@@ -102,7 +112,7 @@ function renderAuth() {
 /* ------------------------------------------------------------------ */
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
-function renderShell() {
+export function renderShell() {
   const views = visibleViews();
   if (!views.find(([k]) => k === nav.current)) nav.current = views[0]?.[0] || 'settings';
   const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
@@ -153,6 +163,11 @@ function renderShell() {
             <div class="sub" id="page-sub">${esc(todayLabel())}</div>
           </div>
           <div class="topbar-actions">
+            ${state.stores.length > 1 ? `
+              <button class="btn btn-sm hide-mobile" id="store-btn" title="Changer de boutique" style="max-width:230px">
+                ${icon('home')}<span class="truncate">${esc(currentStoreName())}</span>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
+              </button>` : ''}
             <span class="pill" id="live-pill" title="Connexion temps réel">
               <span class="dot-live"></span> <span class="hide-mobile">Direct</span>
             </span>
@@ -197,6 +212,7 @@ function renderShell() {
     el.addEventListener('click', () => navigate(el.dataset.view));
   });
   app.querySelector('#new-sale-btn')?.addEventListener('click', () => navigate('pos', { focus: true }));
+  app.querySelector('#store-btn')?.addEventListener('click', openStoreSwitcher);
   app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
   app.querySelector('#user-chip')?.addEventListener('click', () => navigate('settings'));
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
@@ -214,6 +230,43 @@ function renderShell() {
   navigate(nav.current);
 }
 
+export function currentStoreName() {
+  return state.stores.find((st) => st.id === state.store)?.name
+    || state.settings.businessName || 'Ma boutique';
+}
+
+/* Changement de boutique */
+export async function openStoreSwitcher() {
+  const m = openModal({
+    title: 'Changer de boutique',
+    narrow: true,
+    body: `<div class="user-pick">
+      ${state.stores.map((st) => `
+        <button class="user-option ${st.id === state.store ? 'selected' : ''}" data-pick="${esc(st.id)}">
+          <div class="avatar" style="background:linear-gradient(135deg,#0d9488,#064e3b)">${icon('home')}</div>
+          <div style="flex:1;min-width:0">
+            <div class="strong" style="font-size:.9rem">${esc(st.name)}</div>
+            <div class="small muted truncate">${esc(st.address || 'Boutique')}</div>
+          </div>
+          ${st.id === state.store ? '<span class="pill pill-success">active</span>' : ''}
+        </button>`).join('')}
+    </div>
+    <p class="small muted" style="margin-top:12px">Les ventes, le stock et les notifications affichés correspondent à la boutique sélectionnée.</p>`,
+    footer: `<button class="btn" data-close>Fermer</button>`,
+  });
+  m.overlay.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.pick;
+    m.close();
+    if (id === state.store) return;
+    try {
+      await switchStore(id);
+      document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
+      renderShell();
+      toast(`Boutique : ${currentStoreName()}`, { type: 'info' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  }));
+}
+
 /* Menu complet sur téléphone */
 function openMenuSheet() {
   const views = visibleViews();
@@ -228,6 +281,13 @@ function openMenuSheet() {
           <div class="small muted">${esc(roleLabel)} · ${esc(state.settings.businessName || '')}</div>
         </div>
       </div>
+      ${state.stores.length > 1 ? `
+        <div class="field">
+          <label>Boutique active</label>
+          <select class="select" id="sheet-store">
+            ${state.stores.map((st) => `<option value="${esc(st.id)}" ${st.id === state.store ? 'selected' : ''}>${esc(st.name)}</option>`).join('')}
+          </select>
+        </div>` : ''}
       <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px">
         ${views.map(([k, v]) => `
           <button class="product-tile" data-go="${k}" style="min-height:82px;align-items:flex-start">
@@ -238,6 +298,16 @@ function openMenuSheet() {
       </div>`,
     footer: `<button class="btn" data-close>Fermer</button>
       <button class="btn btn-danger" data-logout>${icon('logout')} Se déconnecter</button>`,
+  });
+  m.overlay.querySelector('#sheet-store')?.addEventListener('change', async (e) => {
+    const id = e.target.value;
+    m.close();
+    try {
+      await switchStore(id);
+      document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
+      renderShell();
+      toast(`Boutique : ${currentStoreName()}`, { type: 'info' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
   });
   m.overlay.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => {
     m.close();

@@ -602,3 +602,50 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
 [data-theme="dark"] .insight.danger { background: rgba(239,68,68,.13); color: #fca5a5; }
 [data-theme="dark"] .insight.success { background: rgba(16,185,129,.13); color: #6ee7b7; }
 [data-theme="dark"] .insight.info { background: rgba(59,130,246,.13); color: #bfdbfe; }
+
+/* =================================================================
+   Multi-boutiques & ticket thermique
+   ================================================================= */
+.store-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 6px 11px; border-radius: 999px;
+  background: var(--brand-50); color: var(--brand-700);
+  font-size: .78rem; font-weight: 650; border: 1px solid transparent;
+  cursor: pointer; max-width: 230px;
+}
+.store-chip:hover { border-color: var(--brand-500); }
+[data-theme="dark"] .store-chip { background: rgba(16,185,129,.13); color: var(--brand-300); }
+
+.store-grid { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+.store-card {
+  border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 14px; background: var(--bg-elev); cursor: pointer;
+  transition: border-color .15s, transform .1s, box-shadow .15s;
+}
+.store-card:hover { border-color: var(--brand-500); box-shadow: var(--shadow); }
+.store-card:active { transform: scale(.985); }
+.store-card.active { border-color: var(--brand-600); box-shadow: 0 0 0 3px rgba(16,185,129,.14); }
+.store-card .sc-name { font-weight: 700; font-size: .93rem; }
+.store-card .sc-addr { font-size: .74rem; color: var(--text-mute); margin-top: 1px; }
+.store-card .sc-stats { display: flex; gap: 14px; margin-top: 10px; }
+.store-card .sc-stat .v { font-weight: 800; font-size: .92rem; }
+.store-card .sc-stat .l { font-size: .66rem; color: var(--text-mute); text-transform: uppercase; letter-spacing: .04em; }
+
+/* Aperçu ticket dans les paramètres */
+.ticket-preview {
+  font-family: 'Courier New', ui-monospace, monospace;
+  background: #fff; color: #111; border-radius: 8px;
+  padding: 12px 10px; font-size: 11px; line-height: 1.4;
+  max-width: 210px; margin: 0 auto;
+  box-shadow: var(--shadow), 0 0 0 1px var(--border);
+  white-space: pre-wrap;
+}
+.ticket-preview .tp-name { text-align: center; font-weight: 700; font-size: 12.5px; }
+.ticket-preview .tp-sep { border-top: 1px dashed #999; margin: 6px 0; }
+.ticket-preview .tp-row { display: flex; justify-content: space-between; gap: 8px; }
+.ticket-preview .tp-total { font-weight: 700; font-size: 12.5px; }
+.ticket-preview .tp-foot { text-align: center; font-size: 9.5px; margin-top: 6px; }
+
+@media (max-width: 860px) {
+  .store-chip { display: none; }
+}

@@ -35,6 +35,8 @@ const P = {
   home: '<path d="M3 10l9-7 9 7v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 22V12h6v10"/>',
   phone: '<path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/>',
   tag: '<path d="M20.6 13.4l-7.2 7.2a2 2 0 0 1-2.8 0l-8-8A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6l8 8a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.3"/>',
+  whatsapp: '<path d="M12 2a10 10 0 0 0-8.5 15.2L2 22l4.9-1.4A10 10 0 1 0 12 2z"/><path d="M8.5 7.8c-.3 0-.7.1-.9.5-.3.4-.9 1-.9 2 0 1 .7 2.1 1 2.4.3.4 1.6 2.4 3.9 3.4 1.9.8 2.3.7 2.7.6.5 0 1.5-.6 1.7-1.2.2-.6.2-1.1.1-1.2 0-.1-.2-.2-.4-.3l-1.5-.7c-.2-.1-.4-.1-.5.1l-.7.8c-.1.2-.3.2-.5.1-.2-.1-.9-.3-1.6-1-.6-.5-1-1.2-1.1-1.4-.1-.2 0-.3.1-.4l.4-.5c.1-.2.2-.3.2-.5 0-.1 0-.2-.1-.3l-.6-1.5c-.2-.4-.4-.4-.5-.4z"/>',
+  store: '<path d="M3 9l1.5-5h15L21 9"/><path d="M4 9v11h16V9"/><path d="M9 20v-6h6v6"/><path d="M3 9h18"/>',
 };
 
 export function icon(name, cls = '') {
@@ -160,7 +162,10 @@ export function openModal({ title, body, footer = '', wide = false, narrow = fal
     modalStack = modalStack.filter((m) => m !== close);
     onClose?.();
   };
-  overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', close));
+  overlay.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', (e) => {
+    if (b.tagName === 'A' || b.tagName === 'BUTTON') e.preventDefault();
+    close();
+  }));
   overlay.addEventListener('click', (e) => {
     if (e.target === overlay && dismissible) close();
   });

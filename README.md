@@ -2,7 +2,9 @@
 
 Logiciel de gestion pour petit commerce (boutique, alimentation, quincaillerie…) :
 le **caissier encaisse**, le **stock se met à jour tout seul**, et le **propriétaire
-reçoit une notification instantanée** sur son téléphone ou son ordinateur.
+reçoit une notification instantanée** sur son téléphone — à l'écran, par **WhatsApp**
+ou par **SMS** — sur le numéro qu'il a saisi à l'installation.
+Gère **plusieurs boutiques/dépôts** et imprime des **tickets thermiques 58 / 80 mm**.
 
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
@@ -15,6 +17,9 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | Fonction | Détail |
 |---|---|
 | 🔔 **Notifications en direct** | Chaque vente, crédit, dépense, annulation ou rupture de stock arrive instantanément (technologie *Server-Sent Events*, pas besoin de recharger la page). |
+| 💬 **Alertes WhatsApp / SMS** | Le numéro du propriétaire est **saisi à l'installation** : chaque événement peut partir sur son téléphone (lien WhatsApp prêt à envoyer, ou SMS automatique via Twilio / webhook, avec journal et renvoi). |
+| 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
+| 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
 | 🧾 **Journal des ventes** | Toutes les ventes horodatées, avec le nom du caissier, le mode de paiement et le détail des articles. Export CSV. |
 | 💡 **Conseils automatiques** | « Journée faible », « 3 produits en rupture », « produits invendus depuis 30 jours », « meilleur jour de la semaine »… |
@@ -28,6 +33,22 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 - Calcul automatique du **rendu de monnaie**.
 - Reçu imprimable et téléchargeable.
 - Blocage si le stock est insuffisant (paramétrable).
+
+### Alertes hors application
+- **WhatsApp** : le message est préparé (produits, montant, caissier, heure) et s'ouvre
+  dans WhatsApp en un geste — gratuit, sans crédit SMS.
+- **SMS automatique** : Twilio (SID + token + expéditeur) ou votre passerelle locale via webhook.
+- **Filtres utiles** : montant minimum, heures calmes (ex. 22 h → 7 h), types d'événements.
+- **Journal d'envoi** : chaque alerte est archivée (envoyée / prête / échec) et peut être renvoyée.
+
+### Multi-boutiques
+- Boutiques et dépôts séparés : stock, ventes, clients, dépenses, notifications.
+- Chaque membre voit uniquement les boutiques autorisées par le propriétaire.
+- Tableau de bord consolidé : recettes du jour et valeur de stock par boutique.
+
+### Impression thermique
+- Ticket 58 mm (portable) ou 80 mm (comptoir), 1 à N copies, QR code de la vente.
+- Impression automatique possible après chaque vente.
 
 ### Pour le magasinier
 - Création / modification de produits, seuils d'alerte.
@@ -44,7 +65,9 @@ npm install      # une seule fois
 npm start        # démarre sur http://localhost:3000
 ```
 
-Ouvrez ensuite **http://localhost:3000**.
+Ouvrez ensuite **http://localhost:3000**. L'assistant vous demande le nom de la boutique,
+votre nom, un code PIN **et votre numéro de téléphone** : c'est le numéro qui recevra
+les alertes WhatsApp/SMS (vous choisissez le pays avec l'indicatif).
 
 ### Comptes de démonstration
 
@@ -83,6 +106,19 @@ d'accueil »** pour l'utiliser comme une application.
 
 **Boutique** : nom, propriétaire, adresse, téléphone, monnaie, TVA, bas de reçu, préfixe des reçus.
 
+**Alertes WhatsApp / SMS**
+- numéro du propriétaire (saisi à l'installation, modifiable)
+- canal : application seule, WhatsApp, SMS, ou les deux
+- envoi automatique : préparation du message (gratuit) / Twilio / webhook
+- montant minimum d'alerte, heures calmes, journal d'envoi et test
+
+**Imprimante thermique**
+- activation, 58 ou 80 mm, nombre de copies, QR code, impression automatique
+
+**Mes boutiques**
+- création, modification, ouverture/fermeture, responsable
+- rattachement de chaque membre aux boutiques autorisées
+
 **Alertes & notifications**
 - alerte à chaque vente
 - alerte ventes à crédit
@@ -109,11 +145,12 @@ d'accueil »** pour l'utiliser comme une application.
 
 ```
 server/
-  index.js     API REST + flux temps réel (SSE) + fichiers statiques
-  store.js     persistance JSON atomique (écriture temporaire + renommage)
+  index.js     API REST + flux temps réel (SSE) + tickets thermiques + statiques
+  store.js     persistance JSON atomique + migration mono → multi-boutiques
   auth.js      PIN haché (scrypt), jetons signés (HMAC), rôles & permissions
   logic.js     stock, alertes, statistiques, formatage monétaire
   events.js    bus temps réel + création des notifications
+  alerts.js    WhatsApp / SMS : normalisation des numéros, envoi, file d'attente
   seed.js      données de démonstration / remise à zéro
 public/
   index.html
@@ -137,7 +174,11 @@ data/
 - Ne donnez le rôle *propriétaire* qu'aux personnes de confiance.
 - Activez « code propriétaire pour annuler » : un caissier ne peut pas effacer une vente.
 - Faites une **sauvegarde par semaine** depuis Paramètres → Sauvegardes.
-- Les données restent **chez vous** : rien n'est envoyé sur Internet.
+- Les données restent **chez vous** : rien n'est envoyé sur Internet, sauf si vous
+  activez explicitement l'envoi SMS automatique (Twilio / webhook) — et dans ce cas
+  seuls le texte de l'alerte et votre numéro sortent.
+- En mode WhatsApp, l'application prépare simplement un lien : aucun message ne part
+  sans votre geste.
 
 ---
 
@@ -154,8 +195,8 @@ data/
 
 ## ☕ Avancement possible
 
-Cette base est faite pour grandir : lecteur de code-barres USB, imprimante thermique
-58 mm, envoi de notifications par WhatsApp/SMS, multi-boutiques, application mobile
-native, ou passage à PostgreSQL pour plusieurs dizaines de caisses.
+Cette base est faite pour grandir : lecteur de code-barres USB, application mobile
+native, passage à PostgreSQL pour plusieurs dizaines de caisses, ou intégration directe
+de l'API WhatsApp Business (Cloud API) à la place du lien wa.me.
 
 Version 1.0 — faite pour les commerçants qui veulent garder l'œil sur tout. 👁️

@@ -7,12 +7,19 @@ import {
 export async function renderDashboard(root, ctx) {
   let data;
   let feed = [];
+  let storeStats = [];
   try {
     [data] = await Promise.all([api.get('/api/stats/dashboard')]);
     try {
       const n = await api.get('/api/notifications?limit=25');
       feed = n.items;
     } catch { feed = []; }
+    if (state.user.role === 'owner') {
+      try {
+        const st = await api.get('/api/stores');
+        storeStats = st.stats || [];
+      } catch { storeStats = []; }
+    }
   } catch (err) {
     root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
     return;
@@ -159,6 +166,29 @@ export async function renderDashboard(root, ctx) {
         </div>
       </div>
 
+      ${isOwner && storeStats.length > 1 ? `
+      <div class="card">
+        <div class="card-head"><h3>${icon('home')} Mes boutiques aujourd'hui</h3>
+          <div class="spacer"></div>
+          <button class="btn btn-sm" data-goto="settings">Gérer</button></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Boutique</th><th class="num">Recettes du jour</th>
+              <th class="num hide-mobile">Ventes</th><th class="num hide-mobile">Valeur stock</th>
+              <th class="num">Alertes</th></tr></thead>
+            <tbody>
+              ${storeStats.map((st) => `<tr>
+                <td><div class="strong small">${esc(st.name)}</div></td>
+                <td class="num strong">${money(st.today)}</td>
+                <td class="num hide-mobile">${num(st.count)}</td>
+                <td class="num hide-mobile muted">${money(st.stockValue)}</td>
+                <td class="num">${st.alerts ? `<span class="pill pill-warning">${st.alerts}</span>` : '<span class="pill pill-success">0</span>'}</td>
+              </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>` : ''}
+
       ${isOwner ? `
       <div class="card">
         <div class="card-head"><h3>${icon('chart')} Conseils pour votre commerce</h3>
@@ -219,7 +249,10 @@ function ownerHero(data, diffPct) {
       <div style="position:absolute;right:-60px;top:-70px;width:230px;height:230px;border-radius:50%;background:rgba(255,255,255,.09)"></div>
       <div style="position:relative;display:flex;gap:16px;flex-wrap:wrap;align-items:center">
         <div style="flex:1;min-width:220px">
-          <div style="font-size:.8rem;opacity:.8;font-weight:600">${greeting} ${esc(firstName)} 👋</div>
+          <div style="font-size:.8rem;opacity:.8;font-weight:600">
+            ${greeting} ${esc(firstName)} 👋
+            ${state.stores.length > 1 ? ` · <span style="background:rgba(255,255,255,.16);padding:1px 7px;border-radius:6px">${esc(data.store?.name || '')}</span>` : ''}
+          </div>
           <div style="font-size:1.5rem;font-weight:800;letter-spacing:-.03em;margin-top:2px">
             Aujourd'hui : ${money(data.today.revenue)}
           </div>

@@ -2,8 +2,12 @@ import express from 'express';
 import path from 'node:path';
 import {
   getDb, save, uid, nowISO, defaultSettings, backupNow, listBackups,
-  restoreBackup, dataDir, ROOT,
+  restoreBackup, dataDir, ROOT, migrate,
 } from './store.js';
+import {
+  normalizePhone, whatsappLink, smsLink, queueAlert, resendAlert, displayPhone,
+  isValidPhone,
+} from './alerts.js';
 import {
   hashPin, verifyPin, issueToken, readToken, can, createUser, publicUser, ROLES,
 } from './auth.js';
@@ -40,6 +44,10 @@ function wrap(handler) {
     } catch (err) {
       if (err instanceof ApiError) {
         return res.status(err.status).json({ error: err.message, ...err.extra });
+      }
+      // Erreurs métier levées avec un statut (ex. validation d'un nom ou d'un PIN)
+      if (err?.status && Number.isInteger(err.status) && err.status < 500) {
+        return res.status(err.status).json({ error: err.message });
       }
       console.error('Erreur API :', err);
       res.status(500).json({ error: 'Erreur interne du serveur' });
@@ -78,6 +86,72 @@ function requirePerm(perm) {
 
 const userLabel = (u) => (u ? u.name : 'Système');
 
+/* ------------------------------------------------------------------ */
+/*  Périmètre boutique (multi-boutiques)                               */
+/* ------------------------------------------------------------------ */
+const isOwner = (u) => u?.role === 'owner';
+
+/** Boutiques accessibles par l'utilisateur */
+function storesOf(user) {
+  const db = getDb();
+  if (isOwner(user)) return db.stores.filter((s) => s.active !== false || s.id === user.activeStoreId);
+  return db.stores.filter((s) => (user.storeIds || []).includes(s.id) && s.active !== false);
+}
+
+/** Boutique courante de l'utilisateur (déjà validée) */
+function currentStore(user) {
+  const db = getDb();
+  const allowed = storesOf(user);
+  const wanted = user.activeStoreId || db.meta.currentStoreId;
+  return allowed.find((s) => s.id === wanted) || allowed[0] || db.stores[0] || null;
+}
+
+/** Vérifie qu'une boutique est accessible, sinon 403 */
+function assertStore(user, storeId) {
+  const allowed = storesOf(user);
+  if (!storeId) return currentStore(user);
+  if (!allowed.some((s) => s.id === storeId)) {
+    fail(403, 'Vous n’avez pas accès à cette boutique');
+  }
+  return allowed.find((s) => s.id === storeId);
+}
+
+/**
+ * Boutique ciblée par une requête :
+ *  - le paramètre ?store= s'il est fourni (et autorisé)
+ *  - sinon la boutique courante de l'utilisateur
+ */
+function scopeOf(req) {
+  const wanted = req.query?.store || req.body?.storeId || '';
+  const store = wanted ? assertStore(req.user, wanted) : currentStore(req.user);
+  req.store = store;
+  return { id: store?.id || '', name: store?.name || '' };
+}
+
+/** Filtre une collection sur la boutique ciblée */
+function inStore(rows, scope) {
+  return (rows || []).filter((r) => (r.storeId || scope.defaultId) === scope.id);
+}
+
+/** Boutique à utiliser pour l'écriture (en-tête X-Store ou boutique courante) */
+function writeStore(req) {
+  const header = req.headers['x-store-id'];
+  if (header) return assertStore(req.user, String(header));
+  return currentStore(req.user);
+}
+
+const mainStoreOut = (st) => ({ id: st.id, name: st.name });
+
+function storeOut(s, extra = {}) {
+  const db = getDb();
+  return {
+    ...s,
+    ...extra,
+    sales: db.sales.filter((x) => x.storeId === s.id && !x.cancelled).length,
+    products: db.products.filter((x) => x.storeId === s.id && x.active !== false).length,
+  };
+}
+
 /* Limitation simple des tentatives de connexion */
 const attempts = new Map();
 function throttle(key) {
@@ -112,12 +186,23 @@ app.get('/api/setup/status', wrap((req, res) => {
 app.post('/api/setup', wrap((req, res) => {
   const db = getDb();
   if (db.users.length > 0) fail(400, 'L’application est déjà configurée');
-  const { businessName, ownerName, pin, address, phone, currency } = req.body || {};
+  const { businessName, ownerName, pin, address, phone, currency,
+    ownerPhone, ownerPhoneCountry, alertsChannel } = req.body || {};
   const settings = db.settings;
   if (businessName) settings.businessName = String(businessName).trim();
   if (address) settings.address = String(address).trim();
   if (phone) settings.phone = String(phone).trim();
   if (currency) settings.currency = String(currency).trim().toUpperCase().slice(0, 6);
+
+  // --- numéro du propriétaire : indispensable pour les alertes WhatsApp/SMS ---
+  settings.ownerPhoneCountry = String(ownerPhoneCountry || 'CI').toUpperCase().slice(0, 2);
+  const rawOwnerPhone = ownerPhone || phone || '';
+  settings.ownerPhone = normalizePhone(rawOwnerPhone, settings.ownerPhoneCountry);
+  if (!isValidPhone(rawOwnerPhone, settings.ownerPhoneCountry)) {
+    fail(400, 'Numéro du propriétaire incomplet : saisissez 8 à 10 chiffres (ex : 07 00 00 00 00)');
+  }
+  settings.alertsChannel = ['app', 'whatsapp', 'sms', 'both'].includes(alertsChannel)
+    ? alertsChannel : (settings.ownerPhone ? 'whatsapp' : 'app');
   const owner = createUser({
     name: ownerName || 'Propriétaire',
     pin: pin || '1234',
@@ -125,6 +210,19 @@ app.post('/api/setup', wrap((req, res) => {
     phone,
   });
   db.settings.ownerName = owner.name;
+  db.stores = [{
+    id: uid('str_'),
+    name: settings.businessName,
+    address: settings.address,
+    phone: settings.phone,
+    manager: owner.name,
+    active: true,
+    createdAt: nowISO(),
+  }];
+  owner.storeIds = [db.stores[0].id];
+  owner.activeStoreId = db.stores[0].id;
+  db.meta.currentStoreId = db.stores[0].id;
+  db.meta.schema = 2;
   db.categories = [
     { id: uid('cat_'), name: 'Alimentation', color: '#f59e0b', createdAt: nowISO() },
     { id: uid('cat_'), name: 'Boissons', color: '#3b82f6', createdAt: nowISO() },
@@ -135,11 +233,19 @@ app.post('/api/setup', wrap((req, res) => {
   notify({
     type: 'info',
     title: 'Bienvenue sur GestiStock',
-    message: `Le commerce « ${settings.businessName} » est prêt. Créez vos produits et votre premier caissier.`,
+    message: `Le commerce « ${settings.businessName} » est prêt.`
+      + (settings.ownerPhone
+        ? ` Les alertes seront envoyées au ${displayPhone(settings.ownerPhone)}.`
+        : ' Ajoutez votre numéro dans les paramètres pour recevoir les alertes WhatsApp.'),
     severity: 'success',
   });
   const token = issueToken(owner);
-  res.status(201).json({ token, user: publicUser(owner) });
+  res.status(201).json({
+    token,
+    user: publicUser(owner),
+    store: { id: db.stores[0].id, name: db.stores[0].name },
+    stores: [mainStoreOut(db.stores[0])],
+  });
 }));
 
 /* Liste publique minimale (nom + rôle) pour l'écran de connexion.
@@ -171,6 +277,10 @@ app.post('/api/auth/login', wrap((req, res) => {
     fail(401, 'Nom ou code PIN incorrect');
   }
   user.lastLoginAt = nowISO();
+  const allowedStores = storesOf(user);
+  if (!user.activeStoreId || !allowedStores.some((st) => st.id === user.activeStoreId)) {
+    user.activeStoreId = allowedStores[0]?.id || '';
+  }
   save();
   if (db.settings.notifyOnLogin && user.role !== 'owner') {
     notify({
@@ -181,9 +291,12 @@ app.post('/api/auth/login', wrap((req, res) => {
       severity: 'info',
     });
   }
+  const st = allowedStores.find((x) => x.id === user.activeStoreId) || allowedStores[0];
   res.json({
     token: issueToken(user),
     user: publicUser(user),
+    store: st ? { id: st.id, name: st.name } : null,
+    stores: allowedStores.map((x) => ({ id: x.id, name: x.name })),
     settings: { businessName: db.settings.businessName, currency: db.settings.currency },
   });
 }));
@@ -191,6 +304,8 @@ app.post('/api/auth/login', wrap((req, res) => {
 app.get('/api/auth/me', requireAuth, wrap((req, res) => {
   res.json({
     user: { ...publicUser(req.user), perms: ROLES[req.user.role]?.perms || [] },
+    stores: storesOf(req.user).map((st) => ({ id: st.id, name: st.name, address: st.address || '' })),
+    currentStore: currentStore(req.user)?.id || '',
     roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, {
       label: v.label, description: v.description,
     }])),
@@ -227,7 +342,8 @@ app.get('/api/events', (req, res) => {
 /*  Catégories                                                         */
 /* ------------------------------------------------------------------ */
 app.get('/api/categories', requireAuth, wrap((req, res) => {
-  res.json(getDb().categories);
+  const scope = scopeOf(req);
+  res.json(getDb().categories.filter((c) => (c.storeId || scope.id) === scope.id));
 }));
 
 app.post('/api/categories', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
@@ -237,7 +353,11 @@ app.post('/api/categories', requireAuth, requirePerm('products.manage'), wrap((r
   if (db.categories.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
     fail(409, 'Cette catégorie existe déjà');
   }
-  const cat = { id: uid('cat_'), name, color: req.body?.color || '#64748b', createdAt: nowISO() };
+  const store = writeStore(req);
+  const cat = {
+    id: uid('cat_'), name, color: req.body?.color || '#64748b',
+    storeId: store?.id || '', createdAt: nowISO(),
+  };
   db.categories.push(cat);
   save();
   res.status(201).json(cat);
@@ -265,7 +385,8 @@ app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, r
   const q = String(req.query.q || '').trim().toLowerCase();
   const category = req.query.category || '';
   const state = req.query.state || '';
-  let items = db.products.map(productOut);
+  const scope = scopeOf(req);
+  let items = db.products.filter((p) => (p.storeId || scope.id) === scope.id).map(productOut);
   if (req.query.active === '0') items = items.filter((p) => p.active === false);
   else items = items.filter((p) => p.active !== false);
   if (q) {
@@ -300,7 +421,8 @@ app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req
   const product = {
     id: uid('prd_'),
     name,
-    sku: String(b.sku || '').trim() || `P${String(db.products.length + 1).padStart(4, '0')}`,
+    storeId: writeStore(req)?.id || '',
+    sku: String(b.sku || '').trim() || `P${String(inStore(db.products, { id: writeStore(req)?.id }).length + 1).padStart(4, '0')}`,
     barcode: String(b.barcode || '').trim(),
     categoryId: b.categoryId || '',
     unit: String(b.unit || 'pièce').trim(),
@@ -318,6 +440,7 @@ app.post('/api/products', requireAuth, requirePerm('products.manage'), wrap((req
   save();
   if (product.stock > 0) {
     db.movements.unshift({
+      storeId: product.storeId,
       id: uid('mvt_'), productId: product.id, productName: product.name,
       type: 'in', qty: product.stock, before: 0, after: product.stock,
       reason: 'Stock initial', actor: userLabel(req.user), ref: null, createdAt: nowISO(),
@@ -387,7 +510,8 @@ app.post('/api/stock/adjust', requireAuth, requirePerm('stock.manage'), wrap((re
 app.get('/api/movements', requireAuth, requirePerm('stock.view'), wrap((req, res) => {
   const db = getDb();
   const limit = Math.min(Number(req.query.limit || 200), 1000);
-  let items = db.movements;
+  const scope = scopeOf(req);
+  let items = db.movements.filter((m) => (m.storeId || scope.id) === scope.id);
   if (req.query.productId) items = items.filter((m) => m.productId === req.query.productId);
   res.json(items.slice(0, limit));
 }));
@@ -423,8 +547,9 @@ app.delete('/api/suppliers/:id', requireAuth, requirePerm('suppliers.manage'), w
 /*  Clients & crédits                                                  */
 /* ------------------------------------------------------------------ */
 function clientOut(c) {
-  const dues = getDb().sales
-    .filter((s) => s.clientId === c.id && !s.cancelled)
+  const db = getDb();
+  const dues = db.sales
+    .filter((s) => s.clientId === c.id && !s.cancelled && s.storeId === c.storeId)
     .map((s) => ({ sale: s, ...saleTotals(s) }))
     .filter((x) => x.due > 0);
   const debt = dues.reduce((sum, x) => sum + x.due, 0);
@@ -432,7 +557,11 @@ function clientOut(c) {
 }
 
 app.get('/api/clients', requireAuth, wrap((req, res) => {
-  res.json(getDb().clients.map(clientOut).sort((a, b) => b.debt - a.debt || a.name.localeCompare(b.name)));
+  const scope = scopeOf(req);
+  res.json(getDb().clients
+    .filter((c) => (c.storeId || scope.id) === scope.id)
+    .map(clientOut)
+    .sort((a, b) => b.debt - a.debt || a.name.localeCompare(b.name)));
 }));
 
 app.post('/api/clients', requireAuth, requirePerm('clients.manage'), wrap((req, res) => {
@@ -441,6 +570,7 @@ app.post('/api/clients', requireAuth, requirePerm('clients.manage'), wrap((req, 
   if (!name) fail(400, 'Nom du client requis');
   const c = {
     id: uid('cli_'), name,
+    storeId: writeStore(req)?.id || '',
     phone: String(req.body?.phone || ''),
     note: String(req.body?.note || ''),
     createdAt: nowISO(),
@@ -562,9 +692,12 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
   if ((paymentMethod === 'crédit' || paid < total) && !clientId) {
     fail(400, 'Sélectionnez un client pour une vente à crédit');
   }
-  const seq = db.sales.length + 1;
+  const store = writeStore(req);
+  const seq = db.sales.filter((x) => x.storeId === store?.id).length + 1;
   const sale = {
     id: uid('sal_'),
+    storeId: store?.id || '',
+    storeName: store?.name || '',
     number: `${db.settings.receiptPrefix || 'VT'}-${String(seq).padStart(4, '0')}`,
     items,
     subtotal,
@@ -649,7 +782,8 @@ app.get('/api/sales', requireAuth, wrap((req, res) => {
   if (!can(req.user, 'sales.view.own') && !can(req.user, 'reports.view')) {
     fail(403, 'Accès non autorisé');
   }
-  let items = db.sales;
+  const scope = scopeOf(req);
+  let items = db.sales.filter((s) => (s.storeId || scope.id) === scope.id);
   if (!can(req.user, 'reports.view')) {
     // Un caissier voit la caisse du jour (caisse partagée) + ses propres ventes passées.
     items = items.filter((s) => sameDay(s.createdAt, new Date()) || s.cashierId === req.user.id);
@@ -731,7 +865,8 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((r
   const total = items.reduce((s, it) => s + it.lineTotal, 0);
   const purchase = {
     id: uid('pur_'),
-    number: `AC-${String(db.purchases.length + 1).padStart(4, '0')}`,
+    storeId: writeStore(req)?.id || '',
+    number: `AC-${String(inStore(db.purchases, { id: writeStore(req)?.id }).length + 1).padStart(4, '0')}`,
     supplierId: b.supplierId || '',
     supplierName: db.suppliers.find((s) => s.id === b.supplierId)?.name || b.supplierName || '',
     items,
@@ -767,14 +902,18 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((r
 }));
 
 app.get('/api/purchases', requireAuth, requirePerm('stock.view'), wrap((req, res) => {
-  res.json(getDb().purchases.slice(0, Math.min(Number(req.query.limit || 100), 500)));
+  const scope = scopeOf(req);
+  const rows = getDb().purchases.filter((p) => (p.storeId || scope.id) === scope.id);
+  res.json(rows.slice(0, Math.min(Number(req.query.limit || 100), 500)));
 }));
 
 /* ------------------------------------------------------------------ */
 /*  Dépenses                                                           */
 /* ------------------------------------------------------------------ */
 app.get('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req, res) => {
-  res.json(getDb().expenses.slice(0, Math.min(Number(req.query.limit || 100), 500)));
+  const scope = scopeOf(req);
+  const rows = getDb().expenses.filter((e) => (e.storeId || scope.id) === scope.id);
+  res.json(rows.slice(0, Math.min(Number(req.query.limit || 100), 500)));
 }));
 
 app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req, res) => {
@@ -785,6 +924,7 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
   if (!(amount > 0)) fail(400, 'Montant invalide');
   const expense = {
     id: uid('exp_'),
+    storeId: writeStore(req)?.id || '',
     label,
     category: String(req.body?.category || 'Divers'),
     amount,
@@ -814,12 +954,14 @@ app.get('/api/notifications', requireAuth, wrap((req, res) => {
   const db = getDb();
   const limit = Math.min(Number(req.query.limit || 60), 300);
   const unreadOnly = req.query.unread === '1';
-  let items = db.notifications;
+  const scope = scopeOf(req);
+  let items = db.notifications.filter((n) => (n.storeId || scope.id) === scope.id);
   if (unreadOnly) items = items.filter((n) => !n.read);
   if (!can(req.user, 'reports.view')) {
     items = items.filter((n) => ['low_stock', 'out_of_stock', 'sale'].includes(n.type) || n.actor === req.user.name);
   }
-  const unread = db.notifications.filter((n) => !n.read).length;
+  const unread = db.notifications
+    .filter((n) => (n.storeId || scope.id) === scope.id && !n.read).length;
   res.json({ items: items.slice(0, limit), unread });
 }));
 
@@ -851,8 +993,13 @@ app.delete('/api/notifications', requireAuth, requirePerm('*'), wrap((req, res) 
 app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
   const db = getDb();
   const now = new Date();
-  const today = db.sales.filter((s) => !s.cancelled && sameDay(s.createdAt, now));
-  const yesterday = db.sales.filter((s) => {
+  const scope = scopeOf(req);
+  const salesAll = db.sales.filter((s) => (s.storeId || scope.id) === scope.id);
+  const productsAll = db.products.filter((p) => (p.storeId || scope.id) === scope.id);
+  const expensesAll = db.expenses.filter((e) => (e.storeId || scope.id) === scope.id);
+  const notifsAll = db.notifications.filter((n) => (n.storeId || scope.id) === scope.id);
+  const today = salesAll.filter((s) => !s.cancelled && sameDay(s.createdAt, now));
+  const yesterday = salesAll.filter((s) => {
     const d = new Date(now);
     d.setDate(d.getDate() - 1);
     return !s.cancelled && sameDay(s.createdAt, d);
@@ -861,11 +1008,11 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
   const inRange = (days) => {
     const from = startOfDay(now);
     from.setDate(from.getDate() - (days - 1));
-    return db.sales.filter((s) => !s.cancelled && new Date(s.createdAt) >= from);
+    return salesAll.filter((s) => !s.cancelled && new Date(s.createdAt) >= from);
   };
   const todaySales = today;
-  const todayExpenses = db.expenses.filter((e) => sameDay(e.createdAt, now));
-  const creditDue = db.sales
+  const todayExpenses = expensesAll.filter((e) => sameDay(e.createdAt, now));
+  const creditDue = salesAll
     .filter((s) => !s.cancelled)
     .reduce((s, x) => s + saleTotals(x).due, 0);
 
@@ -874,7 +1021,7 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
   for (let i = 6; i >= 0; i -= 1) {
     const d = new Date(now);
     d.setDate(d.getDate() - i);
-    const daySales = db.sales.filter((s) => !s.cancelled && sameDay(s.createdAt, d));
+    const daySales = salesAll.filter((s) => !s.cancelled && sameDay(s.createdAt, d));
     series.push({
       date: d.toISOString().slice(0, 10),
       label: d.toLocaleDateString('fr-FR', { weekday: 'short' }),
@@ -889,7 +1036,7 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
     (a, it) => a + (Number(it.price) - Number(it.cost || 0)) * Number(it.qty), 0,
   ) - Number(s.discount || 0), 0);
 
-  const topProducts = db.products.map((p) => {
+  const topProducts = productsAll.map((p) => {
     const sold = salesOne.reduce((acc, s) => acc + s.items
       .filter((it) => it.productId === p.id)
       .reduce((a, it) => a + Number(it.qty), 0), 0);
@@ -915,17 +1062,18 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
     yesterday: { revenue: sum(yesterday), count: yesterday.length },
     month: { revenue: revenue30, margin: margin30, sales: salesOne.length },
     stock: {
-      products: db.products.filter((p) => p.active !== false).length,
-      units: db.products.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0),
-      value: computeStockValue(),
+      products: productsAll.filter((p) => p.active !== false).length,
+      units: productsAll.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0),
+      value: productsAll.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)) * Number(p.cost || 0), 0),
       alerts: alerts.length,
     },
     creditDue,
     series,
     topProducts,
     alerts: alerts.slice(0, 8),
-    unreadNotifications: db.notifications.filter((n) => !n.read).length,
-    recentSales: db.sales.slice(0, 6).map((s) => ({ ...s, ...saleTotals(s) })),
+    unreadNotifications: notifsAll.filter((n) => !n.read).length,
+    recentSales: salesAll.slice(0, 6).map((s) => ({ ...s, ...saleTotals(s) })),
+    store: scope,
     online: onlineCount(),
   });
 }));
@@ -935,9 +1083,13 @@ app.get('/api/stats/report', requireAuth, requirePerm('reports.view'), wrap((req
   const days = Math.min(Number(req.query.days || 7), 365);
   const from = startOfDay(new Date());
   from.setDate(from.getDate() - (days - 1));
-  const sales = db.sales.filter((s) => !s.cancelled && new Date(s.createdAt) >= from);
-  const expenses = db.expenses.filter((e) => new Date(e.createdAt) >= from);
-  const purchases = db.purchases.filter((p) => new Date(p.createdAt) >= from);
+  const scope = scopeOf(req);
+  const sales = db.sales.filter((s) => (s.storeId || scope.id) === scope.id
+    && !s.cancelled && new Date(s.createdAt) >= from);
+  const expenses = db.expenses.filter((e) => (e.storeId || scope.id) === scope.id
+    && new Date(e.createdAt) >= from);
+  const purchases = db.purchases.filter((p) => (p.storeId || scope.id) === scope.id
+    && new Date(p.createdAt) >= from);
   const revenue = sales.reduce((s, x) => s + Number(x.total || 0), 0);
   const cost = sales.reduce((s, x) => s + x.items.reduce(
     (a, it) => a + Number(it.cost || 0) * Number(it.qty), 0,
@@ -978,7 +1130,8 @@ app.get('/api/stats/report', requireAuth, requirePerm('reports.view'), wrap((req
     byCashier: Object.values(byCashier).sort((a, b) => b.revenue - a.revenue),
     byPayment,
     byDay: Object.values(byDay).sort((a, b) => a.date.localeCompare(b.date)),
-    cancelled: db.sales.filter((s) => s.cancelled && new Date(s.createdAt) >= from).length,
+    cancelled: db.sales.filter((s) => (s.storeId || scope.id) === scope.id
+      && s.cancelled && new Date(s.createdAt) >= from).length,
   });
 }));
 
@@ -988,7 +1141,10 @@ app.get('/api/insights', requireAuth, requirePerm('reports.view'), wrap((req, re
   const cur = db.settings.currency;
   const insights = [];
   const now = new Date();
-  const todaySales = db.sales.filter((s) => !s.cancelled && sameDay(s.createdAt, now));
+  const scope = scopeOf(req);
+  const salesAll = db.sales.filter((s) => (s.storeId || scope.id) === scope.id);
+  const productsAll = db.products.filter((p) => (p.storeId || scope.id) === scope.id);
+  const todaySales = salesAll.filter((s) => !s.cancelled && sameDay(s.createdAt, now));
   const todayRevenue = todaySales.reduce((s, x) => s + Number(x.total || 0), 0);
   const isLate = now.getHours() >= 17;
   if (isLate && todayRevenue < 5000) {
@@ -997,7 +1153,11 @@ app.get('/api/insights', requireAuth, requirePerm('reports.view'), wrap((req, re
   if (todaySales.length > 0) {
     insights.push({ severity: 'success', icon: '🧾', text: `${todaySales.length} vente(s) aujourd’hui pour ${money(todayRevenue, cur)}.` });
   }
-  const alerts = alertProducts();
+  const alerts = productsAll
+    .filter((p) => p.active !== false)
+    .map((p) => ({ ...p, state: stockState(p) }))
+    .filter((p) => p.state !== 'ok')
+    .sort((a, b) => (a.stock || 0) - (b.stock || 0));
   const out = alerts.filter((p) => p.state === 'out');
   if (out.length) {
     insights.push({ severity: 'danger', icon: '🚫', text: `${out.length} produit(s) en rupture : ${out.slice(0, 3).map((p) => p.name).join(', ')}. Réapprovisionnez vite.` });
@@ -1009,19 +1169,19 @@ app.get('/api/insights', requireAuth, requirePerm('reports.view'), wrap((req, re
   // produits dormants
   const from30 = new Date();
   from30.setDate(from30.getDate() - 30);
-  const dormants = db.products.filter((p) => p.active !== false && Number(p.stock || 0) > 0)
-    .filter((p) => !db.sales.some((s) => !s.cancelled && new Date(s.createdAt) >= from30 &&
+  const dormants = productsAll.filter((p) => p.active !== false && Number(p.stock || 0) > 0)
+    .filter((p) => !salesAll.some((s) => !s.cancelled && new Date(s.createdAt) >= from30 &&
       s.items.some((it) => it.productId === p.id)));
   if (dormants.length) {
     insights.push({ severity: 'info', icon: '😴', text: `${dormants.length} produit(s) invendus depuis 30 jours (${dormants.slice(0, 3).map((p) => p.name).join(', ')}). Envisagez une promo.` });
   }
-  const due = db.sales.filter((s) => !s.cancelled).reduce((s, x) => s + saleTotals(x).due, 0);
+  const due = salesAll.filter((s) => !s.cancelled).reduce((s, x) => s + saleTotals(x).due, 0);
   if (due > 0) {
     insights.push({ severity: 'warning', icon: '📝', text: `${money(due, cur)} de crédits clients en attente de règlement.` });
   }
   // meilleur jour de la semaine
   const byDow = Array(7).fill(0).map(() => ({ total: 0, count: 0 }));
-  for (const s of db.sales) {
+  for (const s of salesAll) {
     if (s.cancelled) continue;
     const d = new Date(s.createdAt);
     byDow[d.getDay()].total += Number(s.total || 0);
@@ -1032,9 +1192,259 @@ app.get('/api/insights', requireAuth, requirePerm('reports.view'), wrap((req, re
     const names = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
     insights.push({ severity: 'info', icon: '📅', text: `Votre meilleur jour est le ${names[best.i]}. Prévoyez du stock supplémentaire ces jours-là.` });
   }
-  const value = computeStockValue();
+  const value = productsAll.reduce((acc, p) => acc + Math.max(0, Number(p.stock || 0)) * Number(p.cost || 0), 0);
   insights.push({ severity: 'info', icon: '🏷️', text: `Valeur du stock au prix d’achat : ${money(value, cur)}.` });
   res.json({ insights, generatedAt: nowISO() });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Boutiques (multi-boutiques)                                        */
+/* ------------------------------------------------------------------ */
+app.get('/api/stores', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const allowed = storesOf(req.user);
+  res.json({
+    stores: allowed.map((st) => storeOut(st)),
+    current: currentStore(req.user)?.id || '',
+    stats: isOwner(req.user) ? allowed.map((st) => {
+      const rows = db.sales.filter((x) => x.storeId === st.id && !x.cancelled && sameDay(x.createdAt, new Date()));
+      return {
+        id: st.id,
+        name: st.name,
+        today: rows.reduce((a, b) => a + Number(b.total || 0), 0),
+        count: rows.length,
+        stockValue: db.products.filter((p) => p.storeId === st.id)
+          .reduce((a, p) => a + Math.max(0, Number(p.stock || 0)) * Number(p.cost || 0), 0),
+        alerts: db.products.filter((p) => p.storeId === st.id && p.active !== false)
+          .filter((p) => stockState(p) !== 'ok').length,
+      };
+    }) : [],
+  });
+}));
+
+app.post('/api/stores', requireAuth, requirePerm('stores.manage'), wrap((req, res) => {
+  const db = getDb();
+  const name = String(req.body?.name || '').trim();
+  if (name.length < 2) fail(400, 'Le nom de la boutique est trop court');
+  if (db.stores.some((st) => st.name.toLowerCase() === name.toLowerCase())) {
+    fail(409, 'Une boutique porte déjà ce nom');
+  }
+  const store = {
+    id: uid('str_'),
+    name,
+    address: String(req.body?.address || '').trim(),
+    phone: String(req.body?.phone || '').trim(),
+    manager: String(req.body?.manager || '').trim(),
+    active: true,
+    createdAt: nowISO(),
+  };
+  db.stores.push(store);
+  req.user.storeIds = [...new Set([...(req.user.storeIds || []), store.id])];
+  save();
+  notify({
+    type: 'info',
+    title: 'Nouvelle boutique',
+    message: `« ${store.name} » a été créée.`,
+    actor: userLabel(req.user),
+    severity: 'success',
+  });
+  res.status(201).json(storeOut(store));
+}));
+
+app.put('/api/stores/:id', requireAuth, requirePerm('stores.manage'), wrap((req, res) => {
+  const db = getDb();
+  const store = db.stores.find((x) => x.id === req.params.id);
+  if (!store) fail(404, 'Boutique introuvable');
+  for (const k of ['name', 'address', 'phone', 'manager']) {
+    if (req.body?.[k] !== undefined) store[k] = String(req.body[k]).trim();
+  }
+  if (req.body?.active !== undefined) {
+    if (store.id === db.meta.currentStoreId && req.body.active === false) {
+      fail(400, 'Impossible de désactiver la boutique courante');
+    }
+    store.active = !!req.body.active;
+  }
+  save();
+  res.json(storeOut(store));
+}));
+
+app.post('/api/stores/:id/switch', requireAuth, wrap((req, res) => {
+  const store = assertStore(req.user, req.params.id);
+  req.user.activeStoreId = store.id;
+  save();
+  res.json({ ok: true, store: { id: store.id, name: store.name } });
+}));
+
+app.delete('/api/stores/:id', requireAuth, requirePerm('stores.manage'), wrap((req, res) => {
+  const db = getDb();
+  if (db.stores.length <= 1) fail(400, 'Il doit rester au moins une boutique');
+  const store = db.stores.find((x) => x.id === req.params.id);
+  if (!store) fail(404, 'Boutique introuvable');
+  const hasSales = db.sales.some((x) => x.storeId === store.id);
+  if (hasSales) fail(400, 'Cette boutique a des ventes : désactivez-la plutôt que de la supprimer');
+  db.stores = db.stores.filter((x) => x.id !== store.id);
+  db.products = db.products.filter((p) => p.storeId !== store.id);
+  save();
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Alertes WhatsApp / SMS                                             */
+/* ------------------------------------------------------------------ */
+app.get('/api/alerts/status', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
+  const s = db.settings;
+  const outbox = (db.outbox || []).filter((o) => (o.storeId || '') === '' || true).slice(0, 50);
+  res.json({
+    ownerPhone: s.ownerPhone || '',
+    ownerPhoneDisplay: displayPhone(s.ownerPhone || ''),
+    ownerPhoneCountry: s.ownerPhoneCountry || 'CI',
+    channel: s.alertsChannel || 'app',
+    provider: s.smsProvider || 'simule',
+    configured: !!(s.ownerPhone),
+    canAutoSend: s.smsProvider === 'twilio'
+      ? !!(s.twilioSid && s.twilioToken && s.twilioFrom)
+      : s.smsProvider === 'webhook' ? !!s.smsWebhookUrl : false,
+    minAmount: Number(s.alertMinAmount || 0),
+    quietHours: { start: Number(s.alertQuietStart || 0), end: Number(s.alertQuietEnd || 0) },
+    outbox,
+    counts: {
+      ready: (db.outbox || []).filter((o) => o.status === 'ready').length,
+      sent: (db.outbox || []).filter((o) => o.status === 'sent').length,
+      failed: (db.outbox || []).filter((o) => o.status === 'failed').length,
+    },
+  });
+}));
+
+/* Aperçu d'un message d'alerte (pour tester avant d'activer) */
+app.get('/api/alerts/preview', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const s = getDb().settings;
+  const message = `[${s.businessName}] Vente VT-0001 — 5 000 ${s.currency}\n2× Riz parfumé 5 kg, 1× Sucre 1 kg\nEncaissé par Koffi · espèces`;
+  res.json({
+    message,
+    whatsapp: whatsappLink({ phone: s.ownerPhone, message }),
+    sms: smsLink({ phone: s.ownerPhone, message }),
+    ownerPhoneDisplay: displayPhone(s.ownerPhone || ''),
+  });
+}));
+
+/* Lien WhatsApp/SMS pour une notification donnée */
+app.get('/api/notifications/:id/link', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const n = db.notifications.find((x) => x.id === req.params.id);
+  if (!n) fail(404, 'Notification introuvable');
+  const s = db.settings;
+  const message = `[${s.businessName}] ${n.title}\n${n.message}`;
+  res.json({
+    whatsapp: whatsappLink({ phone: s.ownerPhone, message }),
+    sms: smsLink({ phone: s.ownerPhone, message }),
+    phone: displayPhone(s.ownerPhone || ''),
+    hasPhone: !!s.ownerPhone,
+  });
+}));
+
+app.post('/api/alerts/test', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const s = getDb().settings;
+  if (!s.ownerPhone) fail(400, 'Renseignez d’abord le numéro du propriétaire');
+  const entry = await queueAlert({
+    type: 'test',
+    message: `[${s.businessName}] Test d’alerte GestiStock : si vous recevez ce message, vos alertes WhatsApp/SMS fonctionnent. ✅`,
+    meta: { test: true },
+  });
+  if (!entry) fail(400, 'Les alertes hors application sont désactivées (canal « application »).');
+  res.status(201).json({
+    entry,
+    whatsapp: whatsappLink({ phone: s.ownerPhone, message: entry.message }),
+    sms: smsLink({ phone: s.ownerPhone, message: entry.message }),
+  });
+}));
+
+app.post('/api/alerts/:id/resend', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  const entry = await resendAlert(req.params.id);
+  res.json({ ok: true, entry });
+}));
+
+app.post('/api/alerts/clear', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
+  const keep = (db.outbox || []).filter((o) => o.status === 'pending');
+  db.outbox = keep;
+  save();
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Impression thermique 58 / 80 mm                                    */
+/* ------------------------------------------------------------------ */
+app.get('/api/print/thermal/:saleId', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const sale = db.sales.find((x) => x.id === req.params.saleId);
+  if (!sale) fail(404, 'Vente introuvable');
+  const s = db.settings;
+  const width = String(req.query.width || s.thermalWidth || '58');
+  const mm = width === '80' ? 80 : 58;
+  const store = db.stores.find((x) => x.id === sale.storeId);
+  const money2 = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ')} ${s.currency}`;
+  const line = (a, b, cls = '') => `<div class="l ${cls}"><span>${a}</span><span>${b}</span></div>`;
+  const esc2 = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const qrData = encodeURIComponent(`${store?.name || s.businessName}|${sale.number}|${sale.total}|${sale.createdAt}`);
+  const html = `<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8" />
+<title>Reçu ${esc2(sale.number)}</title>
+<style>
+  @page { size: ${mm}mm auto; margin: 2mm; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 0; font-family: 'Courier New', ui-monospace, monospace; color: #000; width: ${mm}mm; font-size: ${mm === 58 ? '10px' : '12px'}; line-height: 1.35; }
+  .wrap { padding: 1mm 1.5mm; }
+  .c { text-align: center; }
+  .b { font-weight: 700; }
+  .name { font-size: ${mm === 58 ? '13px' : '15px'}; font-weight: 700; letter-spacing: .5px; }
+  .sep { border-top: 1px dashed #000; margin: 2mm 0; }
+  .l { display: flex; justify-content: space-between; gap: 3mm; }
+  .l span:last-child { text-align: right; white-space: nowrap; }
+  .item { margin-bottom: 1mm; }
+  .item .n { font-weight: 700; }
+  .item .d { display: flex; justify-content: space-between; }
+  .total { font-size: ${mm === 58 ? '13px' : '15px'}; font-weight: 700; }
+  img.qr { width: ${mm === 58 ? '28mm' : '34mm'}; height: auto; margin: 2mm auto 0; display: block; }
+  .foot { margin-top: 2mm; font-size: ${mm === 58 ? '9px' : '11px'}; text-align: center; }
+  .muted { color: #333; }
+  .btn { display: block; width: 100%; padding: 6px; margin-top: 6px; font-size: 12px; }
+  @media print { .no-print { display: none !important; } }
+</style></head>
+<body>
+<div class="wrap">
+  <div class="c">
+    <div class="name">${esc2(store?.name || s.businessName)}</div>
+    ${store?.address || s.address ? `<div>${esc2(store?.address || s.address)}</div>` : ''}
+    ${store?.phone || s.phone ? `<div>Tél : ${esc2(store?.phone || s.phone)}</div>` : ''}
+  </div>
+  <div class="sep"></div>
+  ${line('Reçu', esc2(sale.number), 'b')}
+  ${line('Date', new Date(sale.createdAt).toLocaleString('fr-FR'))}
+  ${line('Caissier', esc2(sale.cashierName))}
+  ${sale.clientName ? line('Client', esc2(sale.clientName)) : ''}
+  <div class="sep"></div>
+  ${sale.items.map((it) => `
+    <div class="item">
+      <div class="n">${esc2(it.name)}</div>
+      <div class="d"><span>${it.qty} x ${money2(it.price)}</span><span>${money2(it.lineTotal)}</span></div>
+    </div>`).join('')}
+  <div class="sep"></div>
+  ${line('Sous-total', money2(sale.subtotal))}
+  ${sale.discount ? line('Remise', `- ${money2(sale.discount)}`) : ''}
+  ${sale.tax ? line(`TVA`, money2(sale.tax)) : ''}
+  ${line('TOTAL', money2(sale.total), 'total')}
+  ${line(`Payé (${esc2(sale.paymentMethod)})`, money2(sale.paid))}
+  ${sale.change > 0 ? line('Rendu', money2(sale.change)) : ''}
+  ${sale.total - sale.paid > 0 ? line('RESTE À PAYER', money2(sale.total - sale.paid), 'b') : ''}
+  ${s.thermalWidth === '58' && s.printQrReceipt !== false ? `
+  <img class="qr" alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${qrData}" />` : ''}
+  <div class="foot">${esc2(s.receiptFooter || 'Merci de votre visite !')}</div>
+  <div class="foot muted">GestiStock · ${new Date(sale.createdAt).toLocaleDateString('fr-FR')}</div>
+</div>
+<button class="btn no-print" onclick="window.print()">🖨️ Imprimer</button>
+</body></html>`;
+  res.type('html').send(html);
 }));
 
 /* ------------------------------------------------------------------ */
@@ -1060,8 +1470,17 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
     'requirePinForDiscount', 'autoPrintReceipt'];
+  if (req.body?.ownerPhone !== undefined) {
+    const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
+    if (!isValidPhone(req.body.ownerPhone, country)) {
+      fail(400, 'Numéro du propriétaire incomplet : saisissez 8 à 10 chiffres');
+    }
+    db.settings.ownerPhoneCountry = country;
+    db.settings.ownerPhone = normalizePhone(req.body.ownerPhone, country);
+  }
   for (const key of allowed) {
     if (req.body?.[key] === undefined || key === 'createdAt') continue;
+    if (key === 'ownerPhone' || key === 'ownerPhoneCountry') continue;
     if (numeric.includes(key)) db.settings[key] = Number(req.body[key]) || 0;
     else if (bools.includes(key)) db.settings[key] = !!req.body[key];
     else db.settings[key] = String(req.body[key]).slice(0, 400);
@@ -1072,11 +1491,14 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
 
 app.get('/api/users', requireAuth, wrap((req, res) => {
   if (!can(req.user, 'users.manage')) fail(403, 'Accès non autorisé');
-  res.json(getDb().users.map((u) => ({
+  const db = getDb();
+  res.json(db.users.map((u) => ({
     ...publicUser(u),
     lastLoginAt: u.lastLoginAt || null,
     createdAt: u.createdAt,
-    sales: getDb().sales.filter((s) => s.cashierId === u.id && !s.cancelled).length,
+    sales: db.sales.filter((s) => s.cashierId === u.id && !s.cancelled).length,
+    storeIds: u.role === 'owner' ? db.stores.map((st) => st.id) : (u.storeIds || []),
+    storeNames: db.stores.filter((st) => u.role === 'owner' || (u.storeIds || []).includes(st.id)).map((st) => st.name),
   })));
 }));
 
@@ -1087,6 +1509,13 @@ app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap((req, res)
     role: req.body?.role || 'caissier',
     phone: req.body?.phone,
   });
+  const allStores = getDb().stores.map((st) => st.id);
+  const wanted = Array.isArray(req.body?.storeIds) && req.body.storeIds.length
+    ? req.body.storeIds.filter((id) => allStores.includes(id))
+    : allStores;
+  user.storeIds = wanted;
+  user.activeStoreId = wanted[0] || '';
+  save();
   notify({
     type: 'info',
     title: 'Nouvel utilisateur',
@@ -1118,6 +1547,13 @@ app.put('/api/users/:id', requireAuth, wrap((req, res) => {
     user.role = b.role;
   }
   if (b.phone !== undefined) user.phone = String(b.phone);
+  if (Array.isArray(b.storeIds) && can(req.user, 'users.manage')) {
+    const valid = b.storeIds.filter((id) => db.stores.some((st) => st.id === id));
+    user.storeIds = valid;
+    if (user.activeStoreId && !valid.includes(user.activeStoreId)) {
+      user.activeStoreId = valid[0] || '';
+    }
+  }
   if (b.pin) {
     if (String(b.pin).length < 4) fail(400, 'Code PIN trop court');
     user.pinHash = hashPin(b.pin);

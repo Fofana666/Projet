@@ -35,7 +35,24 @@ export function defaultSettings() {
     largeSaleThreshold: 25000, // alerte "grosse vente"
     dailyReportEnabled: false,
     dailyReportHour: 20,
-    whatsappNumber: '',
+    // Alertes hors de l'application
+    ownerPhone: '',            // numéro du propriétaire (saisi à l'installation)
+    ownerPhoneCountry: 'CI',
+    alertsChannel: 'app',      // app | whatsapp | sms | both
+    smsProvider: 'simule',     // simule | twilio | autre webhook
+    twilioSid: '',
+    twilioToken: '',
+    twilioFrom: '',
+    smsWebhookUrl: '',
+    alertMinAmount: 0,         // n'alerter hors app qu'au-delà de ce montant (0 = tout)
+    alertQuietStart: 0,        // heures calmes (22 = 22h)
+    alertQuietEnd: 0,
+    // Impression thermique
+    thermalEnabled: false,
+    thermalWidth: '58',        // 58 | 80 mm
+    thermalCopies: 1,
+    autoPrintThermal: false,
+    printQrReceipt: true,
     // Caisse
     allowNegativeStock: false,
     requirePinForCancel: true,
@@ -52,7 +69,8 @@ export function defaultSettings() {
 
 export function defaultDb() {
   return {
-    meta: { version: 1, secret: crypto.randomBytes(32).toString('hex'), createdAt: nowISO() },
+    meta: { version: 2, schema: 2, secret: crypto.randomBytes(32).toString('hex'), createdAt: nowISO() },
+    stores: [],
     settings: defaultSettings(),
     users: [],
     categories: [],
@@ -79,21 +97,58 @@ function ensureDirs() {
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
 }
 
+/* Migration douce : mono-boutique -> multi-boutiques */
+export function migrate(database) {
+  const db2 = database;
+  db2.meta = db2.meta || {};
+  if (!Array.isArray(db2.stores)) db2.stores = [];
+
+  if (db2.stores.length === 0) {
+    const firstStore = {
+      id: 'str_principale',
+      name: db2.settings?.businessName || 'Ma boutique',
+      address: db2.settings?.address || '',
+      phone: db2.settings?.phone || '',
+      manager: db2.settings?.ownerName || '',
+      active: true,
+      createdAt: db2.meta.createdAt || nowISO(),
+    };
+    db2.stores.push(firstStore);
+  }
+  const mainId = db2.stores[0].id;
+
+  // Rattache les données existantes à la boutique principale
+  for (const key of ['products', 'sales', 'purchases', 'movements', 'expenses', 'clients', 'notifications']) {
+    for (const row of db2[key] || []) {
+      if (!row.storeId) row.storeId = mainId;
+    }
+  }
+  for (const user of db2.users || []) {
+    if (!Array.isArray(user.storeIds) || user.storeIds.length === 0) {
+      user.storeIds = db2.stores.map((st) => st.id);
+    }
+  }
+  db2.meta.schema = 2;
+  return db2;
+}
+
 export function load() {
   ensureDirs();
   if (!fs.existsSync(DB_FILE)) {
     db = defaultDb();
     return db;
   }
+
   try {
     const raw = fs.readFileSync(DB_FILE, 'utf8');
     db = { ...defaultDb(), ...JSON.parse(raw) };
     db.meta = { ...defaultDb().meta, ...db.meta };
     db.settings = { ...defaultSettings(), ...db.settings };
-    for (const k of ['users', 'categories', 'products', 'movements', 'sales',
+    for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
       'purchases', 'suppliers', 'clients', 'expenses', 'notifications']) {
       if (!Array.isArray(db[k])) db[k] = [];
     }
+    migrate(db);
     return db;
   } catch (err) {
     console.error('⚠️  Base illisible, sauvegarde puis réinitialisation :', err.message);

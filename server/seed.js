@@ -32,8 +32,37 @@ export function seedDemo({ blank = false } = {}) {
     receiptFooter: 'Merci de votre visite et à bientôt !',
     largeSaleThreshold: 20000,
     defaultAlertThreshold: 6,
-    whatsappNumber: '+225 07 00 00 00',
+    // Numéro du propriétaire renseigné à l'installation → alertes WhatsApp
+    ownerPhone: '+2250700000000',
+    ownerPhoneCountry: 'CI',
+    alertsChannel: 'whatsapp',
+    smsProvider: 'simule',
+    alertMinAmount: 0,
+    // Impression thermique d'un reçu 58 mm
+    thermalEnabled: true,
+    thermalWidth: '58',
+    autoPrintThermal: false,
     taxRate: 0,
+  };
+
+  /* Deux boutiques pour la démonstration multi-boutiques */
+  const mainStore = {
+    id: uid('str_'),
+    name: 'Boutique Awa — Cocody',
+    address: 'Marché de Cocody, Abidjan',
+    phone: '+225 07 00 00 00',
+    manager: 'Awa Traoré',
+    active: true,
+    createdAt: daysAgo(60, 9),
+  };
+  const secondStore = {
+    id: uid('str_'),
+    name: 'Dépôt Awa — Yopougon',
+    address: 'Yopougon Selmer, Abidjan',
+    phone: '+225 05 00 00 00',
+    manager: 'Fatou',
+    active: true,
+    createdAt: daysAgo(20, 9),
   };
 
   const mkUser = (name, pin, role, phone) => ({
@@ -47,13 +76,19 @@ export function seedDemo({ blank = false } = {}) {
     mkUser('Koffi', '1111', 'caissier', '+225 05 00 00 00'),
     mkUser('Fatou', '2222', 'magasinier', '+225 01 00 00 00'),
   ];
+  users[0].storeIds = [mainStore.id, secondStore.id];
+  users[0].activeStoreId = mainStore.id;
+  users[1].storeIds = [mainStore.id];          // Koffi tient la caisse principale
+  users[1].activeStoreId = mainStore.id;
+  users[2].storeIds = [mainStore.id, secondStore.id];
+  users[2].activeStoreId = secondStore.id;     // Fatou s'occupe du dépôt
 
   const cats = [
     { id: uid('cat_'), name: 'Alimentation', color: '#f59e0b' },
     { id: uid('cat_'), name: 'Boissons', color: '#3b82f6' },
     { id: uid('cat_'), name: 'Hygiène', color: '#10b981' },
     { id: uid('cat_'), name: 'Divers', color: '#8b5cf6' },
-  ].map((c) => ({ ...c, createdAt: daysAgo(60) }));
+  ].map((c) => ({ ...c, storeId: mainStore.id, createdAt: daysAgo(60) }));
 
   const [ali, boi, hyg, div] = cats.map((c) => c.id);
 
@@ -80,6 +115,7 @@ export function seedDemo({ blank = false } = {}) {
 
   const products = productDefs.map(([name, categoryId, price, cost, stock, unit], i) => ({
     id: uid('prd_'),
+    storeId: mainStore.id,
     name,
     sku: `P${String(i + 1).padStart(4, '0')}`,
     barcode: String(6000000000000 + i * 137),
@@ -95,12 +131,40 @@ export function seedDemo({ blank = false } = {}) {
     updatedAt: daysAgo(1),
   }));
 
+  /* Quelques produits propres au dépôt (multi-boutiques) */
+  const depotDefs = [
+    ['Riz parfumé 5 kg', 4500, 3800, 14, 'sac'],
+    ['Sucre en poudre 1 kg', 750, 600, 30, 'paquet'],
+    ['Eau minérale 1,5 L', 400, 250, 72, 'bouteille'],
+    ['Savon Orpaillage', 300, 200, 45, 'pièce'],
+    ['Bougie', 150, 90, 60, 'pièce'],
+    ['Huile Dinor 1 L', 1600, 1300, 12, 'bouteille'],
+  ];
+  depotDefs.forEach(([name, price, cost, stock, unit], i) => {
+    const base = products.find((p) => p.name === name);
+    products.push({
+      id: uid('prd_'),
+      storeId: secondStore.id,
+      name,
+      sku: `D${String(i + 1).padStart(4, '0')}`,
+      barcode: String(6100000000000 + i * 211),
+      categoryId: base?.categoryId || cats[0].id,
+      unit,
+      price, cost, stock,
+      alertThreshold: null,
+      supplierId: '',
+      active: true,
+      createdAt: daysAgo(18 - i),
+      updatedAt: daysAgo(1),
+    });
+  });
+
   const clients = [
     { id: uid('cli_'), name: 'Mariam Koné', phone: '+225 07 11 22 33', note: 'Voisine du quartier' },
     { id: uid('cli_'), name: 'Ibrahim Diallo', phone: '+225 05 44 55 66', note: 'Achète souvent à crédit' },
     { id: uid('cli_'), name: 'Restaurant Chez Tanti', phone: '+225 01 77 88 99', note: 'Client professionnel' },
     { id: uid('cli_'), name: 'Client comptoir', phone: '', note: '' },
-  ].map((c) => ({ ...c, createdAt: daysAgo(45) }));
+  ].map((c) => ({ ...c, storeId: mainStore.id, createdAt: daysAgo(45) }));
 
   const suppliers = [
     { id: uid('sup_'), name: 'Grossiste Adjamé', phone: '+225 27 20 00 00', note: 'Livraison le lundi' },
@@ -114,6 +178,7 @@ export function seedDemo({ blank = false } = {}) {
   const cashiers = [users[1], users[0]];
   const methods = ['espèces', 'espèces', 'espèces', 'mobile money', 'crédit'];
   let seq = 0;
+  let seqSecond = 0;
 
   for (let d = 13; d >= 0; d -= 1) {
     const nb = 2 + rand(5) + (d % 7 === 0 ? 2 : 0);
@@ -140,10 +205,14 @@ export function seedDemo({ blank = false } = {}) {
       if (total > 15000) method = pick(['espèces', 'mobile money']);
       const client = method === 'crédit' ? pick(clients.slice(0, 3)) : null;
       const paid = method === 'crédit' ? (Math.random() < 0.5 ? 0 : Math.round(total * 0.5)) : total;
-      seq += 1;
+      const inSecond = Math.random() < 0.22;
+      const store = inSecond ? secondStore : mainStore;
+      const storeSeq = inSecond ? ++seqSecond : seq += 1;
       const sale = {
         id: uid('sal_'),
-        number: `VT-${String(seq).padStart(4, '0')}`,
+        storeId: store.id,
+        storeName: store.name,
+        number: `${inSecond ? 'DP' : 'VT'}-${String(storeSeq).padStart(4, '0')}`,
         items,
         subtotal,
         discount,
@@ -170,6 +239,7 @@ export function seedDemo({ blank = false } = {}) {
       if (!sale.cancelled) {
         for (const it of items) {
           movements.push({
+            storeId: store.id,
             id: uid('mvt_'), productId: it.productId, productName: it.name,
             type: 'out', qty: it.qty, before: 0, after: 0,
             reason: `Vente ${sale.number}`, actor: cashier.name,
@@ -184,6 +254,7 @@ export function seedDemo({ blank = false } = {}) {
   /* ---- achats ---- */
   const purchases = [{
     id: uid('pur_'),
+    storeId: mainStore.id,
     number: 'AC-0001',
     supplierId: suppliers[0].id,
     supplierName: suppliers[0].name,
@@ -198,6 +269,7 @@ export function seedDemo({ blank = false } = {}) {
     createdAt: daysAgo(6, 9),
   }, {
     id: uid('pur_'),
+    storeId: mainStore.id,
     number: 'AC-0002',
     supplierId: suppliers[1].id,
     supplierName: suppliers[1].name,
@@ -214,16 +286,16 @@ export function seedDemo({ blank = false } = {}) {
 
   /* ---- dépenses ---- */
   const expenses = [
-    { id: uid('exp_'), label: 'Loyer boutique', category: 'Loyer', amount: 45000, note: '', createdBy: 'Awa', createdAt: daysAgo(9, 8) },
-    { id: uid('exp_'), label: 'Électricité (CIE)', category: 'Électricité', amount: 18500, note: '', createdBy: 'Awa', createdAt: daysAgo(5, 10) },
-    { id: uid('exp_'), label: 'Transport marchandises', category: 'Transport', amount: 6000, note: '', createdBy: 'Fatou', createdAt: daysAgo(2, 15) },
-    { id: uid('exp_'), label: 'Sachets et emballages', category: 'Fournitures', amount: 4500, note: '', createdBy: 'Koffi', createdAt: daysAgo(1, 9) },
+    { id: uid('exp_'), storeId: mainStore.id, label: 'Loyer boutique', category: 'Loyer', amount: 45000, note: '', createdBy: 'Awa', createdAt: daysAgo(9, 8) },
+    { id: uid('exp_'), storeId: mainStore.id, label: 'Électricité (CIE)', category: 'Électricité', amount: 18500, note: '', createdBy: 'Awa', createdAt: daysAgo(5, 10) },
+    { id: uid('exp_'), storeId: mainStore.id, label: 'Transport marchandises', category: 'Transport', amount: 6000, note: '', createdBy: 'Fatou', createdAt: daysAgo(2, 15) },
+    { id: uid('exp_'), storeId: mainStore.id, label: 'Sachets et emballages', category: 'Fournitures', amount: 4500, note: '', createdBy: 'Koffi', createdAt: daysAgo(1, 9) },
   ];
 
   /* ---- notifications récentes ---- */
   const recent = sales.slice(0, 12);
   const notifications = recent.map((s) => ({
-    id: uid('ntf_'), type: 'sale',
+    id: uid('ntf_'), type: 'sale', storeId: s.storeId,
     title: `Vente ${s.number} — ${s.total.toLocaleString('fr-FR')} FCFA`,
     message: s.items.map((it) => `${it.qty}× ${it.name}`).join(', '),
     actor: s.cashierName, severity: 'success',
@@ -231,7 +303,7 @@ export function seedDemo({ blank = false } = {}) {
     read: false, readBy: [], createdAt: s.createdAt,
   }));
   notifications.unshift({
-    id: uid('ntf_'), type: 'low_stock',
+    id: uid('ntf_'), type: 'low_stock', storeId: mainStore.id,
     title: `Stock bas : ${products[17].name}`,
     message: `Il ne reste que 3 boîte(s) de « ${products[17].name} ».`,
     actor: 'Système', severity: 'warning',
@@ -243,6 +315,14 @@ export function seedDemo({ blank = false } = {}) {
   const fresh = defaultDb();
   const next = {
     ...fresh,
+    meta: { ...fresh.meta, currentStoreId: mainStore.id, schema: 2 },
+    stores: [mainStore, secondStore],
+    outbox: [{
+      id: uid('out_'), type: 'sale', to: '+2250700000000', channel: 'whatsapp',
+      message: `[Boutique Awa] Vente VT-0060 — 13 650 FCFA\n2× Riz parfumé 5 kg\nEncaissé par Koffi · espèces`,
+      meta: { amount: 13650 }, status: 'sent', provider: 'simule',
+      attempts: 1, lastError: '', createdAt: daysAgo(0, 9), sentAt: daysAgo(0, 9),
+    }],
     settings,
     users,
     categories: cats,

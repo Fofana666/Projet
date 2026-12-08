@@ -428,8 +428,31 @@ export async function renderPos(root, ctx) {
       wide: false,
       footer: `
         <button class="btn" data-close>Fermer</button>
-        <button class="btn" id="dl-receipt">${icon('download')} Télécharger</button>
+        <button class="btn" id="wa-receipt" title="Envoyer au propriétaire">💬</button>
+        <button class="btn" id="dl-receipt">${icon('download')}</button>
+        ${state.settings.thermalEnabled ? `<button class="btn" id="thermal-receipt">${icon('print')} Ticket ${state.settings.thermalWidth || '58'} mm</button>` : ''}
         <button class="btn btn-primary" id="print-receipt">${icon('print')} Imprimer</button>`,
+    });
+
+    /* Ticket thermique 58 / 80 mm */
+    m.overlay.querySelector('#thermal-receipt')?.addEventListener('click', () => {
+      const width = state.settings.thermalWidth || '58';
+      window.open(`/api/print/thermal/${s.id}?width=${width}&token=${state.token}`, '_blank');
+    });
+
+    /* Envoi du reçu au propriétaire par WhatsApp */
+    m.overlay.querySelector('#wa-receipt')?.addEventListener('click', async () => {
+      try {
+        const link = await api.get(`/api/notifications?limit=1`);
+        const notif = link.items.find((n) => n.meta?.saleId === s.id) || link.items[0];
+        if (notif) {
+          const data = await api.get(`/api/notifications/${notif.id}/link`);
+          if (data.whatsapp) window.open(data.whatsapp, '_blank');
+          else toast('Renseignez le numéro du propriétaire dans les paramètres', { type: 'warning' });
+        }
+      } catch {
+        toast('Impossible de préparer le message', { type: 'danger' });
+      }
     });
     m.overlay.querySelector('#print-receipt')?.addEventListener('click', () => window.print());
     m.overlay.querySelector('#dl-receipt')?.addEventListener('click', () => {
@@ -454,6 +477,12 @@ export async function renderPos(root, ctx) {
       downloadText(`recu-${s.number}.txt`, text, 'text/plain;charset=utf-8');
     });
     if (state.settings.autoPrintReceipt) setTimeout(() => window.print(), 400);
+    if (state.settings.autoPrintThermal) {
+      const width = state.settings.thermalWidth || '58';
+      setTimeout(() => {
+        window.open(`/api/print/thermal/${s.id}?width=${width}&token=${state.token}`, '_blank');
+      }, 500);
+    }
   }
 
   /* ------------------------- Événements ----------------------- */

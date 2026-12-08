@@ -28,6 +28,9 @@ export async function renderProducts(root, ctx) {
 
   root.innerHTML = `
     <div class="stack">
+      ${state.stores.length > 1 ? `<div class="insight info"><span class="ii">🏪</span>
+        <div>Stock de la boutique <strong>${esc(state.stores.find((st) => st.id === state.store)?.name || '')}</strong>.
+        Changez de boutique en haut de l'écran.</div></div>` : ''}
       <div class="stats-grid">
         <div class="stat">
           <div class="stat-icon">📦</div>

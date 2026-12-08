@@ -65,7 +65,7 @@ export const ROLES = {
   owner: {
     label: 'Propriétaire',
     description: 'Accès complet, notifications et rapports',
-    perms: ['*'],
+    perms: ['*', 'stores.manage', 'settings.manage', 'users.manage', 'reports.view'],
   },
   caissier: {
     label: 'Caissier',
@@ -131,6 +131,8 @@ export function createUser({ name, pin, role = 'caissier', phone = '' }) {
     role,
     pinHash: hashPin(pin),
     active: true,
+    storeIds: [],
+    activeStoreId: '',
     createdAt: nowISO(),
   };
   db.users.push(user);

@@ -14,6 +14,14 @@ export async function renderSettings(root, ctx) {
     try { state.settings = await api.get('/api/settings'); } catch { /* ignore */ }
   }
 
+  const UI = {
+    thermal: [
+      switchRow('thermalEnabled', 'Activer le ticket thermique', 'Afficher le bouton « Ticket 58 mm » après chaque vente.'),
+      switchRow('autoPrintThermal', 'Imprimer automatiquement le ticket', 'Ouvre la fenêtre d’impression après la vente.'),
+      switchRow('printQrReceipt', 'Ajouter un QR code sur le ticket', 'Permet de retrouver la vente depuis un téléphone.'),
+    ].join(''),
+  };
+
   root.innerHTML = `
     <div class="stack">
       <div class="card card-pad">
@@ -85,6 +93,92 @@ export async function renderSettings(root, ctx) {
         </div>
       </div>
 
+      <div class="card" id="alerts-card">
+        <div class="card-head"><h3>${icon('phone')} Alertes WhatsApp / SMS</h3>
+          <div class="spacer"></div>
+          <span class="pill ${state.settings.ownerPhone ? 'pill-success' : 'pill-warning'}" id="phone-status">
+            ${state.settings.ownerPhone ? `📱 ${state.settings.ownerPhone}` : 'numéro non renseigné'}
+          </span>
+        </div>
+        <div class="card-pad">
+          <div class="insight info" style="margin-bottom:14px">
+            <span class="ii">💡</span>
+            <div>Le numéro du propriétaire est <strong>saisi à l'installation</strong> : c'est lui qui reçoit les alertes.
+            En mode <strong>WhatsApp</strong>, l'application prépare le message : vous l'envoyez d'un geste depuis votre
+            téléphone (gratuit, sans crédit SMS). En mode <strong>SMS</strong> automatique (Twilio ou webhook), tout
+            part sans intervention.</div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Numéro du propriétaire *</label>
+              <div class="row" style="gap:6px">
+                <select class="select" id="a-country" style="width:auto;min-width:100px">
+                  ${[['CI', '🇨🇮 +225'], ['SN', '🇸🇳 +221'], ['ML', '🇲🇱 +223'], ['BF', '🇧🇫 +226'],
+    ['GN', '🇬🇳 +224'], ['TG', '🇹🇬 +228'], ['BJ', '🇧🇯 +229'], ['CM', '🇨🇲 +237'],
+    ['CD', '🇨🇩 +243'], ['NG', '🇳🇬 +234'], ['GH', '🇬🇭 +233'], ['FR', '🇫🇷 +33']]
+    .map(([v, l]) => `<option value="${v}" ${state.settings.ownerPhoneCountry === v ? 'selected' : ''}>${l}</option>`).join('')}
+                </select>
+                <input class="input" id="a-phone" inputmode="tel"
+                  value="${esc(localNumber(state.settings.ownerPhone, state.settings.ownerPhoneCountry))}"
+                  placeholder="07 00 00 00 00" style="flex:1" />
+              </div>
+              <span class="help">Ce numéro reçoit les ventes, crédits, dépenses et ruptures.</span>
+            </div>
+            <div class="field">
+              <label>Canal d'alerte</label>
+              <select class="select" id="a-channel">
+                ${[['app', '📱 Application uniquement (gratuit)'],
+    ['whatsapp', '💬 WhatsApp'],
+    ['sms', '✉️ SMS'],
+    ['both', '🔔 WhatsApp + SMS']]
+    .map(([v, l]) => `<option value="${v}" ${state.settings.alertsChannel === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>Envoi automatique</label>
+              <select class="select" id="a-provider">
+                <option value="simule" ${state.settings.smsProvider === 'simule' ? 'selected' : ''}>Préparer le message (gratuit)</option>
+                <option value="twilio" ${state.settings.smsProvider === 'twilio' ? 'selected' : ''}>Twilio (SMS automatique)</option>
+                <option value="webhook" ${state.settings.smsProvider === 'webhook' ? 'selected' : ''}>Webhook / passerelle locale</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>N'alerter par message qu'au-delà de</label>
+              <input class="input" id="a-min" inputmode="numeric" value="${num(state.settings.alertMinAmount || 0)}" />
+              <span class="help">0 = toutes les alertes. Ex. 10 000 → seulement les grosses ventes.</span>
+            </div>
+          </div>
+
+          <details style="margin-top:6px">
+            <summary style="cursor:pointer;font-size:.85rem;font-weight:650;color:var(--text-soft);padding:6px 0">
+              Paramètres avancés du fournisseur SMS
+            </summary>
+            <div class="form-grid" style="margin-top:8px">
+              <div class="field"><label>Twilio — Account SID</label>
+                <input class="input" id="a-sid" value="${esc(state.settings.twilioSid || '')}" placeholder="ACxxxxxxxx" /></div>
+              <div class="field"><label>Twilio — Auth Token</label>
+                <input class="input" id="a-token" type="password" value="${esc(state.settings.twilioToken || '')}" placeholder="••••••" /></div>
+              <div class="field"><label>Twilio — numéro expéditeur</label>
+                <input class="input" id="a-from" value="${esc(state.settings.twilioFrom || '')}" placeholder="+12025550123" /></div>
+              <div class="field"><label>URL du webhook</label>
+                <input class="input" id="a-webhook" value="${esc(state.settings.smsWebhookUrl || '')}" placeholder="https://…" /></div>
+              <div class="field"><label>Heures calmes — de</label>
+                <input class="input" id="a-quiet-start" inputmode="numeric" value="${Number(state.settings.alertQuietStart || 0)}" />
+                <span class="help">0 = désactivé. Ex. 22 pour 22 h.</span></div>
+              <div class="field"><label>Heures calmes — à</label>
+                <input class="input" id="a-quiet-end" inputmode="numeric" value="${Number(state.settings.alertQuietEnd || 0)}" />
+                <span class="help">Ex. 7 pour 7 h du matin.</span></div>
+            </div>
+          </details>
+
+          <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="save-alerts">${icon('check')} Enregistrer le numéro</button>
+            <button class="btn" id="test-alert">${icon('phone')} Envoyer un test</button>
+            <button class="btn btn-ghost" id="open-outbox">Journal d'envoi</button>
+          </div>
+        </div>
+      </div>
+
       <div class="card">
         <div class="card-head"><h3>${icon('cart')} Règles de caisse</h3></div>
         <div class="card-pad" id="pos-settings">
@@ -98,6 +192,44 @@ export async function renderSettings(root, ctx) {
           </div>
           <button class="btn btn-primary" style="margin-top:14px" id="save-pos">${icon('check')} Enregistrer</button>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>${icon('print')} Imprimante thermique</h3>
+          <div class="spacer"></div>
+          <span class="pill pill-info">58 / 80 mm</span>
+        </div>
+        <div class="card-pad">
+          <div class="insight info" style="margin-bottom:12px">
+            <span class="ii">🖨️</span>
+            <div>Compatible avec les imprimantes de tickets 58 mm et 80 mm (Xprinter, Epson TM, etc.).
+            Le ticket s'ouvre dans le navigateur : utilisez « Imprimer » puis choisissez l'imprimante.</div>
+          </div>
+          ${UI.thermal}
+          <div class="form-grid" style="margin-top:12px">
+            <div class="field">
+              <label>Largeur du papier</label>
+              <select class="select" id="thermal-width">
+                <option value="58" ${state.settings.thermalWidth !== '80' ? 'selected' : ''}>58 mm (portable, le plus courant)</option>
+                <option value="80" ${state.settings.thermalWidth === '80' ? 'selected' : ''}>80 mm (comptoir)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Nombre de copies</label>
+              <input class="input" id="thermal-copies" inputmode="numeric" value="${Number(state.settings.thermalCopies || 1)}" />
+            </div>
+          </div>
+          <div class="row" style="gap:8px;margin-top:12px">
+            <button class="btn btn-primary" id="save-thermal">${icon('check')} Enregistrer</button>
+            <button class="btn" id="demo-ticket">${icon('print')} Voir un ticket d'exemple</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h3>${icon('home')} Mes boutiques</h3><div class="spacer"></div>
+          <button class="btn btn-primary btn-sm" id="add-store">${icon('plus')} Nouvelle boutique</button></div>
+        <div class="table-wrap" id="stores-table"></div>
       </div>
 
       <div class="card">
@@ -203,6 +335,216 @@ export async function renderSettings(root, ctx) {
     } catch (err) { toast(err.message, { type: 'danger' }); }
   });
 
+  /* ------------------- Alertes WhatsApp / SMS ------------------ */
+  root.querySelector('#save-alerts').addEventListener('click', async () => {
+    const phoneRaw = root.querySelector('#a-phone').value.replace(/[^0-9]/g, '');
+    if (!phoneRaw) {
+      root.querySelector('#a-phone').focus();
+      return toast('Renseignez le numéro du propriétaire', { type: 'warning' });
+    }
+    const payload = {
+      ownerPhone: phoneRaw,
+      ownerPhoneCountry: root.querySelector('#a-country').value,
+      alertsChannel: root.querySelector('#a-channel').value,
+      smsProvider: root.querySelector('#a-provider').value,
+      alertMinAmount: Number(root.querySelector('#a-min').value.replace(/[^0-9]/g, '')) || 0,
+      twilioSid: root.querySelector('#a-sid').value.trim(),
+      twilioToken: root.querySelector('#a-token').value.trim(),
+      twilioFrom: root.querySelector('#a-from').value.trim(),
+      smsWebhookUrl: root.querySelector('#a-webhook').value.trim(),
+      alertQuietStart: Number(root.querySelector('#a-quiet-start').value) || 0,
+      alertQuietEnd: Number(root.querySelector('#a-quiet-end').value) || 0,
+    };
+    try {
+      state.settings = await api.put('/api/settings', payload);
+      const badge = root.querySelector('#phone-status');
+      if (badge) {
+        badge.className = 'pill pill-success';
+        badge.textContent = `📱 ${state.settings.ownerPhone}`;
+      }
+      toast('Numéro et canal d’alerte enregistrés', { type: 'success' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  root.querySelector('#test-alert').addEventListener('click', async () => {
+    try {
+      const res = await api.post('/api/alerts/test');
+      openAlertActions(res, 'Test d’alerte');
+      toast('Alerte de test préparée — choisissez WhatsApp ou SMS', { type: 'success' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  root.querySelector('#open-outbox').addEventListener('click', openOutbox);
+
+  function openAlertActions(res, title) {
+    const entry = res.entry || {};
+    const wa = res.whatsapp || (entry.whatsapp);
+    const sms = res.sms;
+    const m2 = openModal({
+      title,
+      narrow: true,
+      body: `
+        <div class="insight info" style="margin-bottom:12px">
+          <span class="ii">📱</span>
+          <div>Destinataire : <strong>${esc(displayPhone(res.phone || entry.to || ''))}</strong><br/>
+          Statut : <strong>${esc(entry.status || 'ready')}</strong></div>
+        </div>
+        <div class="receipt" style="white-space:pre-wrap;font-size:.78rem">${esc(entry.message || '')}</div>`,
+      footer: `${wa ? `<a class="btn btn-primary" href="${esc(wa)}" target="_blank" rel="noopener">💬 Ouvrir WhatsApp</a>` : ''}
+        ${sms ? `<a class="btn" href="${esc(sms)}">✉️ SMS</a>` : ''}
+        <button class="btn" data-close>Fermer</button>`,
+    });
+    return m2;
+  }
+
+  async function openOutbox() {
+    const m2 = openModal({
+      title: 'Journal des alertes envoyées', wide: true,
+      body: `<div class="empty"><div class="spinner" style="margin:0 auto"></div></div>`,
+    });
+    try {
+      const data = await api.get('/api/alerts/status');
+      m2.body.innerHTML = `
+        <div class="row" style="gap:8px;margin-bottom:12px;flex-wrap:wrap">
+          <span class="pill pill-success">${data.counts.sent} envoyée(s)</span>
+          <span class="pill pill-info">${data.counts.ready} à envoyer</span>
+          <span class="pill pill-danger">${data.counts.failed} échec(s)</span>
+          <span class="pill">${esc(data.ownerPhoneDisplay || 'aucun numéro')}</span>
+        </div>
+        ${data.outbox.length ? `<div class="table-wrap" style="max-height:52vh;overflow-y:auto"><table>
+          <thead><tr><th>Date</th><th>Type</th><th>Message</th><th>Statut</th><th></th></tr></thead>
+          <tbody>${data.outbox.map((o) => `<tr>
+            <td class="small muted" style="white-space:nowrap">${fmtDate(o.createdAt)}</td>
+            <td><span class="pill">${esc(o.type)}</span></td>
+            <td class="small soft" style="max-width:280px;white-space:pre-wrap">${esc((o.message || '').slice(0, 160))}</td>
+            <td>${o.status === 'sent' ? '<span class="pill pill-success">envoyé</span>'
+    : o.status === 'failed' ? `<span class="pill pill-danger">échec</span><div class="muted" style="font-size:.66rem;max-width:130px">${esc(o.lastError || '')}</div>`
+      : '<span class="pill pill-info">prêt</span>'}</td>
+            <td style="text-align:right">${o.status !== 'pending' ? `<button class="btn btn-sm" data-resend="${esc(o.id)}">Renvoyer</button>` : ''}</td>
+          </tr>`).join('')}</tbody></table></div>`
+    : emptyState('📭', 'Aucune alerte pour le moment', 'Les messages préparés apparaîtront ici.')}`;
+      m2.body.querySelectorAll('[data-resend]').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          await api.post(`/api/alerts/${b.dataset.resend}/resend`);
+          toast('Alerte renvoyée', { type: 'success' });
+          m2.close();
+          openOutbox();
+        } catch (err) { toast(err.message, { type: 'danger' }); }
+      }));
+    } catch (err) {
+      m2.body.innerHTML = `<div class="insight danger">${esc(err.message)}</div>`;
+    }
+  }
+
+  /* ------------------- Impression thermique -------------------- */
+  root.querySelector('#save-thermal').addEventListener('click', async () => {
+    const payload = {};
+    const card = root.querySelector('#save-thermal').closest('.card');
+    card.querySelectorAll('input[type=checkbox]').forEach((i) => { payload[i.dataset.key] = i.checked; });
+    payload.thermalWidth = root.querySelector('#thermal-width').value;
+    payload.thermalCopies = Number(root.querySelector('#thermal-copies').value) || 1;
+    try {
+      state.settings = await api.put('/api/settings', payload);
+      toast('Réglages d’impression enregistrés', { type: 'success' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  root.querySelector('#demo-ticket').addEventListener('click', async () => {
+    try {
+      const sales = await api.get('/api/sales?limit=1');
+      if (!sales.length) return toast('Encaissez d’abord une vente pour voir un ticket', { type: 'info' });
+      const width = state.settings.thermalWidth || '58';
+      window.open(`/api/print/thermal/${sales[0].id}?width=${width}&token=${state.token}`, '_blank');
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  /* ------------------------ Boutiques ------------------------- */
+  async function loadStores() {
+    const box = root.querySelector('#stores-table');
+    if (!box) return;
+    try {
+      const { stores, current } = await api.get('/api/stores');
+      state.stores = stores.map((st) => ({ id: st.id, name: st.name, address: st.address }));
+      box.innerHTML = `
+        <table>
+          <thead><tr><th>Boutique</th><th class="hide-mobile">Responsable</th>
+            <th class="num">Produits</th><th class="num">Ventes</th><th>Statut</th><th></th></tr></thead>
+          <tbody>${stores.map((st) => `<tr>
+            <td>
+              <div class="strong small">${esc(st.name)} ${st.id === current ? '<span class="pill pill-success">active</span>' : ''}</div>
+              <div class="muted" style="font-size:.71rem">${esc(st.address || '')}</div>
+            </td>
+            <td class="small hide-mobile">${esc(st.manager || '—')}</td>
+            <td class="num small">${num(st.products || 0)}</td>
+            <td class="num small">${num(st.sales || 0)}</td>
+            <td>${st.active !== false ? '<span class="pill pill-success">ouverte</span>' : '<span class="pill pill-danger">fermée</span>'}</td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-sm" data-switch="${esc(st.id)}">Ouvrir</button>
+              <button class="btn btn-ghost btn-sm" data-edit-store="${esc(st.id)}">${icon('edit')}</button>
+            </td>
+          </tr>`).join('')}</tbody>
+        </table>`;
+      box.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', async () => {
+        try {
+          const { switchStore } = await import('../api.js');
+          await switchStore(b.dataset.switch);
+          const { renderShell } = await import('../app.js');
+          document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
+          renderShell();
+          toast('Boutique changée', { type: 'info' });
+        } catch (err) { toast(err.message, { type: 'danger' }); }
+      }));
+      box.querySelectorAll('[data-edit-store]').forEach((b) => b.addEventListener('click', () => {
+        openStoreForm(stores.find((st) => st.id === b.dataset.editStore));
+      }));
+    } catch (err) {
+      box.innerHTML = `<div class="insight danger" style="margin:14px">${esc(err.message)}</div>`;
+    }
+  }
+
+  function openStoreForm(store = null) {
+    const isEdit = !!store;
+    const m2 = openModal({
+      title: isEdit ? `Modifier ${store.name}` : 'Nouvelle boutique',
+      narrow: true,
+      body: `
+        <div class="field"><label>Nom de la boutique *</label>
+          <input class="input" id="st-name" value="${esc(store?.name || '')}" placeholder="Ex : Boutique Yopougon" /></div>
+        <div class="field"><label>Adresse</label>
+          <input class="input" id="st-address" value="${esc(store?.address || '')}" /></div>
+        <div class="field"><label>Téléphone</label>
+          <input class="input" id="st-phone" value="${esc(store?.phone || '')}" /></div>
+        <div class="field"><label>Responsable</label>
+          <input class="input" id="st-manager" value="${esc(store?.manager || '')}" placeholder="Qui gère cette boutique ?" /></div>
+        ${isEdit ? `<div class="field"><label>Statut</label>
+          <select class="select" id="st-active">
+            <option value="1" ${store.active !== false ? 'selected' : ''}>Ouverte</option>
+            <option value="0" ${store.active === false ? 'selected' : ''}>Fermée</option>
+          </select></div>` : ''}`,
+      footer: `<button class="btn" data-close>Annuler</button>
+        <button class="btn btn-primary" id="st-save">${isEdit ? 'Enregistrer' : 'Créer la boutique'}</button>`,
+    });
+    m2.overlay.querySelector('#st-save').addEventListener('click', async () => {
+      const payload = {
+        name: m2.overlay.querySelector('#st-name').value.trim(),
+        address: m2.overlay.querySelector('#st-address').value.trim(),
+        phone: m2.overlay.querySelector('#st-phone').value.trim(),
+        manager: m2.overlay.querySelector('#st-manager').value.trim(),
+      };
+      if (isEdit) payload.active = m2.overlay.querySelector('#st-active').value === '1';
+      if (!payload.name) return m2.setError('Le nom est obligatoire');
+      try {
+        if (isEdit) await api.put(`/api/stores/${store.id}`, payload);
+        else await api.post('/api/stores', payload);
+        m2.close();
+        loadStores();
+        toast(isEdit ? 'Boutique modifiée' : 'Boutique créée', { type: 'success' });
+      } catch (err) { m2.setError(err.message); }
+    });
+  }
+
+  root.querySelector('#add-store').addEventListener('click', () => openStoreForm());
+
   root.querySelector('#add-user').addEventListener('click', () => openUserForm());
   root.querySelector('#add-cat').addEventListener('click', async () => {
     const m = openModal({
@@ -299,7 +641,8 @@ export async function renderSettings(root, ctx) {
                 <div><div class="strong small">${esc(u.name)}</div>
                 ${u.phone ? `<div class="muted" style="font-size:.71rem">${esc(u.phone)}</div>` : ''}</div>
               </div></td>
-              <td><span class="pill ${u.role === 'owner' ? 'pill-success' : ''}">${esc(roleLabel(u.role))}</span></td>
+              <td><span class="pill ${u.role === 'owner' ? 'pill-success' : ''}">${esc(roleLabel(u.role))}</span>
+                ${u.storeNames?.length ? `<div class="muted" style="font-size:.66rem;margin-top:2px">${esc(u.storeNames.join(' · '))}</div>` : ''}</td>
               <td class="small muted hide-mobile">${u.lastLoginAt ? timeAgo(u.lastLoginAt) : 'jamais'}</td>
               <td class="num small hide-mobile">${num(u.sales)}</td>
               <td>${u.active !== false ? '<span class="pill pill-success">actif</span>' : '<span class="pill pill-danger">désactivé</span>'}</td>
@@ -354,7 +697,19 @@ export async function renderSettings(root, ctx) {
           <select class="select" id="uf-active">
             <option value="1" ${user.active !== false ? 'selected' : ''}>Actif</option>
             <option value="0" ${user.active === false ? 'selected' : ''}>Désactivé</option>
-          </select></div>` : ''}`,
+          </select></div>` : ''}
+        ${state.stores.length > 1 ? `
+        <div class="field">
+          <label>Boutiques autorisées</label>
+          <div class="stack" style="gap:5px">
+            ${state.stores.map((st) => `<label class="checkbox">
+              <input type="checkbox" data-store="${esc(st.id)}"
+                ${(!isEdit || (user.storeIds || []).includes(st.id)) ? 'checked' : ''}/>
+              <span>${esc(st.name)}</span>
+            </label>`).join('')}
+          </div>
+          <span class="help">Un caissier ne voit que les boutiques cochées.</span>
+        </div>` : ''}`,
       footer: `<button class="btn" data-close>Annuler</button>
         <button class="btn btn-primary" id="uf-save">${isEdit ? 'Enregistrer' : 'Créer le compte'}</button>`,
     });
@@ -366,6 +721,11 @@ export async function renderSettings(root, ctx) {
       };
       const pin = m.overlay.querySelector('#uf-pin').value;
       if (pin) payload.pin = pin;
+      const storeBoxes = [...m.overlay.querySelectorAll('[data-store]')];
+      if (storeBoxes.length) {
+        payload.storeIds = storeBoxes.filter((i) => i.checked).map((i) => i.dataset.store);
+        if (!payload.storeIds.length) return m.setError('Cochez au moins une boutique');
+      }
       if (isEdit) payload.active = m.overlay.querySelector('#uf-active').value === '1';
       if (!payload.name) return m.setError('Le nom est obligatoire');
       if (!isEdit && !pin) return m.setError('Un code PIN est obligatoire');
@@ -416,6 +776,7 @@ export async function renderSettings(root, ctx) {
   }
 
   loadUsers();
+  loadStores();
   if (!state.categories.length) {
     try { state.categories = await api.get('/api/categories'); } catch { /* ignore */ }
   }
@@ -428,6 +789,25 @@ function switchRow(key, label, desc) {
     <div><div class="lbl">${esc(label)}</div><div class="desc">${esc(desc)}</div></div>
     <label class="switch"><input type="checkbox" data-key="${key}" ${checked} /><span class="track"></span></label>
   </div>`;
+}
+
+function displayPhone(raw) {
+  const s = String(raw || '');
+  const m = s.match(/^(\+\d{1,3})(\d+)$/);
+  if (!m) return s;
+  return `${m[1]} ${m[2].replace(/(\d{2})(?=\d)/g, '$1 ').trim()}`;
+}
+
+const DIAL_CODES = {
+  CI: '225', SN: '221', ML: '223', BF: '226', GN: '224', TG: '228',
+  BJ: '229', CM: '237', CD: '243', NG: '234', GH: '233', FR: '33',
+};
+
+/* Retire l'indicatif du pays pour afficher un numéro local éditable */
+function localNumber(phone, country = 'CI') {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const dial = DIAL_CODES[country] || '225';
+  return digits.startsWith(dial) ? digits.slice(dial.length) : digits;
 }
 
 function roleLabel(role) {

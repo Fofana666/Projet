@@ -1,4 +1,5 @@
 import { getDb, uid, nowISO, save } from './store.js';
+import { queueAlert, buildAlertText } from './alerts.js';
 
 /* ------------------------------------------------------------------ */
 /*  Bus d'événements temps réel (SSE)                                  */
@@ -53,8 +54,9 @@ export const NOTIF_TYPES = {
  * @param {object} [opts.meta]     données machines (saleId, productId, ...)
  * @param {string} [opts.severity] info | success | warning | danger
  */
-export function notify({ type = 'info', title, message, actor = '', meta = {}, severity = 'info' }) {
+export function notify({ type = 'info', title, message, actor = '', meta = {}, severity = 'info' } = {}) {
   const db = getDb();
+  // Le numéro du propriétaire est saisi à l'installation : c'est la cible des alertes.
   const notif = {
     id: uid('ntf_'),
     type,
@@ -67,11 +69,51 @@ export function notify({ type = 'info', title, message, actor = '', meta = {}, s
     readBy: [],
     createdAt: nowISO(),
   };
+  notif.storeId = meta.storeId || db.meta.currentStoreId || db.stores?.[0]?.id || '';
   db.notifications.unshift(notif);
   if (db.notifications.length > 800) db.notifications.length = 800;
   save();
   broadcast('notification', notif);
+
+  // --- relais WhatsApp / SMS vers le téléphone du propriétaire ---
+  try {
+    if (shouldRelay(type)) {
+      const text = buildAlertText({
+        businessName: db.settings.businessName || 'GestiStock',
+        title,
+        message,
+      });
+      queueAlert({ type, message: text, meta: { ...meta, notifId: notif.id } })
+        .then((entry) => {
+          if (entry) {
+            notif.alertStatus = entry.status;
+            broadcast('alert-queued', { id: entry.id, status: entry.status, type });
+          }
+        })
+        .catch(() => { /* jamais bloquant */ });
+    }
+  } catch { /* ignore */ }
+
   return notif;
+}
+
+/* Quels types d'événements partent aussi par WhatsApp/SMS */
+function shouldRelay(type) {
+  const s = getDb().settings;
+  const channel = s.alertsChannel || 'app';
+  if (channel === 'app') return false;
+  switch (type) {
+    case 'sale': return !!s.notifyOnEverySale;
+    case 'large_sale': return true;
+    case 'credit': return !!s.notifyOnCredit;
+    case 'expense': return !!s.notifyOnExpense;
+    case 'low_stock':
+    case 'out_of_stock': return !!s.lowStockAlerts;
+    case 'cancel': return true;
+    case 'payment': return true;
+    case 'purchase': return true;
+    default: return false;
+  }
 }
 
 export function unreadCount() {

@@ -81,6 +81,9 @@ export async function renderNotifications(root, ctx) {
           <div class="stack" style="gap:8px">
             <div class="insight info"><span class="ii">🔔</span><div><strong>En temps réel</strong> — gardez cette page ouverte (ou l'application sur votre téléphone) : chaque vente déclenche une alerte instantanée, sans recharger.</div></div>
             <div class="insight success"><span class="ii">⚙️</span><div><strong>Choisissez vos alertes</strong> dans Paramètres → Notifications : chaque vente, ventes à crédit, dépenses, ruptures de stock, grosses ventes au-delà d'un montant.</div></div>
+            <div class="insight info"><span class="ii">💬</span><div><strong>Alertes sur votre téléphone</strong> — ouvrez une notification puis
+              « Partager sur WhatsApp » pour l'envoyer au numéro du propriétaire renseigné à l'installation
+              (ou activez l'envoi automatique dans Paramètres → Alertes WhatsApp / SMS).</div></div>
             <div class="insight warning"><span class="ii">📵</span><div><strong>Si vous fermez l'application</strong>, les notifications restent enregistrées ici : ouvrez cette page pour tout retrouver, horodaté et signé par le caissier.</div></div>
           </div>
         </div>` : ''}
@@ -145,14 +148,25 @@ export async function renderNotifications(root, ctx) {
           <div class="notif-title">${esc(n.title)}</div>
           <div class="notif-msg">${esc(n.message)}</div>
           <div class="notif-meta">
+            ${n.alertStatus ? `<span class="pill ${n.alertStatus === 'sent' ? 'pill-success' : 'pill-info'}" style="font-size:.64rem">${n.alertStatus === 'sent' ? '📤 envoyée' : '📱 prête'}</span>` : ''}
             <span>${timeAgo(n.createdAt)}</span>
             <span>· ${fmtDate(n.createdAt)}</span>
             ${n.actor ? `<span>· ${esc(n.actor)}</span>` : ''}
             <span class="pill" style="font-size:.66rem;padding:1px 7px">${labelFor(n.type)}</span>
           </div>
         </div>
-        ${!n.read ? '<span class="dot-live" style="align-self:center"></span>' : ''}
+        <div style="display:flex;flex-direction:column;gap:6px;align-items:center">
+          ${!n.read ? '<span class="dot-live"></span>' : ''}
+          ${['sale', 'large_sale', 'credit', 'low_stock', 'out_of_stock', 'cancel'].includes(n.type)
+    ? `<button class="btn btn-ghost btn-sm" data-wa="${esc(n.id)}" title="Envoyer sur WhatsApp">💬</button>` : ''}
+        </div>
       </div>`).join('');
+
+    box.querySelectorAll('[data-wa]').forEach((b) => b.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const n = items.find((x) => x.id === b.dataset.wa);
+      if (n) sendWhatsApp(n);
+    }));
 
     box.querySelectorAll('[data-nid]').forEach((el) => {
       el.addEventListener('click', async () => {
@@ -179,8 +193,19 @@ export async function renderNotifications(root, ctx) {
     return TYPES[key]?.label || 'Info';
   }
 
+  async function sendWhatsApp(n) {
+    try {
+      const data = await api.get(`/api/notifications/${n.id}/link`);
+      if (!data.hasPhone) {
+        toast('Renseignez le numéro du propriétaire dans Paramètres → Alertes', { type: 'warning' });
+        return;
+      }
+      window.open(data.whatsapp, '_blank');
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  }
+
   function openDetail(n) {
-    openModal({
+    const modal = openModal({
       title: n.title,
       body: `
         <div class="insight ${n.severity}" style="margin-bottom:14px">
@@ -196,8 +221,11 @@ export async function renderNotifications(root, ctx) {
             ${n.meta?.due !== undefined ? `<tr><td class="muted small">Reste dû</td><td class="small strong">${money(n.meta.due)}</td></tr>` : ''}
           </tbody>
         </table>`,
-      footer: `<button class="btn" data-close>Fermer</button>`,
+      footer: `<button class="btn" data-close>Fermer</button>
+        <button class="btn btn-primary" id="wa-notif">💬 Partager sur WhatsApp</button>`,
     });
+    modal.overlay.querySelector('#wa-notif')?.addEventListener('click', () => sendWhatsApp(n));
+    return modal;
   }
 
   /* Nouvelles notifications en direct */

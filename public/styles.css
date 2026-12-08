@@ -700,3 +700,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
   color: var(--text-mute);
 }
 .boot-hint { font-size: .72rem; color: var(--text-mute); }
+
+/* ------------------------ Robustesse des codes ------------------- */
+.strength { display: grid; gap: 5px; }
+.strength-bar { height: 6px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; }
+.strength-bar span { display: block; height: 100%; width: 0; border-radius: 999px; transition: width .2s ease, background .2s ease; }
+.strength-label { font-weight: 600; }

@@ -1,4 +1,5 @@
 import { getDb, uid, nowISO, save } from './store.js';
+import { sealAuditEntry } from './firewall.js';
 
 /* =================================================================
    Journal d'audit — qui a corrigé quoi, quand, avec quel PIN
@@ -32,7 +33,11 @@ export const AUDIT_LABELS = {
   stock_guard: 'Tentative de vente au-delà du stock',
   owner_pin_ok: 'Code propriétaire validé',
   owner_pin_refused: 'Code propriétaire refusé',
+  server_error: 'Erreur interne',
   login: 'Connexion',
+  logout: 'Déconnexion',
+  owner_unlock_denied: 'Déverrouillage refusé',
+  login_failed_named: 'Échec de connexion',
   login_failed: 'Échec de connexion',
 };
 
@@ -66,9 +71,11 @@ export function audit({
     id: uid('aud_'),
     action,
     actionLabel: AUDIT_LABELS[action] || action,
+    // jamais l'objet utilisateur complet : il contient les hachages de codes
     actorId: actor?.id || '',
     actorName: actor?.name || 'Système',
     actorRole: actor?.role || 'system',
+    actor: undefined,
     storeId: storeId || db.meta.currentStoreId || '',
     target,
     label,
@@ -80,10 +87,37 @@ export function audit({
     createdAt: nowISO(),
   };
   db.audit = db.audit || [];
+  // empreinte chaînée : toute modification ultérieure casse la chaîne
+  sealAuditEntry(entry);
   db.audit.unshift(entry);
   if (db.audit.length > 3000) db.audit.length = 3000;
   save();
   return entry;
+}
+
+const SECRET_KEYS = ['pinHash', 'passwordHash', 'totpSecret', 'totpPending', 'backupCodes',
+  'actor', 'waToken', 'waAppSecret', 'twilioToken', 'aiApiKey'];
+
+/** Retire tout secret d'une entrée (défense en profondeur) */
+export function sanitizeAuditEntry(entry) {
+  const copy = { ...entry };
+  for (const k of SECRET_KEYS) delete copy[k];
+  return copy;
+}
+
+/** Nettoie les entrées anciennes qui contenaient l'objet utilisateur complet */
+export function scrubAudit() {
+  const db = getDb();
+  let changed = 0;
+  for (const e of db.audit || []) {
+    if (!e) continue;
+    if (e.actor && typeof e.actor === 'object') {
+      delete e.actor;
+      changed += 1;
+    }
+  }
+  if (changed) save();
+  return changed;
 }
 
 /** Différences lisibles entre deux états (pour l'écran d'audit) */

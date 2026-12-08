@@ -156,7 +156,7 @@ export function renderLogin(root, { onDone }) {
             updateDots();
           }
           if (k === 'del') { pin = pin.slice(0, -1); updateDots(); return; }
-          if (k === 'ok') { submit(); return; }
+          if (k === 'ok') { submit(pin); return; }
           if (pin.length < 8) { pin += k; updateDots(); scheduleAutoSubmit(); }
         });
       });
@@ -169,7 +169,7 @@ export function renderLogin(root, { onDone }) {
     function scheduleAutoSubmit() {
       clearTimeout(autoTimer);
       if (pin.length < 4) return;
-      autoTimer = setTimeout(() => { if (pin.length >= 4) submit(); }, 750);
+      autoTimer = setTimeout(() => { if (pin.length >= 4) submit(pin); }, 750);
     }
 
     function updateDots() {
@@ -198,30 +198,105 @@ export function renderLogin(root, { onDone }) {
         updateDots();
       } else if (e.key === 'Enter') {
         clearTimeout(autoTimer);
-        submit();
+        submit(pin);
       }
     }
 
+    /* --------- Connexion en plusieurs étapes : PIN → mot de passe → 2FA ------ */
     let busy = false;
-    async function submit() {
-      if (!app.selected || busy || pin.length < 4) return;
+    let stage = { step: 1, password: '', code2fa: '' };
+
+    function finish(data) {
+      setToken(data.token);
+      state.user = data.user;
+      document.removeEventListener('keydown', keyHandler);
+      toast(`Bienvenue ${data.user.name} !`, { type: 'success' });
+      onDone();
+    }
+
+    function resetToPin(message) {
+      stage = { step: 1, password: '', code2fa: '' };
+      errorState = true;
+      pin = '';
+      updateDots();
+      if (message) msg.innerHTML = `<span style="color:var(--red-500);font-weight:600">${esc(message)}</span>`;
+    }
+
+    async function submit(pinOverride) {
+      if (!app.selected || busy) return;
+      const pinValue = typeof pinOverride === 'string' ? pinOverride : pin;
+      if (stage.step === 1 && pinValue.length < 4) return;
       busy = true;
       msg.innerHTML = '<span class="muted">Connexion…</span>';
+      const body = { name: app.selected.name, pin: pinValue };
+      if (stage.step >= 2) body.password = stage.password;
+      if (stage.step >= 3) body.code2fa = stage.code2fa;
       try {
-        const data = await api.post('/api/auth/login', { name: app.selected.name, pin });
-        setToken(data.token);
-        state.user = data.user;
-        document.removeEventListener('keydown', keyHandler);
-        toast(`Bienvenue ${data.user.name} !`, { type: 'success' });
-        onDone();
+        const data = await api.post('/api/auth/login', body);
+        finish(data);
       } catch (err) {
-        errorState = true;
-        pin = '';
-        updateDots();
-        msg.innerHTML = `<span style="color:var(--red-500);font-weight:600">${esc(err.message)}</span>`;
+        const info = err.data || {};
+        if (info.needsPassword) {
+          stage = { step: 2, password: '', code2fa: '' };
+          renderSecondFactor('password');
+          msg.innerHTML = '<span class="muted">Mot de passe demandé pour ce compte.</span>';
+        } else if (info.needs2fa) {
+          stage = { step: 3, password: stage.password, code2fa: '' };
+          renderSecondFactor('2fa');
+          msg.innerHTML = '<span class="muted">Ouvrez votre application d’authentification.</span>';
+        } else {
+          resetToPin(err.message);
+        }
       } finally {
         busy = false;
       }
+    }
+
+    /* Écran mot de passe (2e facteur) ou code à 6 chiffres (3e facteur) */
+    function renderSecondFactor(kind) {
+      const isCode = kind === '2fa';
+      pinZone.innerHTML = `
+        <div class="row" style="justify-content:center;gap:8px;margin-bottom:8px">
+          <div class="avatar" style="width:30px;height:30px;flex-basis:30px;font-size:.75rem">${esc(initials(app.selected.name))}</div>
+          <strong style="font-size:.92rem">${esc(app.selected.name)}</strong>
+          <button class="btn btn-ghost btn-sm" id="back-pin">← code PIN</button>
+        </div>
+        <div class="insight info" style="margin-bottom:10px">
+          <span class="ii">${isCode ? '🔐' : '🔑'}</span>
+          <div>${isCode
+    ? 'Saisissez le code à 6 chiffres de votre application (Google Authenticator, Authy, Microsoft…).'
+    : 'Ce compte est protégé par un mot de passe. Saisissez-le pour continuer.'}</div>
+        </div>
+        <div class="field">
+          <label>${isCode ? 'Code à 6 chiffres' : 'Mot de passe'}</label>
+          <input class="input" id="factor-input" type="${isCode ? 'tel' : 'password'}"
+            inputmode="${isCode ? 'numeric' : 'text'}" maxlength="${isCode ? 6 : 80}"
+            autocomplete="${isCode ? 'one-time-code' : 'current-password'}"
+            placeholder="${isCode ? '000000' : '••••••••'}"
+            style="text-align:center;font-size:1.15rem;letter-spacing:${isCode ? '.3em' : '0'}" />
+        </div>
+        <button class="btn btn-primary btn-block" id="factor-ok" style="margin-top:10px">Valider</button>`;
+      const input = pinZone.querySelector('#factor-input');
+      input.focus();
+      pinZone.querySelector('#back-pin').addEventListener('click', () => {
+        resetToPin('');
+        msg.textContent = '';
+        renderPin();
+      });
+      const go = () => {
+        const v = input.value.trim();
+        if (isCode) {
+          if (v.length < 6) { msg.innerHTML = '<span style="color:var(--red-500)">Code incomplet</span>'; return; }
+          stage.code2fa = v;
+        } else {
+          if (v.length < 1) { msg.innerHTML = '<span style="color:var(--red-500)">Saisissez votre mot de passe</span>'; return; }
+          stage.password = v;
+        }
+        submit(pin);
+      };
+      pinZone.querySelector('#factor-ok').addEventListener('click', go);
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+      if (isCode) input.addEventListener('input', () => { if (input.value.length === 6) go(); });
     }
 
     await loadUsers();

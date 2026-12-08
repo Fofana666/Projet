@@ -15,7 +15,16 @@ import {
 import {
   hashPin, verifyPin, issueToken, readToken, can, createUser, publicUser, ROLES,
 } from './auth.js';
-import { audit, diffFields, AUDIT_LABELS } from './audit.js';
+import { audit, diffFields, AUDIT_LABELS, scrubAudit, sanitizeAuditEntry } from './audit.js';
+import {
+  hashSecret, verifySecret, secretStrength, newTotpSecret, totpUri, verifyTotp,
+  createSession, sessionValid, touchSession, sessionsOf, revokeSession, revokeAllSessions,
+  createOwnerGrant, validOwnerGrant, clearOwnerGrants, securityState, securityPosture,
+  clearFailures,
+} from './security.js';
+import {
+  verifyAuditChain, firewallHit, firewallCheck, firewallReset, firewallStatus, SECURITY_ACTIONS,
+} from './firewall.js';
 import {
   aiOverview, reorderPlan, detectAnomalies, rhythmAnalysis, clientLoyalty,
   buildBriefing, answerQuestion, askGenerative, forecastDemand,
@@ -32,6 +41,19 @@ const HOST = process.env.HOST || '0.0.0.0';
 
 app.disable('x-powered-by');
 app.set('trust proxy', true);
+
+/* En-têtes de sécurité appliqués à toutes les réponses */
+app.use((req, res, next) => {
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.set('Referrer-Policy', 'same-origin');
+  res.set('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
+  res.set('Cross-Origin-Opener-Policy', 'same-origin');
+  if (req.path.startsWith('/api/')) res.set('Cache-Control', 'no-store');
+  if (req.secure || String(req.get('x-forwarded-proto') || '').includes('https')) {
+    res.set('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  }
+  next();
+});
 
 /* Le webhook WhatsApp est monté AVANT le parseur JSON : Meta signe le corps
    brut, il faut donc le conserver tel quel. */
@@ -118,6 +140,13 @@ function authOptional(req) {
   if (!data) return null;
   const user = getDb().users.find((u) => u.id === data.sub);
   if (!user || user.active === false) return null;
+  // une session révoquée ou expirée ferme l'accès, même avec un jeton valide
+  if (data.sid) {
+    const session = sessionValid(data.sid, user);
+    if (!session) return null;
+    req.session = touchSession(data.sid) || session;
+  }
+  req.tokenData = data;
   return user;
 }
 
@@ -138,6 +167,18 @@ function requirePerm(perm) {
 }
 
 const userLabel = (u) => (u ? u.name : 'Système');
+const clientIp = (req) => String(req.headers['x-forwarded-for'] || req.ip || req.socket?.remoteAddress || '')
+  .split(',')[0].trim().slice(0, 60);
+const clientAgent = (req) => String(req.get('user-agent') || '').slice(0, 200);
+const deviceLabel = (agent) => {
+  const a = String(agent || '').toLowerCase();
+  if (/iphone|ipad|ipod/.test(a)) return 'iPhone / iPad';
+  if (/android/.test(a)) return 'Téléphone Android';
+  if (/macintosh|mac os/.test(a)) return 'Mac';
+  if (/windows/.test(a)) return 'Windows';
+  if (/linux/.test(a)) return 'Linux';
+  return 'Appareil inconnu';
+};
 const cur0 = () => getDb().settings.currency || 'FCFA';
 
 /* ------------------------------------------------------------------ */
@@ -158,12 +199,29 @@ function ownerAuthorization(req, { action, pin, always = false } = {}) {
 
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
   if (!owner) fail(400, 'Aucun propriétaire actif : contactez l’administrateur');
+
+  // Déverrouillage temporaire : le patron a validé son code il y a peu de temps
+  if (!pin) {
+    const grant = validOwnerGrant(user);
+    if (grant) {
+      audit({
+        action: 'owner_unlock_used',
+        actor: user,
+        label: `${AUDIT_LABELS[action] || action} (déverrouillage actif)`,
+        target: String(action),
+        ownerAuthorized: true,
+      });
+      return { authorized: true, byOwner: false, actor: owner, delegatedTo: user, grant };
+    }
+  }
+
   const code = String(pin || '').trim();
   if (!code) {
     fail(403, 'Action réservée au propriétaire : saisissez son code PIN pour corriger.', {
       needsOwnerPin: true,
       action,
       actionLabel: AUDIT_LABELS[action] || action,
+      unlockMinutes: Number(db.settings.ownerUnlockMinutes || 10),
     });
   }
   if (!verifyPin(code, owner.pinHash)) {
@@ -268,8 +326,10 @@ app.get('/api/health', (req, res) => {
 
 app.get('/api/setup/status', wrap((req, res) => {
   const db = getDb();
+  const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
   res.json({
     needsSetup: db.users.length === 0,
+    needsPassword: !!(owner && owner.passwordHash && db.settings.passwordRequiredForOwner !== false),
     businessName: db.settings.businessName,
     currency: db.settings.currency,
     version: 1,
@@ -296,6 +356,15 @@ app.post('/api/setup', wrap((req, res) => {
   }
   settings.alertsChannel = ['app', 'whatsapp', 'sms', 'both'].includes(alertsChannel)
     ? alertsChannel : (settings.ownerPhone ? 'whatsapp' : 'app');
+  const strength = secretStrength(String(pin || ''), { minLength: Math.max(4, Number(settings.minPinLength || 4)) });
+  if (!strength.ok) {
+    fail(400, `Code PIN refusé (${strength.label}) : ${strength.issues.join(', ') || 'choisissez un code moins évident'}`);
+  }
+  const ownerPassword = String(req.body?.password || '');
+  if (ownerPassword) {
+    const pw = secretStrength(ownerPassword, { minLength: 8, password: true });
+    if (!pw.ok) fail(400, `Mot de passe refusé : ${pw.issues.join(', ')}`);
+  }
   const owner = createUser({
     name: ownerName || 'Propriétaire',
     pin: pin || '1234',
@@ -312,6 +381,11 @@ app.post('/api/setup', wrap((req, res) => {
     active: true,
     createdAt: nowISO(),
   }];
+  owner.pinWeak = !strength.ok ? true : strength.score < 2;
+  if (ownerPassword) {
+    owner.passwordHash = hashSecret(ownerPassword);
+    owner.passwordSetAt = nowISO();
+  }
   owner.storeIds = [db.stores[0].id];
   owner.activeStoreId = db.stores[0].id;
   db.meta.currentStoreId = db.stores[0].id;
@@ -332,7 +406,8 @@ app.post('/api/setup', wrap((req, res) => {
         : ' Ajoutez votre numéro dans les paramètres pour recevoir les alertes WhatsApp.'),
     severity: 'success',
   });
-  const token = issueToken(owner);
+  const session = createSession(owner, { ip: clientIp(req), agent: clientAgent(req), hours: settings.sessionHours || 12 });
+  const token = issueToken(owner, Number(settings.sessionHours || 12) / 24, { sessionId: session.id });
   res.status(201).json({
     token,
     user: publicUser(owner),
@@ -360,13 +435,77 @@ app.get('/api/auth/users-public', wrap((req, res) => {
 
 app.post('/api/auth/login', wrap((req, res) => {
   const db = getDb();
-  const { name, pin } = req.body || {};
+  const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const pin = String(b.pin || '');
+  const password = b.password === undefined ? null : String(b.password || '');
+  const code2fa = String(b.code2fa || '').replace(/\s/g, '');
+  const ip = clientIp(req);
   if (!name || !pin) fail(400, 'Nom et code PIN requis');
-  throttle(`${req.ip}:${String(name).toLowerCase()}`);
+
+  /* 1) Pare-feu : blocage des rafales, par compte et par adresse */
+  const keyIp = `ip:${ip}`;
+  const keyUser = `user:${name.toLowerCase()}`;
+  for (const key of [keyIp, keyUser]) {
+    const fw = firewallCheck(key);
+    if (fw.blocked) {
+      audit({
+        action: 'firewall_block',
+        actor: null,
+        label: `Connexion bloquée par le pare-feu (${name.slice(0, 30)})`,
+        reason: `Nouvelle tentative pendant le blocage (${fw.retryAfter} s)`,
+        severity: 'danger',
+      });
+      fail(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+    }
+  }
+  throttle(`${ip}:${name.toLowerCase()}`);
+
   const user = db.users.find(
-    (u) => u.name.toLowerCase() === String(name).trim().toLowerCase(),
+    (u) => u.name.toLowerCase() === name.toLowerCase(),
   );
+
+  /* 2) Verrouillage temporaire du compte */
+  if (user && user.lockedAt) {
+    const left = Number(user.lockedUntil ? new Date(user.lockedUntil).getTime() - Date.now() : 0);
+    if (left > 0) {
+      fail(423, `Compte temporairement bloqué. Réessayez dans ${Math.ceil(left / 60000)} minute(s).`);
+    }
+    user.lockedAt = null;
+    user.lockedUntil = null;
+    save();
+  }
+
   if (!user || user.active === false || !verifyPin(pin, user.pinHash)) {
+    if (user) {
+      user.failedLogins = Number(user.failedLogins || 0) + 1;
+      const max = Number(db.settings.maxLoginAttempts || 6);
+      if (user.failedLogins >= max) {
+        user.lockedAt = nowISO();
+        user.lockedUntil = new Date(Date.now() + Number(db.settings.lockoutMinutes || 15) * 60000).toISOString();
+        user.failedLogins = 0;
+        audit({
+          action: 'firewall_block',
+          actor: user,
+          label: `Compte de ${user.name} bloqué après ${max} échecs`,
+          reason: `Blocage de ${db.settings.lockoutMinutes || 15} minutes`,
+          severity: 'danger',
+        });
+      }
+    }
+    /* Deux niveaux : le compte visé se bloque vite, l'adresse (partagée par
+       toute la boutique) ne se bloque qu'en cas d'attaque massive. */
+    const fw = firewallHit(keyIp, { limit: 30, blockMs: 5 * 60000 });
+    firewallHit(keyUser, { limit: 8 });
+    if (fw.newlyBlocked) {
+      audit({
+        action: 'firewall_block',
+        actor: null,
+        label: `Pare-feu : adresse ${ip} bloquée`,
+        reason: 'Trop de codes PIN incorrects',
+        severity: 'danger',
+      });
+    }
     audit({
       action: 'login_failed',
       actor: null,
@@ -376,7 +515,63 @@ app.post('/api/auth/login', wrap((req, res) => {
     });
     fail(401, 'Nom ou code PIN incorrect');
   }
+  /* 3) Mot de passe du propriétaire (deuxième facteur) */
+  if (user.passwordHash && db.settings.passwordRequiredForOwner !== false) {
+    if (password === null) {
+      return res.status(401).json({
+        error: 'Mot de passe requis',
+        needsPassword: true,
+        name: user.name,
+      });
+    }
+    if (!verifySecret(password, user.passwordHash)) {
+      firewallHit(keyIp);
+      firewallHit(keyUser, { limit: 8 });
+      audit({
+        action: 'login_failed',
+        actor: user,
+        label: `Mot de passe incorrect (${user.name})`,
+        severity: 'warning',
+      });
+      return res.status(401).json({ error: 'Mot de passe incorrect', needsPassword: true, name: user.name });
+    }
+  }
+
+  /* 4) Double authentification (code à 6 chiffres) */
+  if (user.totpEnabled) {
+    if (!code2fa) {
+      return res.status(401).json({
+        error: 'Code de double authentification requis',
+        needs2fa: true,
+        name: user.name,
+      });
+    }
+    if (!verifyTotp(user.totpSecret, code2fa)) {
+      firewallHit(keyIp);
+      firewallHit(keyUser, { limit: 8 });
+      audit({
+        action: 'two_factor_failed',
+        actor: user,
+        label: `Code 2FA refusé (${user.name})`,
+        severity: 'danger',
+      });
+      return res.status(401).json({
+        error: 'Code de double authentification incorrect ou expiré',
+        needs2fa: true,
+        name: user.name,
+      });
+    }
+  }
+
+  /* 5) Succès : compteurs remis à zéro, session créée */
+  firewallReset(keyIp);
+  firewallReset(keyUser);
+  clearFailures(`${ip}:${user.name.toLowerCase()}`);
+  user.failedLogins = 0;
+  user.lockedAt = null;
+  user.lockedUntil = null;
   user.lastLoginAt = nowISO();
+  clearOwnerGrants(user.id);
   const allowedStores = storesOf(user);
   if (!user.activeStoreId || !allowedStores.some((st) => st.id === user.activeStoreId)) {
     user.activeStoreId = allowedStores[0]?.id || '';
@@ -398,8 +593,14 @@ app.post('/api/auth/login', wrap((req, res) => {
     });
   }
   const st = allowedStores.find((x) => x.id === user.activeStoreId) || allowedStores[0];
+  const session = createSession(user, {
+    ip,
+    agent: clientAgent(req),
+    hours: db.settings.sessionHours || 12,
+  });
   res.json({
-    token: issueToken(user),
+    token: issueToken(user, Math.max(1, Number(db.settings.sessionHours || 12)) / 24, { sessionId: session.id }),
+    session: { id: session.id, device: deviceLabel(clientAgent(req)), expiresAt: session.expiresAt },
     user: publicUser(user),
     store: st ? { id: st.id, name: st.name } : null,
     stores: allowedStores.map((x) => ({ id: x.id, name: x.name })),
@@ -418,7 +619,258 @@ app.get('/api/auth/me', requireAuth, wrap((req, res) => {
   });
 }));
 
-app.post('/api/auth/logout', requireAuth, wrap((req, res) => res.json({ ok: true })));
+app.post('/api/auth/logout', requireAuth, wrap((req, res) => {
+  const sid = req.tokenData?.sid;
+  if (sid) revokeSession(sid, req.user.id);
+  audit({ action: 'logout', actor: req.user, label: `${req.user.name} s’est déconnecté(e)` });
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Double authentification (2FA) — mise en place par le propriétaire  */
+/* ------------------------------------------------------------------ */
+app.get('/api/security/2fa/setup', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const secret = newTotpSecret();
+  const issuer = getDb().settings.businessName || 'GestiStock';
+  req.user.totpPending = secret;
+  save();
+  res.json({
+    secret,
+    otpauth: totpUri({ secret, account: req.user.name, issuer }),
+    manual: secret.match(/.{1,4}/g).join(' '),
+  });
+}));
+
+app.post('/api/security/2fa/enable', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const secret = req.user.totpPending;
+  if (!secret) fail(400, 'Commencez par générer un secret');
+  const code = String(req.body?.code || '').replace(/\s/g, '');
+  if (!verifyTotp(secret, code)) {
+    fail(400, 'Code incorrect : vérifiez l’horloge de votre téléphone et réessayez');
+  }
+  req.user.totpSecret = secret;
+  req.user.totpEnabled = true;
+  req.user.totpPending = '';
+  // codes de secours à usage unique (si le téléphone est perdu)
+  const backup = Array.from({ length: 8 }, () => String(Math.floor(Math.random() * 1e8)).padStart(8, '0'));
+  req.user.backupCodes = backup.map((c) => hashSecret(c));
+  save();
+  audit({
+    action: 'two_factor_enabled',
+    actor: req.user,
+    label: 'Double authentification activée',
+    severity: 'info',
+  });
+  res.json({ ok: true, backupCodes: backup });
+}));
+
+app.post('/api/security/2fa/disable', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const code = String(req.body?.code2fa || '').replace(/\s/g, '');
+  if (req.user.totpEnabled && !verifyTotp(req.user.totpSecret, code)) {
+    fail(400, 'Code de double authentification incorrect');
+  }
+  req.user.totpEnabled = false;
+  req.user.totpSecret = '';
+  req.user.backupCodes = [];
+  save();
+  audit({
+    action: 'two_factor_disabled',
+    actor: req.user,
+    label: 'Double authentification désactivée',
+    severity: 'warning',
+  });
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Appareils connectés (sessions)                                     */
+/* ------------------------------------------------------------------ */
+app.get('/api/security/sessions', requireAuth, wrap((req, res) => {
+  const current = req.tokenData?.sid || '';
+  res.json({
+    current,
+    sessions: sessionsOf(req.user.id).map((s) => ({
+      id: s.id,
+      device: deviceLabel(s.agent),
+      agent: s.agent,
+      ip: s.ip,
+      createdAt: s.createdAt,
+      lastSeenAt: s.lastSeenAt,
+      expiresAt: s.expiresAt,
+      current: s.id === current,
+    })),
+  });
+}));
+
+app.post('/api/security/sessions/:id/revoke', requireAuth, wrap((req, res) => {
+  const ok = revokeSession(req.params.id, req.user.id);
+  if (!ok) fail(404, 'Session introuvable');
+  audit({
+    action: 'session_revoked',
+    actor: req.user,
+    label: 'Appareil déconnecté à distance',
+    target: req.params.id,
+    severity: 'warning',
+  });
+  res.json({ ok: true });
+}));
+
+app.post('/api/security/sessions/revoke-all', requireAuth, wrap((req, res) => {
+  const keep = req.body?.keepCurrent === false ? '' : (req.tokenData?.sid || '');
+  const n = revokeAllSessions(req.user.id, keep);
+  audit({
+    action: 'sessions_revoked_all',
+    actor: req.user,
+    label: `${n} appareil(s) déconnecté(s)`,
+    severity: 'warning',
+  });
+  res.json({ ok: true, revoked: n, keptCurrent: !!keep });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Mot de passe du propriétaire                                       */
+/* ------------------------------------------------------------------ */
+app.post('/api/security/password', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const current = String(req.body?.currentPassword || '');
+  const next = String(req.body?.password || '');
+  if (req.user.passwordHash && !verifySecret(current, req.user.passwordHash)) {
+    fail(400, 'Mot de passe actuel incorrect');
+  }
+  const strength = secretStrength(next, { minLength: 8, password: true });
+  if (!strength.ok) {
+    fail(400, `Mot de passe trop faible : ${strength.issues.join(', ')}`);
+  }
+  req.user.passwordHash = hashSecret(next);
+  req.user.passwordSetAt = nowISO();
+  req.user.tokenVersion = Number(req.user.tokenVersion || 0) + 1; // ferme les anciennes sessions
+  save();
+  audit({
+    action: req.user.passwordHash ? 'password_change' : 'password_set',
+    actor: req.user,
+    label: 'Mot de passe propriétaire enregistré',
+    severity: 'info',
+  });
+  res.json({ ok: true, strength });
+}));
+
+app.post('/api/security/password/remove', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  if (!verifySecret(String(req.body?.currentPassword || ''), req.user.passwordHash)) {
+    fail(400, 'Mot de passe incorrect');
+  }
+  req.user.passwordHash = '';
+  save();
+  audit({
+    action: 'password_change',
+    actor: req.user,
+    label: 'Mot de passe propriétaire supprimé',
+    severity: 'warning',
+  });
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Changement de code PIN (soi-même ou par le propriétaire)           */
+/* ------------------------------------------------------------------ */
+app.post('/api/security/pin', requireAuth, wrap((req, res) => {
+  const targetId = String(req.body?.userId || req.user.id);
+  const isSelf = targetId === req.user.id;
+  if (!isSelf && req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const target = getDb().users.find((u) => u.id === targetId);
+  if (!target) fail(404, 'Utilisateur introuvable');
+  if (isSelf && !verifyPin(String(req.body?.currentPin || ''), target.pinHash)) {
+    fail(400, 'Code PIN actuel incorrect');
+  }
+  const next = String(req.body?.pin || '');
+  const min = Number(getDb().settings.minPinLength || 4);
+  const strength = secretStrength(next, { minLength: min });
+  if (!strength.ok) fail(400, `Code refusé : ${strength.issues.join(', ')}`);
+  target.pinHash = hashPin(next);
+  target.pinWeak = strength.score < 2;
+  target.pinChangedAt = nowISO();
+  if (isSelf) target.tokenVersion = Number(target.tokenVersion || 0) + 1;
+  save();
+  audit({
+    action: 'user_update',
+    actor: req.user,
+    label: `Code PIN modifié pour ${target.name}`,
+    target: target.id,
+    severity: 'info',
+  });
+  res.json({ ok: true, strength });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Déverrouillage propriétaire temporaire                             */
+/* ------------------------------------------------------------------ */
+app.post('/api/security/unlock', requireAuth, wrap((req, res) => {
+  if (req.user.role === 'owner') return res.json({ ok: true, owner: true });
+  const owner = getDb().users.find((u) => u.role === 'owner' && u.active !== false);
+  if (!owner) fail(400, 'Aucun propriétaire actif');
+  const pin = String(req.body?.pin || '').trim();
+  const key = `unlock:${clientIp(req)}:${req.user.id}`;
+  const fw = firewallCheck(key);
+  if (fw.blocked) fail(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+  if (!verifyPin(pin, owner.pinHash)) {
+    const hit = firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
+    audit({
+      action: `owner_unlock_denied`,
+      actor: req.user,
+      label: 'Code propriétaire refusé (déverrouillage)',
+      severity: 'danger',
+    });
+    if (hit.newlyBlocked) {
+      audit({
+        action: 'firewall_block',
+        actor: req.user,
+        label: 'Pare-feu : déverrouillage bloqué',
+        reason: '5 codes propriétaires refusés',
+        severity: 'danger',
+      });
+    }
+    fail(403, 'Code du propriétaire incorrect');
+  }
+  firewallReset(key);
+  const grant = createOwnerGrant(req.user, {
+    minutes: getDb().settings.ownerUnlockMinutes || 10,
+    action: 'owner_unlock',
+  });
+  audit({
+    action: 'owner_unlock',
+    actor: req.user,
+    label: `Déverrouillage propriétaire accordé à ${req.user.name}`,
+    reason: `Valable jusqu’à ${new Date(grant.expiresAt).toLocaleTimeString('fr-FR')}`,
+    ownerAuthorized: true,
+    severity: 'warning',
+  });
+  res.json({ ok: true, grant: { id: grant.id, expiresAt: grant.expiresAt } });
+}));
+
+app.post('/api/security/lock', requireAuth, wrap((req, res) => {
+  clearOwnerGrants(req.user.id);
+  res.json({ ok: true });
+}));
+
+/* ------------------------------------------------------------------ */
+/*  Contrôle d'intégrité du journal                                    */
+/* ------------------------------------------------------------------ */
+app.get('/api/security/audit-integrity', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const result = verifyAuditChain();
+  if (!result.ok) {
+    audit({
+      action: 'audit_tamper',
+      actor: req.user,
+      label: 'Le journal de sécurité a été modifié',
+      reason: result.detail,
+      severity: 'danger',
+    });
+  }
+  res.json(result);
+}));
 
 /* ------------------------------------------------------------------ */
 /*  Flux temps réel (Server-Sent Events)                               */
@@ -426,6 +878,10 @@ app.post('/api/auth/logout', requireAuth, wrap((req, res) => res.json({ ok: true
 app.get('/api/events', (req, res) => {
   const user = authOptional(req);
   if (!user) return res.status(401).json({ error: 'Non autorisé' });
+  const sid = req.tokenData?.sid;
+  if (!sid || !sessionValid(sid, user)) {
+    return res.status(401).json({ error: 'Session expirée, reconnectez-vous' });
+  }
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache, no-transform',
@@ -2130,9 +2586,9 @@ app.get('/api/audit', requireAuth, requirePerm('settings.manage'), wrap((req, re
   if (actions.length) rows = rows.filter((a) => actions.includes(a.action));
   if (req.query.actor) rows = rows.filter((a) => a.actorId === req.query.actor);
   res.json({
-    entries: rows.slice(0, limit),
+    entries: rows.slice(0, limit).map(sanitizeAuditEntry),
     total: rows.length,
-    labels: AUDIT_LABELS,
+    labels: { ...AUDIT_LABELS, ...SECURITY_ACTIONS },
     actors: [...new Map(db.audit.map((a) => [a.actorId, { id: a.actorId, name: a.actorName, role: a.actorRole }])).values()],
   });
 }));
@@ -2142,23 +2598,22 @@ app.get('/api/audit', requireAuth, requirePerm('settings.manage'), wrap((req, re
 /* ------------------------------------------------------------------ */
 app.get('/api/security/state', requireAuth, wrap((req, res) => {
   const db = getDb();
-  const s = db.settings;
-  const isOwner = req.user.role === 'owner';
+  const state = securityState(req.user);
   res.json({
-    role: req.user.role,
-    isOwner,
-    canEditSoftware: isOwner,
-    locked: s.employeeLock !== false,
+    ...state,
     rules: {
-      productEdit: s.requirePinForProductEdit !== false,
-      stockAdjust: s.requirePinForStockAdjust !== false,
-      expensePin: s.requirePinForExpense !== false,
-      maxExpenseEmployee: Number(s.maxExpenseEmployee || 0),
-      cancel: s.requirePinForCancel !== false,
-      reprint: !!s.requirePinForReprint,
+      productEdit: db.settings.requirePinForProductEdit !== false,
+      stockAdjust: db.settings.requirePinForStockAdjust !== false,
+      expensePin: db.settings.requirePinForExpense !== false,
+      maxExpenseEmployee: Number(db.settings.maxExpenseEmployee || 0),
+      cancel: db.settings.requirePinForCancel !== false,
+      reprint: !!db.settings.requirePinForReprint,
     },
     auditSize: (db.audit || []).length,
     lastAudit: db.audit?.[0]?.createdAt || null,
+    firewall: req.user.role === 'owner' ? firewallStatus() : null,
+    integrity: req.user.role === 'owner' ? verifyAuditChain() : null,
+    devices: sessionsOf(req.user.id).length,
   });
 }));
 
@@ -2201,7 +2656,9 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
     'dailyReportHour', 'aiCoverageDays', 'aiSafetyDays', 'aiBriefingHour', 'aiBriefingEnabled',
     'maxExpenseEmployee',
-    'employeeSessionHours', 'thermalCopies'];
+    'sessionHours', 'maxLoginAttempts', 'lockoutMinutes', 'ownerUnlockMinutes',
+    'minPinLength', 'passwordRequiredForOwner', 'twoFactorRequired', 'autoBackupHours',
+    'thermalCopies'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
@@ -2347,19 +2804,47 @@ app.get('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, 
 }));
 
 app.post('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  const db = getDb();
   const file = backupNow('manuel');
-  res.status(201).json({ ok: true, file: path.basename(file || '') });
+  db.settings.lastBackupAt = nowISO();
+  save();
+  audit({ action: 'backup_create', actor: req.user, label: 'Sauvegarde manuelle créée' });
+  res.status(201).json({ ok: true, file: path.basename(file || ''), at: db.settings.lastBackupAt });
 }));
 
 app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+  /* Restaurer écrase toutes les données : code propriétaire obligatoire */
+  const owner = getDb().users.find((u) => u.role === 'owner' && u.active !== false);
+  const code = String(req.body?.ownerPin || '');
+  const isOwner = req.user.role === 'owner';
+  if (!isOwner && !verifyPin(code, owner?.pinHash)) {
+    fail(403, 'Code du propriétaire requis pour restaurer une sauvegarde', { needsOwnerPin: true, action: 'backup_restore' });
+  }
   restoreBackup(req.body?.file);
+  audit({ action: 'backup_restore', actor: req.user, label: `Restauration de ${req.body?.file}`, severity: 'warning' });
   res.json({ ok: true });
 }));
 
-app.get('/api/export', requireAuth, requirePerm('reports.view'), wrap((req, res) => {
+/* Export complet : réservé au propriétaire, sans aucun secret (ni hachage,
+   ni jeton, ni clé d'API) pour qu'un fichier égaré ne compromette rien. */
+app.get('/api/export', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
   const db = getDb();
+  const clean = JSON.parse(JSON.stringify(db));
+  const SECRET_FIELDS = ['pinHash', 'passwordHash', 'totpSecret', 'totpPending', 'backupCodes',
+    'waToken', 'waAppSecret', 'twilioToken', 'aiApiKey', 'smsWebhookUrl'];
+  clean.users = (clean.users || []).map((u) => {
+    const copy = { ...u };
+    for (const f of SECRET_FIELDS) delete copy[f];
+    return copy;
+  });
+  delete clean.meta?.secret;
+  clean.sessions = [];
+  clean.grants = [];
+  for (const f of ['waToken', 'waAppSecret', 'twilioToken', 'aiApiKey', 'smsWebhookUrl']) {
+    if (clean.settings && clean.settings[f]) clean.settings[f] = '••••••';
+  }
   res.setHeader('Content-Disposition', `attachment; filename="export-${new Date().toISOString().slice(0, 10)}.json"`);
-  res.json(db);
+  res.json(clean);
 }));
 
 /* ------------------------------------------------------------------ */
@@ -2490,8 +2975,93 @@ function startBriefingScheduler() {
   setInterval(tick, 10 * 60 * 1000).unref?.();
 }
 
+/* ------------------------------------------------------------------ */
+/*  Entretien automatique : sauvegardes, sessions, ménage du journal   */
+/* ------------------------------------------------------------------ */
+function securityHousekeeping() {
+  const db = getDb();
+  const s = db.settings;
+  const now = Date.now();
+
+  // a) purge des sessions expirées (et révocation des jetons orphelins)
+  db.sessions = (db.sessions || []).filter((x) => {
+    if (x.revokedAt) return now - new Date(x.revokedAt).getTime() < 7 * 86400000;
+    return !x.expiresAt || new Date(x.expiresAt).getTime() > now - 86400000;
+  });
+
+  // b) purge des déverrouillages périmés
+  db.grants = (db.grants || []).filter((g) => new Date(g.expiresAt).getTime() > now - 86400000);
+
+  // c) sauvegarde automatique
+  const hours = Number(s.autoBackupHours || 0);
+  if (hours > 0) {
+    const last = s.lastBackupAt ? new Date(s.lastBackupAt).getTime() : 0;
+    if (!last || now - last > hours * 3600000) {
+      try {
+        backupNow('auto');
+        s.lastBackupAt = nowISO();
+        audit({ action: 'backup_create', actor: null, label: 'Sauvegarde automatique' });
+      } catch (e) {
+        console.error('Sauvegarde automatique :', e.message);
+      }
+    }
+  }
+
+  // d) rappel de sauvegarde après 7 jours
+  const last = s.lastBackupAt ? new Date(s.lastBackupAt).getTime() : 0;
+  if (last && now - last > 7 * 86400000 && !s.backupReminderSent) {
+    s.backupReminderSent = nowISO();
+    notify({
+      type: 'info',
+      title: 'Sauvegarde à faire',
+      message: 'Aucune sauvegarde depuis plus de 7 jours. Paramètres → Sauvegardes.',
+      severity: 'warning',
+      actor: 'Sécurité',
+    });
+  }
+  if (last && now - last < 7 * 86400000) s.backupReminderSent = '';
+
+  save();
+}
+
+function startHousekeeping() {
+  const tick = () => {
+    try { securityHousekeeping(); } catch (e) { console.error('Entretien :', e.message); }
+  };
+  setTimeout(tick, 15 * 1000);
+  setInterval(tick, 30 * 60 * 1000).unref?.();
+}
+
+/* Nettoyage de sécurité au démarrage (anciennes entrées de journal) */
+try {
+  const cleaned = scrubAudit();
+  if (cleaned) console.log(`   Journal : ${cleaned} entrée(s) nettoyée(s) (secrets retirés)`);
+} catch (e) {
+  console.error('Nettoyage du journal :', e.message);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Robustesse : le serveur ne doit jamais s'arrêter sur une erreur    */
+/* ------------------------------------------------------------------ */
+process.on('unhandledRejection', (err) => {
+  console.error('Promesse rejetée (ignorée) :', err?.message || err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('Exception non capturée (serveur maintenu) :', err?.stack || err);
+  try {
+    audit({
+      action: 'server_error',
+      actor: null,
+      label: 'Erreur interne interceptée',
+      reason: String(err?.message || err).slice(0, 200),
+      severity: 'warning',
+    });
+  } catch { /* la journalisation ne doit pas faire tomber le serveur */ }
+});
+
 app.listen(PORT, HOST, () => {
   console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
   console.log(`   Données : ${dataDir()}`);
   startBriefingScheduler();
+  startHousekeeping();
 });

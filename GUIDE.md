@@ -141,6 +141,29 @@ Réglez la **couverture** (nombre de jours de vente à garder d'avance, 14 par d
 **marge de sécurité** (3 jours) dans **Paramètres → Intelligence**. Tout est calculé sur votre
 serveur : **pas d'abonnement, pas besoin d'Internet**.
 
+## 11 bis. Sécuriser le compte en 5 minutes (🫆)
+Ouvrez **Sécurité** (menu de gauche, groupe Système). Vous verrez une **note sur 100** et la
+liste de ce qu'il reste à faire.
+
+1. **Mon compte → Code du propriétaire** : choisissez 6 chiffres sans suite logique
+   (`849271`). Évitez `1234`, `1111`, votre année de naissance.
+2. **Mon compte → Mot de passe** : 8 caractères au moins, avec lettres et chiffres.
+   Il sera demandé après le code PIN.
+3. **Mon compte → Double authentification** : scannez le QR code avec Google
+   Authenticator (gratuit) et tapez le code affiché. **Notez les 8 codes de secours** sur
+   papier.
+4. **Règles** : durée de session 8 h, 6 tentatives, sauvegarde automatique 24 h,
+   puis **Sauvegarder maintenant**.
+5. **Appareils** : vérifiez la liste ; déconnectez tout appareil inconnu.
+
+La note doit atteindre **100 / 100** (le point HTTPS dépend de l'hébergement).
+Détail complet : [SECURITE.md](SECURITE.md).
+
+## 11 ter. Si un téléphone est perdu
+**Sécurité → Appareils** → « Déconnecter » sur l'appareil concerné : sa session est fermée
+immédiatement. Changez ensuite votre code PIN et votre mot de passe (*Mon compte*) :
+toutes les autres sessions seront fermées automatiquement.
+
 ## 12. Le code propriétaire (protection anti-erreur)
 Quand un employé touche à quelque chose de sensible, une fenêtre s'ouvre :
 « *Correction de stock est réservé au propriétaire. Demandez-lui son code.* »
@@ -148,6 +171,10 @@ Quand un employé touche à quelque chose de sensible, une fenêtre s'ouvre :
 1. L'employé vous appelle, vous lui dictez votre code (ou vous le tapez vous-même).
 2. L'opération se fait.
 3. Elle apparaît dans **Sécurité → Journal** : qui, quand, ancienne valeur → nouvelle valeur.
+
+**Plusieurs corrections d'affilée ?** Cochez « Rester déverrouillé quelques minutes » :
+l'employé corrige pendant 10 minutes (réglable), puis tout se reverrouille. Chaque ligne
+reste enregistrée.
 
 **Réglages utiles** (écran **Sécurité** → onglet *Règles*) :
 - **Verrouillage employé** : laissez-le activé.
@@ -212,6 +239,8 @@ les raccourcis **Caisse**, **Alertes** et **IA**.
 | Paramètres, équipe, journal d'audit | ✅ | — | — |
 | Alertes WhatsApp / SMS | ✅ | voir | voir |
 | Créer / gérer les boutiques | ✅ | — | — |
+| Voir le journal, exporter, restaurer | ✅ | — | — |
+| Modifier les réglages de sécurité | ✅ | — | — |
 
 🔑 = le code du propriétaire est demandé, l'action est tracée à son nom dans le journal.
 

@@ -33,7 +33,8 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
-| 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**. Chaque correction, tentative refusée et connexion sont horodatées dans un **journal d'audit**. |
+| 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
+| 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**, avec possibilité de **déverrouillage temporaire** tracé. |
 | 📲 **Installation mobile + ordinateur** | Application installable (PWA) sur Android, iPhone et PC/Mac, avec icône, démarrage plein écran et raccourcis Caisse / Alertes / IA. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
 | 🧾 **Journal des ventes** | Toutes les ventes horodatées, avec le nom du caissier, le mode de paiement et le détail des articles. Export CSV. |
@@ -97,6 +98,9 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 - Le **journal d'audit** (écran Sécurité) conserve les 3 000 dernières opérations, exportable en CSV.
 - La caisse **ne permet jamais** de vendre plus que le stock connu : l'employé ne peut pas
   « contourner » une quantité ; un signalement est envoyé au propriétaire.
+
+> 🫆 **Sécurité** : guide complet des protections (2FA, verrou propriétaire, journal
+> inviolable, note sur 100) → [SECURITE.md](SECURITE.md).
 
 > 🌍 **Mettre l'application en ligne** (accessible en 4G, depuis n'importe où) :
 > suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) — Render en une quinzaine de minutes, ou un tunnel
@@ -237,6 +241,8 @@ server/
   alerts.js    alertes détaillées, numéros, file d'attente, Twilio / webhook
   whatsapp.js  WhatsApp Cloud API : texte, image, modèle, webhook, signatures
   ai.js        moteur d'intelligence : prévisions, réappro, anomalies, assistant
+  security.js  codes hachés, 2FA (TOTP), sessions, déverrouillage, note de sécurité
+  firewall.js  journal chaîné (SHA-256) + pare-feu applicatif
   audit.js     journal horodaté des corrections (qui, quand, avant → après)
   seed.js      données de démonstration / remise à zéro
 public/
@@ -268,6 +274,10 @@ data/
 - Consultez le **journal de sécurité** : chaque tentative refusée y apparaît en rouge.
 - Le code propriétaire n'est jamais stocké sur l'appareil de l'employé, seulement vérifié
   à chaque action puis oublié.
+- **Activez la 2FA et le mot de passe** du propriétaire : c'est 35 points de la note de
+  sécurité, et la protection contre un code deviné.
+- Les codes de démonstration (`1234`, `1111`, `2222`) sont **faibles volontairement** :
+  changez-les dès la mise en service.
 - Faites une **sauvegarde par semaine** depuis Paramètres → Sauvegardes.
 - Les données restent **chez vous** : rien n'est envoyé sur Internet, sauf si vous
   activez explicitement l'envoi SMS automatique (Twilio / webhook) — et dans ce cas

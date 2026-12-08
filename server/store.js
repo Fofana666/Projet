@@ -82,6 +82,19 @@ export function defaultSettings() {
     aiSafetyDays: 3,            // stock de sécurité (jours de vente)
     aiBriefingHour: '07:00',     // heure d'envoi du briefing (HH:MM)
     aiBriefingEnabled: true,     // briefing automatique du matin
+    // Sécurité renforcée
+    sessionHours: 12,            // durée de vie d'une session (heures)
+    maxLoginAttempts: 6,         // tentatives avant blocage
+    lockoutMinutes: 15,          // durée du blocage
+    ownerUnlockMinutes: 10,      // validité du déverrouillage propriétaire
+    minPinLength: 4,             // longueur minimale d'un code
+    passwordRequiredForOwner: true,
+    twoFactorRequired: false,    // imposer la 2FA au propriétaire
+    autoBackupHours: 0,          // sauvegarde automatique (0 = désactivée)
+    httpsEnabled: false,         // renseigné automatiquement si HTTPS détecté
+    lastBackupAt: '',
+    // Divers
+    aiBriefingEnabled: true,     // briefing automatique du matin
     // Verrouillage employé (seul le propriétaire corrige le logiciel)
     employeeLock: true,
     requirePinForStockAdjust: true,
@@ -89,7 +102,6 @@ export function defaultSettings() {
     requirePinForExpense: true,
     maxExpenseEmployee: 5000,
     requirePinForReprint: false,
-    employeeSessionHours: 12,
     // Divers
     theme: 'light',
     receiptPrefix: 'VT',
@@ -112,6 +124,9 @@ export function defaultDb() {
     clients: [],
     expenses: [],
     notifications: [],
+    audit: [],
+    sessions: [],     // appareils connectés (révocables)
+    grants: [],       // déverrouillages propriétaire temporaires
   };
 }
 
@@ -175,7 +190,8 @@ export function load() {
     db.meta = { ...defaultDb().meta, ...db.meta };
     db.settings = { ...defaultSettings(), ...db.settings };
     for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
-      'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit']) {
+      'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit',
+      'sessions', 'grants']) {
       if (!Array.isArray(db[k])) db[k] = [];
     }
     migrate(db);

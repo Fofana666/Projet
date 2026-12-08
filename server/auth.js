@@ -33,11 +33,13 @@ function sign(payload) {
   return crypto.createHmac('sha256', secret).update(payload).digest('base64url');
 }
 
-export function issueToken(user, days = 30) {
+export function issueToken(user, days = 30, extra = {}) {
   const payload = b64({
     sub: user.id,
     role: user.role,
     name: user.name,
+    tv: Number(user.tokenVersion || 0),   // révocation globale des jetons
+    sid: extra.sessionId || '',            // session suivie (appareils)
     exp: Date.now() + days * 86400000,
   });
   return `${payload}.${sign(payload)}`;
@@ -52,6 +54,10 @@ export function readToken(token) {
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     const data = unb64(payload);
     if (!data.exp || data.exp < Date.now()) return null;
+    // le jeton doit correspondre à la version de sécurité du compte
+    const user = getDb().users.find((u) => u.id === data.sub);
+    if (!user || user.active === false) return null;
+    if (Number(data.tv || 0) !== Number(user.tokenVersion || 0)) return null;
     return data;
   } catch {
     return null;
@@ -118,6 +124,16 @@ export function isOwnerRole(role) {
   return role === 'owner';
 }
 
+/** Contrôle simple partagé (évite un import circulaire avec security.js) */
+function secretStrengthLite(pin) {
+  const s = String(pin || '');
+  const common = ['1234', '123456', '1111', '0000', '2222', '12345', '4321', 'azerty'];
+  if (s.length < 4) return false;
+  if (common.includes(s)) return false;
+  if (/^(\d)\1+$/.test(s)) return false;
+  return true;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Création d'utilisateurs                                            */
 /* ------------------------------------------------------------------ */
@@ -149,6 +165,7 @@ export function createUser({ name, pin, role = 'caissier', phone = '' }) {
     phone: String(phone || '').trim(),
     role,
     pinHash: hashPin(pin),
+    pinWeak: !secretStrengthLite(pin),
     active: true,
     storeIds: [],
     activeStoreId: '',

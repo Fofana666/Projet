@@ -1,3 +1,5 @@
+import { api } from './api.js';
+
 /* =================================================================
    Composants UI : icônes, formatage, toasts, modales, confirmations
    ================================================================= */
@@ -314,6 +316,10 @@ export function askOwnerPin(reason = 'Cette correction est réservée au propri�
             autocomplete="off" data-owner-pin placeholder="••••" />
           <div class="hint">L’opération sera enregistrée dans le journal à votre nom.</div>
         </div>
+        <label class="row" style="gap:9px;margin-top:10px;cursor:pointer;align-items:flex-start">
+          <input type="checkbox" data-unlock style="width:20px;height:20px;margin-top:2px;accent-color:var(--brand-600)" />
+          <span class="small">Rester déverrouillé quelques minutes (plusieurs corrections d'affilée)</span>
+        </label>
         <div data-pin-error></div>`,
       footer: `<button class="btn" data-cancel>Annuler</button>
         <button class="btn btn-primary" data-ok>Autoriser</button>`,
@@ -324,9 +330,10 @@ export function askOwnerPin(reason = 'Cette correction est réservée au propri�
     const submit = () => {
       const pin = input.value.trim();
       if (!pin) { input.focus(); return; }
+      const unlock = !!m.overlay.querySelector('[data-unlock]')?.checked;
       settled = true;
       m.close();
-      resolve(pin);
+      resolve(unlock ? { pin, unlock } : pin);
     };
     m.overlay.querySelector('[data-ok]').addEventListener('click', submit);
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
@@ -352,9 +359,17 @@ export async function withOwnerPin(action, { action: actionKey = '', reason } = 
       // Mauvais code : on redemande tout de suite, sans perdre la saisie du formulaire.
       const label = err?.data?.actionLabel || OWNER_ACTION_LABELS[actionKey] || '';
       const wrong = pin ? 'Code refusé. Réessayez avec le bon code du propriétaire.' : '';
-      pin = await askOwnerPin(reason || (label
+      const answer = await askOwnerPin(reason || (label
         ? `${wrong} « ${label} » est réservé au propriétaire. Demandez-lui son code pour valider cette correction.`
         : `${wrong} Cette correction est réservée au propriétaire du magasin.`));
+      pin = answer && typeof answer === 'object' ? answer.pin : answer;
+      // déverrouillage temporaire demandé : il ouvre plusieurs corrections d'affilée
+      if (answer && typeof answer === 'object' && answer.unlock) {
+        try {
+          await api.post('/api/security/unlock', { pin });
+          toast('Déverrouillé pour quelques minutes', { type: 'success' });
+        } catch (e) { toast(e.message, { type: 'danger' }); }
+      }
       if (!pin) {
         const cancel = new Error('Opération annulée : le code du propriétaire est nécessaire.');
         cancel.cancelled = true;

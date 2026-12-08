@@ -2,6 +2,7 @@ import { getDb, save, uid, nowISO, defaultDb, defaultSettings, load, backupNow }
 import { hashPin } from './auth.js';
 import { notify } from './events.js';
 import { AUDIT_LABELS } from './audit.js';
+import { chainAudit } from './firewall.js';
 
 /* ------------------------------------------------------------------ */
 /*  Générateur de démonstration                                        */
@@ -64,7 +65,12 @@ export function seedDemo({ blank = false } = {}) {
     requirePinForCancel: true,
     requirePinForReprint: false,
     maxExpenseEmployee: 5000,
-    employeeSessionHours: 8,
+    sessionHours: 8,
+    maxLoginAttempts: 6,
+    lockoutMinutes: 15,
+    ownerUnlockMinutes: 10,
+    minPinLength: 4,
+    lastBackupAt: new Date(Date.now() - 2 * 86400000).toISOString(),
   };
 
   /* Deux boutiques pour la démonstration multi-boutiques */
@@ -98,6 +104,8 @@ export function seedDemo({ blank = false } = {}) {
     mkUser('Koffi', '1111', 'caissier', '+225 05 00 00 00'),
     mkUser('Fatou', '2222', 'magasinier', '+225 01 00 00 00'),
   ];
+  // les codes de démonstration sont volontairement simples : on le signale
+  users.forEach((u) => { u.pinWeak = true; });
   users[0].storeIds = [mainStore.id, secondStore.id];
   users[0].activeStoreId = mainStore.id;
   users[1].storeIds = [mainStore.id];          // Koffi tient la caisse principale
@@ -359,6 +367,7 @@ export function seedDemo({ blank = false } = {}) {
     audit: seedAudit({ users, mainStore, products, sales }),
   };
   Object.assign(db, next);
+  chainAudit();   // scelle le journal de démonstration (chaîne d'empreintes)
   save({ immediate: true });
   return true;
 }

@@ -2421,6 +2421,15 @@ app.get('/icons/:size.png', (req, res) => {
 });
 
 const PUBLIC_DIR = path.join(ROOT, 'public');
+
+/* L'application doit pouvoir tourner dans une iframe (aperçus en ligne) :
+   on autorise l'intégration et on n'ajoute pas X-Frame-Options. */
+app.use((req, res, next) => {
+  res.set('X-Frame-Options', 'ALLOWALL');
+  res.set('Content-Security-Policy', "frame-ancestors *");
+  next();
+});
+
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true }));
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next();

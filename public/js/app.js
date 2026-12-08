@@ -3,6 +3,7 @@ import {
   loadSettings, loadNotifications,
 } from './api.js';
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
+import { storage } from './storage.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderPos } from './views/pos.js';
@@ -240,12 +241,12 @@ export function renderShell() {
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
 
   const themeBtn = app.querySelector('#theme-btn');
-  const savedTheme = localStorage.getItem('gestistock.theme') || 'light';
+  const savedTheme = storage.get('gestistock.theme') || 'light';
   applyTheme(savedTheme);
   themeBtn.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
     applyTheme(next);
-    localStorage.setItem('gestistock.theme', next);
+    storage.set('gestistock.theme', next);
   });
 
   startLive();

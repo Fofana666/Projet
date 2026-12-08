@@ -1,16 +1,17 @@
 /* =================================================================
    Client API + état partagé
    ================================================================= */
+import { storage } from './storage.js';
 
 const TOKEN_KEY = 'gestistock.token';
 
 const STORE_KEY = 'gestistock.store';
 
 export const state = {
-  token: localStorage.getItem(TOKEN_KEY) || '',
+  token: storage.get(TOKEN_KEY) || '',
   user: null,
   stores: [],
-  store: localStorage.getItem(STORE_KEY) || '',   // boutique active
+  store: storage.get(STORE_KEY) || '',   // boutique active
   settings: {},
   roles: {},
   products: [],
@@ -26,14 +27,14 @@ export const state = {
 
 export function setStore(id) {
   state.store = id || '';
-  if (id) localStorage.setItem(STORE_KEY, id);
-  else localStorage.removeItem(STORE_KEY);
+  if (id) storage.set(STORE_KEY, id);
+  else storage.remove(STORE_KEY);
 }
 
 export function setToken(token) {
   state.token = token || '';
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) storage.set(TOKEN_KEY, token);
+  else storage.remove(TOKEN_KEY);
 }
 
 export class ApiError extends Error {

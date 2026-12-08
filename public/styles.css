@@ -670,3 +670,33 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
   .chart { height: 108px; }
   .chart-col .chart-bar { max-width: 12px; }
 }
+
+/* --------------------- Écran de démarrage ---------------------- */
+.boot-splash {
+  min-height: 100dvh; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 6px; text-align: center;
+  background: linear-gradient(160deg, #f0fdfa, #f6f7f9 55%, #eef2ff);
+}
+.boot-logo { font-size: 3rem; }
+.boot-title { font-size: 1.4rem; font-weight: 800; letter-spacing: -.02em; }
+.boot-sub { font-size: .86rem; color: var(--text-mute); }
+.boot-spinner {
+  margin-top: 18px; width: 26px; height: 26px; border-radius: 50%;
+  border: 3px solid var(--border); border-top-color: var(--brand-600);
+  animation: boot-spin .9s linear infinite;
+}
+@keyframes boot-spin { to { transform: rotate(360deg); } }
+
+.boot-error {
+  max-width: 520px; margin: 0 auto; padding: 48px 22px; text-align: left;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.boot-error h1 { font-size: 1.2rem; font-weight: 800; }
+.boot-error p, .boot-error li { font-size: .88rem; color: var(--text-soft); line-height: 1.6; }
+.boot-error ol { padding-left: 20px; display: grid; gap: 6px; }
+.boot-detail {
+  margin-top: 6px; padding: 10px 12px; border-radius: 9px; background: var(--bg-soft);
+  font-family: var(--mono); font-size: .74rem; white-space: pre-wrap; word-break: break-word;
+  color: var(--text-mute);
+}
+.boot-hint { font-size: .72rem; color: var(--text-mute); }

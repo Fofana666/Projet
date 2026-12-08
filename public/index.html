@@ -15,10 +15,53 @@
   <meta name="description" content="Gestion de stock, caisse et alertes en direct pour votre commerce." />
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app">
+    <div class="boot-splash" id="boot-splash">
+      <div class="boot-logo">📦</div>
+      <div class="boot-title">GestiStock</div>
+      <div class="boot-sub">Chargement de votre commerce…</div>
+      <div class="boot-spinner"></div>
+    </div>
+  </div>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   <div id="modal-root"></div>
   <script type="module" src="/js/app.js"></script>
+  <script>
+    /* Filet de sécurité : si l'application ne démarre pas,
+       afficher un message utile au lieu d'une page vide. */
+    (function () {
+      var shown = false;
+      function showBootError(detail) {
+        if (shown) return;
+        var app = document.getElementById('app');
+        if (!app || (app.querySelector('.shell') && !document.getElementById('boot-splash'))) return;
+        shown = true;
+        app.innerHTML = '<div class="boot-error">'
+          + '<div class="boot-logo">📦</div>'
+          + '<h1>GestiStock n’a pas pu démarrer</h1>'
+          + '<p>Le serveur répond, mais l’application n’a pas pu s’afficher.</p>'
+          + '<ol>'
+          + '<li>Rechargez la page en forçant : <strong>Ctrl&nbsp;+&nbsp;Maj&nbsp;+&nbsp;R</strong> (ou videz le cache).</li>'
+          + '<li>Essayez un autre navigateur (Chrome, Edge, Safari).</li>'
+          + '<li>Sortez du mode navigation privée : il bloque le stockage local.</li>'
+          + '</ol>'
+          + (detail ? '<pre class="boot-detail">' + String(detail).slice(0, 400) + '</pre>' : '')
+          + '<p class="boot-hint">Détail technique à transmettre : ' + (detail || 'aucun') + '</p>'
+          + '</div>';
+      }
+      window.addEventListener('error', function (e) {
+        if (e && e.message) showBootError(e.message);
+      });
+      window.addEventListener('unhandledrejection', function (e) {
+        var msg = (e && e.reason && (e.reason.message || e.reason)) || '';
+        if (/import|module|fetch/i.test(String(msg))) showBootError(msg);
+      });
+      setTimeout(function () {
+        var splash = document.getElementById('boot-splash');
+        if (splash) showBootError('délai de chargement dépassé (script bloqué ?)');
+      }, 12000);
+    })();
+  </script>
   <script>
     /* Installation sur téléphone / ordinateur (PWA) */
     if ('serviceWorker' in navigator) {

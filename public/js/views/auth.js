@@ -51,10 +51,13 @@ export function renderLogin(root, { onDone }) {
       if (needsSetup) return renderSetup(status);
       await renderLoginScreen();
     } catch (err) {
-      root.innerHTML = `<div class="center"><div class="card card-pad" style="max-width:380px;text-align:center">
+      root.innerHTML = `<div class="center"><div class="card card-pad" style="max-width:420px;text-align:center">
         <div style="font-size:2rem">😕</div>
-        <h3 style="margin:8px 0">Serveur injoignable</h3>
+        <h3 style="margin:8px 0">Le serveur ne répond pas</h3>
         <p class="soft small">${esc(err.message)}</p>
+        <p class="small muted" style="margin-top:10px">
+          Vérifiez que <code>npm start</code> tourne bien sur l'ordinateur serveur,
+          puis réessayez.</p>
         <button class="btn btn-primary btn-block" style="margin-top:14px" onclick="location.reload()">Réessayer</button>
       </div></div>`;
     }

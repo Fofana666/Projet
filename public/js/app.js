@@ -1,0 +1,371 @@
+import {
+  api, state, setToken, setUnauthorizedHandler, connectEvents,
+  loadSettings, loadNotifications,
+} from './api.js';
+import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
+import { renderLogin } from './views/auth.js';
+import { renderDashboard } from './views/dashboard.js';
+import { renderPos } from './views/pos.js';
+import { renderProducts } from './views/products.js';
+import { renderSales } from './views/sales.js';
+import { renderNotifications } from './views/notifications.js';
+import { renderClients } from './views/clients.js';
+import { renderPurchases } from './views/purchases.js';
+import { renderReports } from './views/reports.js';
+import { renderSettings } from './views/settings.js';
+
+/* ------------------------------------------------------------------ */
+/*  Définition des écrans                                              */
+/* ------------------------------------------------------------------ */
+const VIEWS = {
+  dashboard: { label: 'Tableau de bord', short: 'Accueil', icon: 'dashboard', perm: 'reports.view', render: renderDashboard, group: 'Pilotage' },
+  pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: 'Vente' },
+  sales: { label: 'Ventes', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSales, group: 'Vente' },
+  products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: 'Stock' },
+  purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: 'Stock' },
+  clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: 'Relations' },
+  notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: 'Pilotage' },
+  reports: { label: 'Rapports', short: 'Rapports', icon: 'chart', perm: 'reports.view', render: renderReports, group: 'Pilotage' },
+  settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: 'Système' },
+};
+
+const PERMS = {
+  owner: ['*'],
+  caissier: ['pos.use', 'sales.create', 'sales.view.own', 'sales.cancel', 'products.view',
+    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'expenses.create'],
+  magasinier: ['products.view', 'products.manage', 'stock.view', 'stock.manage',
+    'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own'],
+};
+
+function allowed(viewKey) {
+  const v = VIEWS[viewKey];
+  if (!v) return false;
+  const perms = state.user?.perms || PERMS[state.user?.role] || [];
+  if (perms.includes('*')) return true;
+  if (!v.perm) return true;
+  return perms.includes(v.perm);
+}
+
+function visibleViews() {
+  return Object.entries(VIEWS).filter(([k]) => allowed(k));
+}
+
+const MOBILE_TABS = ['dashboard', 'pos', 'products', 'notifications', 'settings'];
+
+/* ------------------------------------------------------------------ */
+/*  État de navigation                                                 */
+/* ------------------------------------------------------------------ */
+const nav = {
+  current: 'dashboard',
+  cleanup: null,
+  timer: null,
+  els: {},
+};
+
+const app = document.getElementById('app');
+
+/* ------------------------------------------------------------------ */
+/*  Démarrage                                                          */
+/* ------------------------------------------------------------------ */
+setUnauthorizedHandler(() => {
+  setToken('');
+  state.user = null;
+  stopLive();
+  renderAuth();
+});
+
+async function boot() {
+  if (!state.token) return renderAuth();
+  try {
+    const me = await api.get('/api/auth/me');
+    state.user = me.user;
+    await loadSettings();
+    window.__gsCurrency = state.settings.currency || 'FCFA';
+    renderShell();
+  } catch {
+    setToken('');
+    renderAuth();
+  }
+}
+
+function renderAuth() {
+  document.documentElement.removeAttribute('data-theme');
+  renderLogin(app, { onDone: async () => {
+    const me = await api.get('/api/auth/me');
+    state.user = me.user;
+    await loadSettings();
+    window.__gsCurrency = state.settings.currency || 'FCFA';
+    renderShell();
+  } });
+}
+
+/* ------------------------------------------------------------------ */
+/*  Coquille de l'application                                          */
+/* ------------------------------------------------------------------ */
+function renderShell() {
+  const views = visibleViews();
+  if (!views.find(([k]) => k === nav.current)) nav.current = views[0]?.[0] || 'settings';
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  const isOwner = state.user.role === 'owner';
+
+  const navGroups = {};
+  for (const [key, v] of views) {
+    navGroups[v.group] = navGroups[v.group] || [];
+    navGroups[v.group].push([key, v]);
+  }
+
+  app.innerHTML = `
+    <div class="shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <div class="brand-logo">📦</div>
+          <div>
+            <div class="brand-name">GestiStock</div>
+            <div class="brand-sub">${esc(state.settings.businessName || 'Ma boutique')}</div>
+          </div>
+        </div>
+        <nav class="nav" id="main-nav">
+          ${Object.entries(navGroups).map(([group, items]) => `
+            <div class="nav-group">${esc(group)}</div>
+            ${items.map(([key, v]) => `
+              <button class="nav-item" data-view="${key}">
+                ${icon(v.icon)}<span>${esc(v.label)}</span>
+                ${key === 'notifications' ? '<span class="badge-count" data-notif-badge hidden>0</span>' : ''}
+              </button>`).join('')}
+          `).join('')}
+        </nav>
+        <div class="sidebar-foot">
+          <button class="user-chip" id="user-chip">
+            <div class="avatar">${esc(initials(state.user.name))}</div>
+            <div style="flex:1;min-width:0">
+              <div class="u-name truncate">${esc(state.user.name)}</div>
+              <div class="u-role">${esc(roleLabel)}</div>
+            </div>
+            ${icon('logout')}
+          </button>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div>
+            <h1 id="page-title">Tableau de bord</h1>
+            <div class="sub" id="page-sub">${esc(todayLabel())}</div>
+          </div>
+          <div class="topbar-actions">
+            <span class="pill" id="live-pill" title="Connexion temps réel">
+              <span class="dot-live"></span> <span class="hide-mobile">Direct</span>
+            </span>
+            <button class="btn btn-icon" id="theme-btn" title="Mode sombre / clair">${icon('moon')}</button>
+            <button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
+              ${icon('bell')}
+              <span class="badge-count" data-notif-badge hidden style="position:absolute;top:-4px;right:-4px">0</span>
+            </button>
+            ${allowed('pos') ? `<button class="btn btn-primary" id="new-sale-btn">${icon('plus')}<span class="hide-mobile">Nouvelle vente</span><span class="only-mobile">Vendre</span></button>` : ''}
+          </div>
+        </header>
+        <main class="content" id="view-root"></main>
+      </div>
+
+      <nav class="mobile-nav">
+        ${MOBILE_TABS.filter((k) => allowed(k)).slice(0, 5).map((k) => {
+          const v = VIEWS[k];
+          return `<button data-view="${k}">
+            ${icon(v.icon)}<span>${esc(v.short)}</span>
+            ${k === 'notifications' ? '<span class="badge-count" data-notif-badge hidden>0</span>' : ''}
+          </button>`;
+        }).join('')}
+        ${!MOBILE_TABS.some((k) => allowed(k)) ? views.slice(0, 4).map(([k, v]) =>
+          `<button data-view="${k}">${icon(v.icon)}<span>${esc(v.short)}</span></button>`).join('') : ''}
+        <button data-sheet="1">
+          ${icon('menu')}<span>Plus</span>
+        </button>
+      </nav>
+    </div>`;
+
+  if (!isOwner) {
+    // Les caissiers/magasiniers n'ont pas tous les écrans : le menu s'adapte déjà.
+  }
+
+  nav.els.title = app.querySelector('#page-title');
+  nav.els.sub = app.querySelector('#page-sub');
+  nav.els.root = app.querySelector('#view-root');
+  nav.els.nav = app.querySelector('#main-nav');
+  nav.els.badges = () => app.querySelectorAll('[data-notif-badge]');
+
+  app.querySelectorAll('[data-view]').forEach((el) => {
+    el.addEventListener('click', () => navigate(el.dataset.view));
+  });
+  app.querySelector('#new-sale-btn')?.addEventListener('click', () => navigate('pos', { focus: true }));
+  app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
+  app.querySelector('#user-chip')?.addEventListener('click', () => navigate('settings'));
+  app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
+
+  const themeBtn = app.querySelector('#theme-btn');
+  const savedTheme = localStorage.getItem('gestistock.theme') || 'light';
+  applyTheme(savedTheme);
+  themeBtn.addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+    localStorage.setItem('gestistock.theme', next);
+  });
+
+  startLive();
+  navigate(nav.current);
+}
+
+/* Menu complet sur téléphone */
+function openMenuSheet() {
+  const views = visibleViews();
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  const m = openModal({
+    title: 'Tous les écrans',
+    body: `
+      <div class="user-option" style="margin-bottom:14px;cursor:default">
+        <div class="avatar">${esc(initials(state.user.name))}</div>
+        <div style="flex:1">
+          <div class="strong" style="font-size:.9rem">${esc(state.user.name)}</div>
+          <div class="small muted">${esc(roleLabel)} · ${esc(state.settings.businessName || '')}</div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:9px">
+        ${views.map(([k, v]) => `
+          <button class="product-tile" data-go="${k}" style="min-height:82px;align-items:flex-start">
+            <span style="color:var(--brand-600)">${icon(v.icon)}</span>
+            <span class="pname">${esc(v.label)}</span>
+            ${k === 'notifications' && state.unread ? `<span class="badge-count">${state.unread}</span>` : ''}
+          </button>`).join('')}
+      </div>`,
+    footer: `<button class="btn" data-close>Fermer</button>
+      <button class="btn btn-danger" data-logout>${icon('logout')} Se déconnecter</button>`,
+  });
+  m.overlay.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => {
+    m.close();
+    navigate(b.dataset.go);
+  }));
+  m.overlay.querySelector('[data-logout]').addEventListener('click', () => {
+    m.close();
+    setToken('');
+    state.user = null;
+    location.reload();
+  });
+}
+
+function applyTheme(theme) {
+  if (theme === 'dark') document.documentElement.dataset.theme = 'dark';
+  else document.documentElement.removeAttribute('data-theme');
+  const btn = app.querySelector('#theme-btn');
+  if (btn) btn.innerHTML = icon(theme === 'dark' ? 'sun' : 'moon');
+}
+
+/* ------------------------------------------------------------------ */
+/*  Navigation                                                         */
+/* ------------------------------------------------------------------ */
+export function navigate(key, params = {}) {
+  if (!VIEWS[key] || !allowed(key)) {
+    key = visibleViews()[0]?.[0] || 'settings';
+  }
+  nav.current = key;
+  const view = VIEWS[key];
+  nav.els.title.textContent = view.label;
+  nav.els.sub.textContent = key === 'dashboard' ? todayLabel() : subtitleFor(key);
+
+  app.querySelectorAll('.nav-item, .mobile-nav button').forEach((b) => {
+    b.classList.toggle('active', b.dataset.view === key);
+  });
+
+  if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
+  if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
+  nav.els.root.innerHTML = '<div class="center"><div class="spinner"></div></div>';
+
+  const api2 = {
+    params,
+    navigate,
+    refreshShell: () => refreshBadges(),
+    user: state.user,
+    setTimer: (fn, ms) => { nav.timer = setInterval(fn, ms); },
+    setCleanup: (fn) => { nav.cleanup = fn; },
+    setSub: (txt) => { nav.els.sub.textContent = txt; },
+    setTitle: (txt) => { nav.els.title.textContent = txt; },
+  };
+  try {
+    view.render(nav.els.root, api2);
+  } catch (err) {
+    console.error(err);
+    nav.els.root.innerHTML = `<div class="card card-pad"><div class="insight danger">Erreur d'affichage : ${esc(err.message)}</div></div>`;
+  }
+  window.scrollTo({ top: 0 });
+}
+
+function subtitleFor(key) {
+  switch (key) {
+    case 'pos': return 'Encaissez et le stock se met à jour automatiquement';
+    case 'products': return 'Catalogue, quantités et seuils d’alerte';
+    case 'sales': return 'Historique et annulations';
+    case 'clients': return 'Crédits en cours et règlements';
+    case 'purchases': return 'Entrées de marchandises et fournisseurs';
+    case 'notifications': return 'Tout ce qui se passe dans votre commerce';
+    case 'reports': return 'Recettes, marges et performances';
+    case 'settings': return 'Boutique, équipe et alertes';
+    default: return todayLabel();
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Temps réel & badges                                                */
+/* ------------------------------------------------------------------ */
+let stopStream = null;
+
+function startLive() {
+  if (stopStream) stopStream();
+  stopStream = connectEvents({
+    onNotification: (notif) => {
+      refreshBadges();
+      // Le propriétaire est prévenu visuellement sur n'importe quel écran
+      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase'].includes(notif.type)) {
+        const type = notif.severity === 'danger' ? 'danger'
+          : notif.severity === 'warning' ? 'warning'
+            : notif.severity === 'success' ? 'success' : 'info';
+        toast(notif.message.split('\n')[0], { type, title: notif.title, duration: 6000 });
+      }
+      if (typeof window.__gsOnNotification === 'function') window.__gsOnNotification(notif);
+    },
+    onStatus: (online) => {
+      const pill = app.querySelector('#live-pill');
+      if (!pill) return;
+      pill.style.opacity = online ? '1' : '.45';
+      pill.title = online ? 'Notifications en direct activées' : 'Reconnexion…';
+    },
+  });
+}
+
+function stopLive() {
+  if (stopStream) { stopStream(); stopStream = null; }
+}
+
+async function refreshBadges() {
+  const badges = app.querySelectorAll('[data-notif-badge]');
+  if (!badges.length) return;
+  try {
+    if (typeof state.unread !== 'number') state.unread = 0;
+    const data = await api.get('/api/notifications?limit=1');
+    state.unread = data.unread;
+    badges.forEach((b) => {
+      b.textContent = state.unread > 99 ? '99+' : String(state.unread);
+      b.hidden = state.unread === 0;
+    });
+  } catch { /* silencieux */ }
+}
+
+export { refreshBadges };
+
+/* Rafraîchissement périodique léger (filet de sécurité si SSE coupé) */
+setInterval(() => {
+  if (state.user) refreshBadges();
+}, 60000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && state.user) refreshBadges();
+});
+
+boot();

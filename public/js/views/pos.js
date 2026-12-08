@@ -1,0 +1,531 @@
+import { api, state, loadProducts, loadClients } from '../api.js';
+import {
+  icon, money, num, esc, toast, openModal, confirmDialog, emptyState,
+  statePill, initials, downloadText, debounce,
+} from '../ui.js';
+
+export async function renderPos(root, ctx) {
+  let products = [];
+  let clients = [];
+  const cart = new Map(); // productId -> { product, qty, price }
+  let discount = 0;
+  let paymentMethod = 'espèces';
+  let selectedClientId = '';
+  let paidInput = '';
+  let search = '';
+  let activeCategory = '';
+  let busy = false;
+  let lastReceipt = null;
+
+  const cur = () => state.settings.currency || 'FCFA';
+
+  root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
+
+  try {
+    [products, clients] = await Promise.all([loadProducts(), loadClients()]);
+  } catch (err) {
+    root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
+    return;
+  }
+
+  const categories = state.categories.length
+    ? state.categories
+    : [...new Set(products.map((p) => p.categoryId))].filter(Boolean).map((id) => ({ id, name: 'Autres' }));
+  if (!state.categories.length) {
+    try { state.categories = await api.get('/api/categories'); } catch { /* ignore */ }
+  }
+
+  root.innerHTML = `
+    <div class="pos">
+      <div class="stack">
+        <div class="card card-pad" style="padding:12px 14px">
+          <div class="row" style="gap:9px">
+            <div class="search-wrap" style="flex:1">
+              ${icon('search')}
+              <input class="input" id="pos-search" placeholder="Rechercher un produit, code-barres…" autocomplete="off" />
+            </div>
+            <button class="btn btn-icon" id="scan-btn" title="Saisir un code-barres">${icon('barcode')}</button>
+            <button class="btn btn-icon" id="refresh-btn" title="Actualiser les stocks">${icon('refresh')}</button>
+          </div>
+          <div class="row" style="gap:6px;margin-top:10px;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px">
+            <button class="pill ${!activeCategory ? 'pill-success' : ''}" data-cat="" style="cursor:pointer;border:0">Tous</button>
+            ${state.categories.map((c) => `<button class="pill ${activeCategory === c.id ? 'pill-success' : ''}" data-cat="${esc(c.id)}" style="cursor:pointer;border:0">${esc(c.name)}</button>`).join('')}
+            <button class="pill ${activeCategory === '__low' ? 'pill-danger' : ''}" data-cat="__low" style="cursor:pointer;border:0">Stock bas</button>
+          </div>
+        </div>
+
+        <div id="product-area"></div>
+      </div>
+
+      <div class="cart" id="cart">
+        <div class="cart-head">
+          <strong style="font-size:.95rem">Panier</strong>
+          <span class="pill" id="cart-count">0 article</span>
+          <div class="spacer"></div>
+          <button class="btn btn-ghost btn-sm" id="clear-cart" title="Vider le panier">${icon('trash')}</button>
+        </div>
+        <div class="cart-items" id="cart-items"></div>
+        <div class="cart-totals" id="cart-totals"></div>
+        <div class="cart-foot" id="cart-foot"></div>
+      </div>
+    </div>`;
+
+  const searchInput = root.querySelector('#pos-search');
+  const productArea = root.querySelector('#product-area');
+  const cartItems = root.querySelector('#cart-items');
+  const cartTotals = root.querySelector('#cart-totals');
+  const cartFoot = root.querySelector('#cart-foot');
+  const cartCount = root.querySelector('#cart-count');
+
+  /* ------------------------- Produits ------------------------- */
+  function filteredProducts() {
+    const q = search.trim().toLowerCase();
+    return products
+      .filter((p) => p.active !== false)
+      .filter((p) => {
+        if (!q) return true;
+        return p.name.toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q) || (p.barcode || '').includes(q);
+      })
+      .filter((p) => {
+        if (!activeCategory) return true;
+        if (activeCategory === '__low') return p.state !== 'ok';
+        return p.categoryId === activeCategory;
+      })
+      .sort((a, b) => {
+        const rank = (p) => (p.state === 'out' ? 2 : p.stock <= 3 ? 1 : 0);
+        return rank(a) - rank(b) || a.name.localeCompare(b.name, 'fr');
+      });
+  }
+
+  function emojiFor(p) {
+    const n = p.name.toLowerCase();
+    if (/riz|sucre|huile|lait|pâtes|spaghetti|pain|thon|farine/.test(n)) return '🍚';
+    if (/coca|eau|jus|bière|boisson|soda/.test(n)) return '🥤';
+    if (/savon|dentifrice|papier|détergent|hygiène|omo/.test(n)) return '🧼';
+    if (/pile|bougie|gaz/.test(n)) return '🔋';
+    return '📦';
+  }
+
+  function renderProducts() {
+    const list = filteredProducts();
+    if (!list.length) {
+      productArea.innerHTML = `<div class="card">${emptyState('🔍', 'Aucun produit trouvé',
+    search ? 'Essayez un autre mot-clé.' : 'Ajoutez des produits dans Produits & stock.')}</div>`;
+      return;
+    }
+    productArea.innerHTML = `<div class="product-grid">
+      ${list.map((p) => `
+        <button class="product-tile ${p.state === 'out' ? 'out' : ''}" data-pid="${esc(p.id)}">
+          <div class="row" style="gap:6px">
+            <span class="pemoji">${emojiFor(p)}</span>
+            ${p.state !== 'ok' ? `<span class="pill ${p.state === 'out' ? 'pill-danger' : 'pill-warning'}" style="font-size:.62rem;padding:1px 6px">${p.state === 'out' ? 'rupture' : `reste ${p.stock}`}</span>` : ''}
+          </div>
+          <div class="pname">${esc(p.name)}</div>
+          <div class="pprice">${money(p.price)}</div>
+          <div class="pstock">${p.state === 'ok' ? `Stock : ${num(p.stock)} ${esc(p.unit || '')}` : `${num(p.stock)} en stock`}</div>
+        </button>`).join('')}
+    </div>`;
+    productArea.querySelectorAll('[data-pid]').forEach((btn) => {
+      btn.addEventListener('click', () => addToCart(btn.dataset.pid));
+    });
+  }
+
+  /* ------------------------- Panier -------------------------- */
+  function addToCart(productId, qty = 1) {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return;
+    const line = cart.get(productId);
+    const allowNegative = state.settings.allowNegativeStock;
+    const nextQty = (line?.qty || 0) + qty;
+    if (!allowNegative && nextQty > Number(product.stock || 0)) {
+      toast(`Stock insuffisant : ${product.stock} ${product.unit || ''} disponible(s)`, { type: 'warning' });
+      return;
+    }
+    if (line) line.qty = nextQty;
+    else cart.set(productId, { product, qty, price: product.price });
+    renderCart();
+    renderProducts();
+  }
+
+  function setQty(productId, qty) {
+    const line = cart.get(productId);
+    if (!line) return;
+    if (qty <= 0) { cart.delete(productId); renderCart(); renderProducts(); return; }
+    const product = line.product;
+    if (!state.settings.allowNegativeStock && qty > Number(product.stock || 0)) {
+      toast(`Stock maximum atteint (${product.stock})`, { type: 'warning' });
+      qty = Number(product.stock || 0);
+    }
+    line.qty = qty;
+    renderCart();
+    renderProducts();
+  }
+
+  function totals() {
+    let subtotal = 0;
+    for (const line of cart.values()) subtotal += line.qty * line.price;
+    const disc = Math.min(discount, subtotal);
+    const taxRate = Number(state.settings.taxRate || 0);
+    const tax = Math.round((subtotal - disc) * (taxRate / 100));
+    return { subtotal, discount: disc, tax, total: subtotal - disc + tax };
+  }
+
+  function renderCart() {
+    if (cart.size === 0) {
+      cartItems.innerHTML = `<div class="empty"><span class="ico">🛒</span>Panier vide<br/><span class="small">Appuyez sur un produit</span></div>`;
+    } else {
+      cartItems.innerHTML = [...cart.values()].map((line) => `
+        <div class="cart-line">
+          <div class="name truncate">${esc(line.product.name)}</div>
+          <div class="price">${money(line.price)} × ${line.qty}</div>
+          <div class="qty-ctrl">
+            <button data-dec="${esc(line.product.id)}">−</button>
+            <span class="q">${line.qty}</span>
+            <button data-inc="${esc(line.product.id)}">+</button>
+          </div>
+          <div class="lt">${money(line.qty * line.price)}</div>
+        </div>`).join('');
+    }
+    const count = [...cart.values()].reduce((s, l) => s + l.qty, 0);
+    cartCount.textContent = `${count} article${count > 1 ? 's' : ''}`;
+
+    const t = totals();
+    const taxRate = Number(state.settings.taxRate || 0);
+    cartTotals.innerHTML = `
+      <div class="total-line"><span>Sous-total</span><span>${money(t.subtotal)}</span></div>
+      ${t.discount > 0 ? `<div class="total-line" style="color:var(--red-500)"><span>Remise</span><span>− ${money(t.discount)}</span></div>` : ''}
+      ${taxRate > 0 ? `<div class="total-line"><span>TVA (${taxRate}%)</span><span>${money(t.tax)}</span></div>` : ''}
+      <div class="total-line big"><span>Total</span><span>${money(t.total)}</span></div>`;
+
+    renderFoot(t);
+  }
+
+  function renderFoot(t) {
+    const disabled = cart.size === 0;
+    const methods = [
+      ['espèces', '💵 Espèces'],
+      ['mobile money', '📱 Mobile Money'],
+      ['carte', '💳 Carte'],
+      ['crédit', '📝 Crédit'],
+    ];
+    cartFoot.innerHTML = `
+      <div class="row" style="gap:6px">
+        <button class="btn btn-sm" style="flex:1" id="discount-btn">🏷️ Remise</button>
+        <button class="btn btn-sm" style="flex:1" id="client-btn">👤 Client</button>
+      </div>
+      <div class="segmented" style="display:grid;grid-template-columns:repeat(2,1fr);gap:4px;width:100%">
+        ${methods.map(([val, label]) => `<button data-pay="${val}" class="${paymentMethod === val ? 'active' : ''}" style="font-size:.78rem;padding:7px 4px">${label}</button>`).join('')}
+      </div>
+      <div class="row" style="gap:6px">
+        <div style="flex:1">
+          <label class="small muted" style="font-size:.7rem">Montant reçu</label>
+          <input class="input" id="paid-input" inputmode="numeric" placeholder="${t.total}" value="${esc(paidInput)}" style="padding:7px 10px;font-size:.88rem" />
+        </div>
+        <div style="flex:1">
+          <label class="small muted" style="font-size:.7rem">Rendu</label>
+          <div class="input" id="change-box" style="padding:7px 10px;background:var(--bg-soft);border-style:dashed;font-size:.88rem">
+            ${money(Math.max(0, (paidInput === '' ? (paymentMethod === 'crédit' ? 0 : t.total) : Number(paidInput)) - t.total))}
+          </div>
+        </div>
+      </div>
+      ${paymentMethod === 'crédit' || (paidInput !== '' && Number(paidInput) < t.total) ? `
+        <div>
+          <label class="small muted" style="font-size:.7rem">Client (obligatoire pour un crédit)</label>
+          <select class="select" id="client-select" style="padding:7px 10px;font-size:.85rem">
+            <option value="">— Choisir un client —</option>
+            ${clients.map((c) => `<option value="${esc(c.id)}" ${selectedClientId === c.id ? 'selected' : ''}>${esc(c.name)}${c.debt > 0 ? ` (dette ${money(c.debt)})` : ''}</option>`).join('')}
+            <option value="__new">➕ Nouveau client…</option>
+          </select>
+        </div>` : ''}
+      <button class="btn btn-primary btn-lg btn-block" id="checkout-btn" ${disabled ? 'disabled' : ''}>
+        ${icon('check')} Encaisser ${money(t.total)}
+      </button>`;
+
+    cartFoot.querySelectorAll('[data-pay]').forEach((b) => {
+      b.addEventListener('click', () => {
+        paymentMethod = b.dataset.pay;
+        if (paymentMethod !== 'crédit' && paidInput === '') paidInput = '';
+        renderCart();
+      });
+    });
+    cartFoot.querySelector('#discount-btn')?.addEventListener('click', openDiscount);
+    cartFoot.querySelector('#client-btn')?.addEventListener('click', openClientPick);
+    cartFoot.querySelector('#checkout-btn')?.addEventListener('click', checkout);
+    const paidEl = cartFoot.querySelector('#paid-input');
+    paidEl?.addEventListener('input', (e) => {
+      paidInput = e.target.value.replace(/[^0-9]/g, '');
+      const t2 = totals();
+      const rendu = Math.max(0, (Number(paidInput) || 0) - t2.total);
+      const box = cartFoot.querySelector('#change-box');
+      if (box) box.textContent = money(rendu);
+    });
+    cartFoot.querySelector('#client-select')?.addEventListener('change', async (e) => {
+      if (e.target.value === '__new') {
+        const created = await quickCreateClient();
+        if (created) {
+          clients = await loadClients();
+          selectedClientId = created.id;
+        }
+        renderCart();
+        return;
+      }
+      selectedClientId = e.target.value;
+    });
+  }
+
+  function openDiscount() {
+    const t = totals();
+    const maxPct = Number(state.settings.maxDiscountPercent || 100);
+    const m = openModal({
+      title: 'Appliquer une remise',
+      narrow: true,
+      body: `
+        <div class="field">
+          <label>Montant de la remise (${cur()})</label>
+          <input class="input" id="disc-amount" inputmode="numeric" placeholder="0" value="${discount || ''}" />
+          <span class="help">Sous-total : ${money(t.subtotal)} · max ${maxPct}% = ${money(Math.round(t.subtotal * maxPct / 100))}</span>
+        </div>
+        <div class="row" style="gap:6px">
+          ${[5, 10, 15, 20].map((p) => `<button class="btn btn-sm" data-pct="${p}">${p}%</button>`).join('')}
+        </div>`,
+      footer: `<button class="btn" data-close>Annuler</button>
+        <button class="btn btn-primary" data-save>Appliquer</button>`,
+    });
+    m.overlay.querySelectorAll('[data-pct]').forEach((b) => b.addEventListener('click', () => {
+      const sub = totals().subtotal;
+      m.overlay.querySelector('#disc-amount').value = Math.round(sub * Number(b.dataset.pct) / 100);
+    }));
+    m.overlay.querySelector('[data-save]').addEventListener('click', () => {
+      discount = Math.max(0, Number(m.overlay.querySelector('#disc-amount').value) || 0);
+      m.close();
+      renderCart();
+    });
+  }
+
+  async function quickCreateClient() {
+    return new Promise((resolve) => {
+      const m = openModal({
+        title: 'Nouveau client',
+        narrow: true,
+        body: `
+          <div class="field"><label>Nom du client *</label><input class="input" id="qc-name" placeholder="Ex : Mariam Koné" /></div>
+          <div class="field"><label>Téléphone</label><input class="input" id="qc-phone" placeholder="+225 …" /></div>`,
+        footer: `<button class="btn" data-close>Annuler</button><button class="btn btn-primary" data-save>Créer</button>`,
+        onClose: () => resolve(null),
+      });
+      m.overlay.querySelector('[data-save]').addEventListener('click', async () => {
+        const name = m.overlay.querySelector('#qc-name').value.trim();
+        if (!name) return m.setError('Le nom est requis');
+        try {
+          const c = await api.post('/api/clients', { name, phone: m.overlay.querySelector('#qc-phone').value });
+          m.close();
+          resolve(c);
+        } catch (err) { m.setError(err.message); }
+      });
+    });
+  }
+
+  async function openClientPick() {
+    const m = openModal({
+      title: 'Associer un client',
+      narrow: true,
+      body: `
+        <div class="field">
+          <label>Client</label>
+          <select class="select" id="pick-client">
+            <option value="">Aucun client (vente comptant)</option>
+            ${clients.map((c) => `<option value="${esc(c.id)}" ${selectedClientId === c.id ? 'selected' : ''}>${esc(c.name)}${c.debt > 0 ? ` — dette ${money(c.debt)}` : ''}</option>`).join('')}
+          </select>
+        </div>`,
+      footer: `<button class="btn" data-close>Annuler</button><button class="btn btn-primary" data-save>Valider</button>`,
+    });
+    m.overlay.querySelector('[data-save]').addEventListener('click', () => {
+      selectedClientId = m.overlay.querySelector('#pick-client').value;
+      m.close();
+      renderCart();
+    });
+  }
+
+  /* ------------------------ Encaissement ---------------------- */
+  async function checkout() {
+    if (busy || cart.size === 0) return;
+    const t = totals();
+    const isCredit = paymentMethod === 'crédit';
+    const paid = isCredit ? (Number(paidInput) || 0) : (paidInput === '' ? t.total : Number(paidInput));
+    if ((isCredit || paid < t.total) && !selectedClientId) {
+      toast('Choisissez un client pour une vente à crédit', { type: 'warning' });
+      return;
+    }
+    busy = true;
+    const btn = cartFoot.querySelector('#checkout-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'Encaissement…'; }
+    try {
+      const res = await api.post('/api/sales', {
+        items: [...cart.values()].map((l) => ({ productId: l.product.id, qty: l.qty, price: l.price })),
+        discount: t.discount,
+        paymentMethod: isCredit ? 'crédit' : paymentMethod,
+        paid: Math.min(paid, t.total),
+        clientId: selectedClientId,
+      });
+      lastReceipt = res;
+      cart.clear();
+      discount = 0;
+      paidInput = '';
+      selectedClientId = '';
+      paymentMethod = 'espèces';
+      products = await loadProducts();
+      clients = await loadClients();
+      renderProducts();
+      renderCart();
+      showReceipt(res);
+      toast(`Vente ${res.sale.number} enregistrée — ${money(res.sale.total)}`, { type: 'success' });
+    } catch (err) {
+      toast(err.message, { type: 'danger', title: 'Vente non enregistrée' });
+      if (err.status === 409) {
+        products = await loadProducts();
+        renderProducts();
+      }
+    } finally {
+      busy = false;
+      const b = cartFoot.querySelector('#checkout-btn');
+      if (b) b.disabled = cart.size === 0;
+    }
+  }
+
+  /* --------------------------- Reçu --------------------------- */
+  function showReceipt(res) {
+    const s = res.sale;
+    const curSym = res.currency || cur();
+    const fmt = (n) => `${num(n)} ${curSym}`;
+    const m = openModal({
+      title: `Reçu ${s.number}`,
+      body: `
+        <div id="print-area" class="receipt">
+          <div class="r-head">
+            <div class="r-title">${esc(res.business.name)}</div>
+            ${res.business.address ? `<div>${esc(res.business.address)}</div>` : ''}
+            ${res.business.phone ? `<div>${esc(res.business.phone)}</div>` : ''}
+            <div class="r-sep"></div>
+            <div><strong>Reçu ${esc(s.number)}</strong></div>
+            <div>${new Date(s.createdAt).toLocaleString('fr-FR')}</div>
+            <div>Caissier : ${esc(s.cashierName)}</div>
+          </div>
+          <div class="r-sep"></div>
+          ${s.items.map((it) => `
+            <div class="r-line"><span>${it.qty} × ${esc(it.name)}</span><span>${fmt(it.lineTotal)}</span></div>`).join('')}
+          <div class="r-sep"></div>
+          <div class="r-line"><span>Sous-total</span><span>${fmt(s.subtotal)}</span></div>
+          ${s.discount ? `<div class="r-line"><span>Remise</span><span>− ${fmt(s.discount)}</span></div>` : ''}
+          ${s.tax ? `<div class="r-line"><span>TVA</span><span>${fmt(s.tax)}</span></div>` : ''}
+          <div class="r-line r-total"><span>TOTAL</span><span>${fmt(s.total)}</span></div>
+          <div class="r-line"><span>Payé (${esc(s.paymentMethod)})</span><span>${fmt(s.paid)}</span></div>
+          ${s.change > 0 ? `<div class="r-line"><span>Rendu</span><span>${fmt(s.change)}</span></div>` : ''}
+          ${s.total - s.paid > 0 ? `<div class="r-line"><span>Reste à payer</span><span>${fmt(s.total - s.paid)}</span></div>` : ''}
+          ${s.clientName ? `<div class="r-line"><span>Client</span><span>${esc(s.clientName)}</span></div>` : ''}
+          <div class="r-sep"></div>
+          <div class="r-foot">${esc(res.receiptFooter || 'Merci de votre visite !')}</div>
+        </div>`,
+      wide: false,
+      footer: `
+        <button class="btn" data-close>Fermer</button>
+        <button class="btn" id="dl-receipt">${icon('download')} Télécharger</button>
+        <button class="btn btn-primary" id="print-receipt">${icon('print')} Imprimer</button>`,
+    });
+    m.overlay.querySelector('#print-receipt')?.addEventListener('click', () => window.print());
+    m.overlay.querySelector('#dl-receipt')?.addEventListener('click', () => {
+      const text = [
+        res.business.name,
+        res.business.address,
+        res.business.phone,
+        '',
+        `Reçu ${s.number} — ${new Date(s.createdAt).toLocaleString('fr-FR')}`,
+        `Caissier : ${s.cashierName}`,
+        '--------------------------------',
+        ...s.items.map((it) => `${it.qty} x ${it.name} = ${it.lineTotal}`),
+        '--------------------------------',
+        `Sous-total : ${s.subtotal}`,
+        s.discount ? `Remise : -${s.discount}` : '',
+        `TOTAL : ${s.total}`,
+        `Payé (${s.paymentMethod}) : ${s.paid}`,
+        s.total - s.paid > 0 ? `Reste : ${s.total - s.paid}` : '',
+        '',
+        res.receiptFooter || '',
+      ].filter(Boolean).join('\n');
+      downloadText(`recu-${s.number}.txt`, text, 'text/plain;charset=utf-8');
+    });
+    if (state.settings.autoPrintReceipt) setTimeout(() => window.print(), 400);
+  }
+
+  /* ------------------------- Événements ----------------------- */
+  const onSearch = debounce((value) => {
+    search = value;
+    renderProducts();
+  }, 180);
+
+  searchInput.addEventListener('input', (e) => onSearch(e.target.value));
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const q = searchInput.value.trim();
+      const exact = products.find((p) => p.barcode === q || p.sku?.toLowerCase() === q.toLowerCase());
+      if (exact) { addToCart(exact.id); searchInput.value = ''; search = ''; renderProducts(); }
+      else {
+        const first = filteredProducts()[0];
+        if (first) { addToCart(first.id); searchInput.value = ''; search = ''; renderProducts(); }
+      }
+    }
+  });
+
+  root.querySelector('#scan-btn').addEventListener('click', () => {
+    searchInput.focus();
+    searchInput.select();
+  });
+  root.querySelector('#refresh-btn').addEventListener('click', async () => {
+    products = await loadProducts();
+    renderProducts();
+    renderCart();
+    toast('Stocks actualisés', { type: 'info' });
+  });
+  root.querySelector('#clear-cart').addEventListener('click', () => {
+    if (cart.size === 0) return;
+    cart.clear();
+    discount = 0;
+    paidInput = '';
+    renderCart();
+    renderProducts();
+  });
+  root.querySelectorAll('[data-cat]').forEach((b) => b.addEventListener('click', () => {
+    activeCategory = b.dataset.cat;
+    root.querySelectorAll('[data-cat]').forEach((x) => {
+      x.className = 'pill';
+      x.style.cursor = 'pointer';
+      x.style.border = '0';
+    });
+    b.className = `pill ${b.dataset.cat === '__low' ? 'pill-danger' : 'pill-success'}`;
+    renderProducts();
+  }));
+
+  cartItems.addEventListener('click', (e) => {
+    const inc = e.target.closest('[data-inc]');
+    const dec = e.target.closest('[data-dec]');
+    if (inc) setQty(inc.dataset.inc, (cart.get(inc.dataset.inc)?.qty || 0) + 1);
+    if (dec) setQty(dec.dataset.dec, (cart.get(dec.dataset.dec)?.qty || 0) - 1);
+  });
+
+  renderProducts();
+  renderCart();
+
+  // Rafraîchit les stocks quand une vente est faite ailleurs
+  window.__gsOnNotification = (n) => {
+    if (['sale', 'purchase', 'inventory', 'cancel'].includes(n.type)) {
+      clearTimeout(window.__gsPosTimer);
+      window.__gsPosTimer = setTimeout(async () => {
+        if (!document.body.contains(root)) return;
+        products = await loadProducts();
+        renderProducts();
+      }, 1800);
+    }
+  };
+  ctx.setCleanup(() => { window.__gsOnNotification = null; });
+
+  if (ctx.params?.focus) setTimeout(() => searchInput.focus(), 100);
+}

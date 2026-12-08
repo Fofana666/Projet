@@ -1,0 +1,169 @@
+import { getDb, uid, nowISO, save } from './store.js';
+import { notify } from './events.js';
+
+/* ------------------------------------------------------------------ */
+/*  Helpers produits / stock                                           */
+/* ------------------------------------------------------------------ */
+export function productById(id) {
+  return getDb().products.find((p) => p.id === id);
+}
+
+export function stockOf(productId) {
+  const p = productById(productId);
+  return p ? Number(p.stock || 0) : 0;
+}
+
+export function thresholdOf(product) {
+  const db = getDb();
+  const t = Number(product?.alertThreshold);
+  if (Number.isFinite(t) && t >= 0) return t;
+  return Number(db.settings.defaultAlertThreshold ?? 5);
+}
+
+export function stockState(product) {
+  const qty = Number(product.stock || 0);
+  if (qty <= 0) return 'out';
+  if (qty <= thresholdOf(product)) return 'low';
+  return 'ok';
+}
+
+export function addMovement({ productId, type, qty, reason = '', actor = '', ref = null }) {
+  const db = getDb();
+  const product = productById(productId);
+  if (!product) return null;
+  const quantity = Number(qty);
+  const before = Number(product.stock || 0);
+  const delta = type === 'out' ? -Math.abs(quantity) : Math.abs(quantity);
+  const after = before + delta;
+  product.stock = after;
+  product.updatedAt = nowISO();
+  const mv = {
+    id: uid('mvt_'),
+    productId,
+    productName: product.name,
+    type, // in | out | adjust
+    qty: quantity,
+    before,
+    after,
+    reason,
+    actor,
+    ref,
+    createdAt: nowISO(),
+  };
+  db.movements.unshift(mv);
+  if (db.movements.length > 5000) db.movements.length = 5000;
+  save();
+  checkStockAlerts(product, actor);
+  return mv;
+}
+
+export function setStock({ productId, newQty, reason = 'Inventaire', actor = '' }) {
+  const db = getDb();
+  const product = productById(productId);
+  if (!product) return null;
+  const before = Number(product.stock || 0);
+  const after = Number(newQty);
+  product.stock = after;
+  product.updatedAt = nowISO();
+  const mv = {
+    id: uid('mvt_'),
+    productId,
+    productName: product.name,
+    type: 'adjust',
+    qty: after - before,
+    before,
+    after,
+    reason,
+    actor,
+    ref: null,
+    createdAt: nowISO(),
+  };
+  db.movements.unshift(mv);
+  save();
+  checkStockAlerts(product, actor);
+  return mv;
+}
+
+const lastAlert = new Map();
+
+export function checkStockAlerts(product, actor = '') {
+  if (!getDb().settings.lowStockAlerts) return;
+  const state = stockState(product);
+  const key = `${product.id}:${state}`;
+  const prev = lastAlert.get(product.id);
+  if (state === 'ok') {
+    lastAlert.set(product.id, 'ok');
+    return;
+  }
+  if (prev === state) return; // évite le spam
+  lastAlert.set(product.id, state);
+  if (state === 'out') {
+    notify({
+      type: 'out_of_stock',
+      title: `Rupture : ${product.name}`,
+      message: `Le stock de « ${product.name} » est épuisé. Pensez à réapprovisionner.`,
+      actor,
+      severity: 'danger',
+      meta: { productId: product.id },
+    });
+  } else {
+    notify({
+      type: 'low_stock',
+      title: `Stock bas : ${product.name}`,
+      message: `Il ne reste que ${product.stock} ${product.unit || 'unité(s)'} de « ${product.name} » (seuil ${thresholdOf(product)}).`,
+      actor,
+      severity: 'warning',
+      meta: { productId: product.id },
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Monnaie / formatage                                                */
+/* ------------------------------------------------------------------ */
+export function money(n, currency = 'FCFA') {
+  const value = Math.round(Number(n) || 0);
+  const s = value.toLocaleString('fr-FR').replace(/\u202f|\u00a0/g, ' ');
+  return `${s} ${currency}`;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Statistiques                                                       */
+/* ------------------------------------------------------------------ */
+export function startOfDay(d = new Date()) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+export function sameDay(a, b) {
+  const d1 = new Date(a);
+  const d2 = new Date(b);
+  return d1.getFullYear() === d2.getFullYear() &&
+    d1.getMonth() === d2.getMonth() &&
+    d1.getDate() === d2.getDate();
+}
+
+export function saleTotals(sale) {
+  const total = Number(sale.total || 0);
+  const paid = Number(sale.paid || 0);
+  const due = Math.max(0, total - paid);
+  return { total, paid, due };
+}
+
+export function computeStockValue() {
+  const db = getDb();
+  return db.products.reduce((sum, p) => {
+    const qty = Number(p.stock || 0);
+    const cost = Number(p.cost || 0);
+    return sum + Math.max(0, qty) * cost;
+  }, 0);
+}
+
+export function alertProducts() {
+  return getDb().products
+    .filter((p) => p.active !== false)
+    .map((p) => ({ ...p, state: stockState(p) }))
+    .filter((p) => p.state !== 'ok')
+    .sort((a, b) => (a.stock || 0) - (b.stock || 0));
+}

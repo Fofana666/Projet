@@ -1,0 +1,139 @@
+import crypto from 'node:crypto';
+import { getDb, uid, nowISO, save } from './store.js';
+
+/* ------------------------------------------------------------------ */
+/*  Mots de passe / PIN                                                */
+/* ------------------------------------------------------------------ */
+export function hashPin(pin) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(pin), salt, 32).toString('hex');
+  return `scrypt:${salt}:${hash}`;
+}
+
+export function verifyPin(pin, stored) {
+  if (!stored) return false;
+  try {
+    const [algo, salt, hash] = String(stored).split(':');
+    if (algo !== 'scrypt') return false;
+    const calc = crypto.scryptSync(String(pin), salt, 32).toString('hex');
+    return crypto.timingSafeEqual(Buffer.from(calc, 'hex'), Buffer.from(hash, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Jetons signés (sans dépendance externe)                            */
+/* ------------------------------------------------------------------ */
+const b64 = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+const unb64 = (str) => JSON.parse(Buffer.from(str, 'base64url').toString('utf8'));
+
+function sign(payload) {
+  const secret = getDb().meta.secret || 'fallback';
+  return crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+}
+
+export function issueToken(user, days = 30) {
+  const payload = b64({
+    sub: user.id,
+    role: user.role,
+    name: user.name,
+    exp: Date.now() + days * 86400000,
+  });
+  return `${payload}.${sign(payload)}`;
+}
+
+export function readToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payload, sig] = token.split('.');
+  try {
+    const expected = sign(payload);
+    if (sig.length !== expected.length) return null;
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+    const data = unb64(payload);
+    if (!data.exp || data.exp < Date.now()) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Permissions                                                        */
+/* ------------------------------------------------------------------ */
+export const ROLES = {
+  owner: {
+    label: 'Propriétaire',
+    description: 'Accès complet, notifications et rapports',
+    perms: ['*'],
+  },
+  caissier: {
+    label: 'Caissier',
+    description: 'Encaissement, ventes, consultation du stock',
+    perms: [
+      'pos.use', 'sales.create', 'sales.view.own', 'sales.cancel',
+      'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
+      'reports.daily', 'expenses.create',
+    ],
+  },
+  magasinier: {
+    label: 'Magasinier',
+    description: 'Réception marchandises, inventaire, stock',
+    perms: [
+      'products.view', 'products.manage', 'stock.view', 'stock.manage',
+      'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own',
+    ],
+  },
+};
+
+export function can(user, perm) {
+  if (!user) return false;
+  const role = ROLES[user.role];
+  if (!role) return false;
+  if (role.perms.includes('*')) return true;
+  return role.perms.includes(perm);
+}
+
+export function publicUser(u) {
+  if (!u) return null;
+  return { id: u.id, name: u.name, role: u.role, phone: u.phone || '', active: u.active !== false };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Création d'utilisateurs                                            */
+/* ------------------------------------------------------------------ */
+export function createUser({ name, pin, role = 'caissier', phone = '' }) {
+  const db = getDb();
+  if (!name || String(name).trim().length < 2) {
+    const e = new Error('Le nom est trop court');
+    e.status = 400;
+    throw e;
+  }
+  if (!pin || String(pin).length < 4) {
+    const e = new Error('Le code PIN doit contenir au moins 4 chiffres');
+    e.status = 400;
+    throw e;
+  }
+  if (!ROLES[role]) {
+    const e = new Error('Rôle inconnu');
+    e.status = 400;
+    throw e;
+  }
+  if (db.users.some((u) => u.name.toLowerCase() === String(name).trim().toLowerCase())) {
+    const e = new Error('Ce nom est déjà utilisé');
+    e.status = 409;
+    throw e;
+  }
+  const user = {
+    id: uid('usr_'),
+    name: String(name).trim(),
+    phone: String(phone || '').trim(),
+    role,
+    pinHash: hashPin(pin),
+    active: true,
+    createdAt: nowISO(),
+  };
+  db.users.push(user);
+  save();
+  return user;
+}

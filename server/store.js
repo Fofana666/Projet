@@ -1,0 +1,189 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const ROOT = path.resolve(__dirname, '..');
+const DATA_DIR = process.env.GESTISTOCK_DATA_DIR || path.join(ROOT, 'data');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+
+export const uid = (prefix = '') =>
+  prefix + crypto.randomBytes(9).toString('base64url').replace(/[-_]/g, '');
+
+export const nowISO = () => new Date().toISOString();
+
+/* ------------------------------------------------------------------ */
+/*  Valeurs par défaut                                                 */
+/* ------------------------------------------------------------------ */
+export function defaultSettings() {
+  return {
+    businessName: 'Ma Boutique',
+    ownerName: 'Propriétaire',
+    address: 'Abidjan, Côte d’Ivoire',
+    phone: '',
+    currency: 'FCFA',
+    receiptFooter: 'Merci de votre visite !',
+    // Alertes
+    lowStockAlerts: true,
+    defaultAlertThreshold: 5,
+    notifyOnEverySale: true,
+    notifyOnCredit: true,
+    notifyOnExpense: true,
+    notifyOnLogin: false,
+    largeSaleThreshold: 25000, // alerte "grosse vente"
+    dailyReportEnabled: false,
+    dailyReportHour: 20,
+    whatsappNumber: '',
+    // Caisse
+    allowNegativeStock: false,
+    requirePinForCancel: true,
+    requirePinForDiscount: false,
+    maxDiscountPercent: 20,
+    taxRate: 0,
+    autoPrintReceipt: false,
+    // Divers
+    theme: 'light',
+    receiptPrefix: 'VT',
+    createdAt: nowISO(),
+  };
+}
+
+export function defaultDb() {
+  return {
+    meta: { version: 1, secret: crypto.randomBytes(32).toString('hex'), createdAt: nowISO() },
+    settings: defaultSettings(),
+    users: [],
+    categories: [],
+    products: [],
+    movements: [],
+    sales: [],
+    purchases: [],
+    suppliers: [],
+    clients: [],
+    expenses: [],
+    notifications: [],
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Persistance                                                        */
+/* ------------------------------------------------------------------ */
+let db = null;
+let writeTimer = null;
+let writing = false;
+
+function ensureDirs() {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+}
+
+export function load() {
+  ensureDirs();
+  if (!fs.existsSync(DB_FILE)) {
+    db = defaultDb();
+    return db;
+  }
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    db = { ...defaultDb(), ...JSON.parse(raw) };
+    db.meta = { ...defaultDb().meta, ...db.meta };
+    db.settings = { ...defaultSettings(), ...db.settings };
+    for (const k of ['users', 'categories', 'products', 'movements', 'sales',
+      'purchases', 'suppliers', 'clients', 'expenses', 'notifications']) {
+      if (!Array.isArray(db[k])) db[k] = [];
+    }
+    return db;
+  } catch (err) {
+    console.error('⚠️  Base illisible, sauvegarde puis réinitialisation :', err.message);
+    try {
+      fs.copyFileSync(DB_FILE, `${DB_FILE}.corrupt-${Date.now()}`);
+    } catch { /* ignore */ }
+    db = defaultDb();
+    return db;
+  }
+}
+
+export function getDb() {
+  if (!db) load();
+  return db;
+}
+
+export function save({ immediate = false } = {}) {
+  if (!db) return;
+  if (immediate) {
+    flush();
+    return;
+  }
+  if (writeTimer) return;
+  writeTimer = setTimeout(() => {
+    writeTimer = null;
+    flush();
+  }, 120);
+}
+
+function flush() {
+  if (!db) return;
+  if (writing) return;
+  writing = true;
+  try {
+    ensureDirs();
+    const tmp = `${DB_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(db, null, 2));
+    fs.renameSync(tmp, DB_FILE);
+  } catch (err) {
+    console.error('Erreur de sauvegarde :', err.message);
+  } finally {
+    writing = false;
+  }
+}
+
+export function backupNow(label = 'auto') {
+  ensureDirs();
+  flush();
+  if (!fs.existsSync(DB_FILE)) return null;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const file = path.join(BACKUP_DIR, `db-${label}-${stamp}.json`);
+  fs.copyFileSync(DB_FILE, file);
+  return file;
+}
+
+export function listBackups() {
+  ensureDirs();
+  return fs.readdirSync(BACKUP_DIR)
+    .filter((f) => f.endsWith('.json'))
+    .map((f) => {
+      const st = fs.statSync(path.join(BACKUP_DIR, f));
+      return { file: f, size: st.size, date: st.mtime.toISOString() };
+    })
+    .sort((a, b) => b.date.localeCompare(a.date))
+    .slice(0, 40);
+}
+
+export function restoreBackup(file) {
+  const safe = path.basename(String(file || ''));
+  const full = path.join(BACKUP_DIR, safe);
+  if (!safe.endsWith('.json') || !fs.existsSync(full)) {
+    const err = new Error('Sauvegarde introuvable');
+    err.status = 404;
+    throw err;
+  }
+  fs.copyFileSync(full, DB_FILE);
+  load();
+  return true;
+}
+
+export function dataDir() {
+  return DATA_DIR;
+}
+
+load();
+
+/* Aide : recherche générique */
+export function find(collection, id) {
+  return (getDb()[collection] || []).find((x) => x.id === id);
+}
+
+/* Les écritures disque sont groupées pour rester rapides sur mobile. */
+export const dbFile = DB_FILE;

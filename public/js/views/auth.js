@@ -1,0 +1,303 @@
+import { api, state, setToken } from '../api.js';
+import { icon, toast, esc, initials } from '../ui.js';
+
+const SIDE = `
+  <div class="auth-side">
+    <div>
+      <div class="brand" style="padding:0 0 26px">
+        <div class="brand-logo" style="width:44px;height:44px;font-size:22px">📦</div>
+        <div>
+          <div class="brand-name" style="font-size:1.3rem;color:#fff">GestiStock</div>
+          <div class="brand-sub" style="color:rgba(255,255,255,.65)">Gestion de stock &amp; caisse</div>
+        </div>
+      </div>
+      <h2>Chaque vente est<br/>suivie, en direct.</h2>
+      <p>Le caissier encaisse. Vous recevez la notification sur votre téléphone, le stock se met à jour tout seul.</p>
+      <div class="auth-features">
+        <div class="auth-feature">
+          <div class="fic">🔔</div>
+          <div><div class="ftitle">Notifications instantanées</div>
+          <div class="fdesc">Chaque achat, crédit ou rupture de stock vous est signalé.</div></div>
+        </div>
+        <div class="auth-feature">
+          <div class="fic">📦</div>
+          <div><div class="ftitle">Stock toujours juste</div>
+          <div class="fdesc">Réception, inventaire, seuils d'alerte par produit.</div></div>
+        </div>
+        <div class="auth-feature">
+          <div class="fic">📊</div>
+          <div><div class="ftitle">Rapports &amp; marges</div>
+          <div class="fdesc">Recettes du jour, bénéfices, meilleurs produits.</div></div>
+        </div>
+      </div>
+    </div>
+    <div style="position:relative;z-index:1;font-size:.78rem;color:rgba(255,255,255,.6)">
+      Fonctionne sur téléphone, tablette et ordinateur — même hors ligne quelques instants.
+    </div>
+  </div>`;
+
+export function renderLogin(root, { onDone }) {
+  const app = { users: [], selected: null, pin: '' };
+  let needsSetup = false;
+
+  root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
+
+  bootstrap();
+
+  async function bootstrap() {
+    try {
+      const status = await api.get('/api/setup/status');
+      needsSetup = status.needsSetup;
+      if (needsSetup) return renderSetup(status);
+      await renderLoginScreen();
+    } catch (err) {
+      root.innerHTML = `<div class="center"><div class="card card-pad" style="max-width:380px;text-align:center">
+        <div style="font-size:2rem">😕</div>
+        <h3 style="margin:8px 0">Serveur injoignable</h3>
+        <p class="soft small">${esc(err.message)}</p>
+        <button class="btn btn-primary btn-block" style="margin-top:14px" onclick="location.reload()">Réessayer</button>
+      </div></div>`;
+    }
+  }
+
+  /* ------------------------- Connexion ------------------------- */
+  async function renderLoginScreen() {
+    root.innerHTML = `<div class="auth-wrap">${SIDE}
+      <div class="auth-panel">
+        <div class="auth-card">
+          <div class="brand only-mobile" style="padding:0 0 18px">
+            <div class="brand-logo">📦</div>
+            <div><div class="brand-name">GestiStock</div>
+            <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
+          </div>
+          <h2 style="font-size:1.35rem;margin-bottom:4px">Qui êtes-vous ?</h2>
+          <p class="muted small" style="margin-bottom:16px">Choisissez votre nom, puis saisissez votre code PIN.</p>
+          <div class="user-pick" id="user-pick"></div>
+          <div id="pin-zone" style="margin-top:18px"></div>
+          <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
+          <div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
+            Comptes de démonstration : <strong>Awa</strong> (propriétaire) PIN <strong>1234</strong>,
+            <strong>Koffi</strong> (caissier) PIN <strong>1111</strong>
+          </div>
+        </div>
+      </div>
+    </div>`;
+
+    const list = root.querySelector('#user-pick');
+    const pinZone = root.querySelector('#pin-zone');
+    const msg = root.querySelector('#login-msg');
+    let pin = '';
+    let errorState = false;
+
+    async function loadUsers() {
+      try {
+        // Les comptes sont exposés via un endpoint public limité (nom + rôle)
+        const data = await api.get('/api/auth/users-public');
+        app.users = data.users || [];
+      } catch {
+        app.users = [];
+      }
+      if (!app.users.length) {
+        list.innerHTML = `<div class="insight warning">Aucun compte accessible. Rechargez la page.</div>`;
+        return;
+      }
+      list.innerHTML = app.users.map((u) => `
+        <button class="user-option" data-id="${esc(u.id)}">
+          <div class="avatar">${esc(initials(u.name))}</div>
+          <div style="flex:1">
+            <div class="strong" style="font-size:.9rem">${esc(u.name)}</div>
+            <div class="small muted">${esc(u.roleLabel)}</div>
+          </div>
+          <span class="muted">→</span>
+        </button>`).join('');
+      list.querySelectorAll('.user-option').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          app.selected = app.users.find((u) => u.id === btn.dataset.id);
+          pin = '';
+          renderPin();
+        });
+      });
+    }
+
+    function renderPin() {
+      const u = app.selected;
+      list.querySelectorAll('.user-option').forEach((b) => {
+        b.classList.toggle('selected', b.dataset.id === u.id);
+      });
+      pinZone.innerHTML = `
+        <div class="row" style="justify-content:center;gap:8px;margin-bottom:4px">
+          <div class="avatar" style="width:30px;height:30px;flex-basis:30px;font-size:.75rem">${esc(initials(u.name))}</div>
+          <strong style="font-size:.92rem">${esc(u.name)}</strong>
+          <button class="btn btn-ghost btn-sm" id="change-user">changer</button>
+        </div>
+        <div class="pin-display" id="pin-dots"></div>
+        <div class="keypad" id="keypad">
+          ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-k="${n}">${n}</button>`).join('')}
+          <button class="fn" data-k="del">⌫</button>
+          <button data-k="0">0</button>
+          <button class="fn" data-k="ok">OK</button>
+        </div>`;
+      pinZone.querySelector('#change-user').addEventListener('click', () => {
+        app.selected = null;
+        pin = '';
+        pinZone.innerHTML = '';
+        list.querySelectorAll('.user-option').forEach((b) => b.classList.remove('selected'));
+        msg.textContent = '';
+      });
+      pinZone.querySelectorAll('[data-k]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const k = b.dataset.k;
+          if (errorState && k !== 'ok') {
+            errorState = false;
+            pin = '';
+            updateDots();
+          }
+          if (k === 'del') { pin = pin.slice(0, -1); updateDots(); return; }
+          if (k === 'ok') { submit(); return; }
+          if (pin.length < 8) { pin += k; updateDots(); scheduleAutoSubmit(); }
+        });
+      });
+      document.addEventListener('keydown', keyHandler);
+      updateDots();
+    }
+
+    /* Laisse le temps de saisir un 5e/6e chiffre avant d'envoyer */
+    let autoTimer = null;
+    function scheduleAutoSubmit() {
+      clearTimeout(autoTimer);
+      if (pin.length < 4) return;
+      autoTimer = setTimeout(() => { if (pin.length >= 4) submit(); }, 750);
+    }
+
+    function updateDots() {
+      const dotsBox = pinZone.querySelector('#pin-dots');
+      if (!dotsBox) return;
+      const n = Math.max(4, Math.min(pin.length, 8));
+      if (dotsBox.children.length !== n) {
+        dotsBox.innerHTML = Array.from({ length: n }, () => '<span class="pin-dot"></span>').join('');
+      }
+      [...dotsBox.children].forEach((d, i) => {
+        d.classList.toggle('on', i < pin.length);
+        d.classList.toggle('err', errorState);
+      });
+    }
+
+    function keyHandler(e) {
+      if (!app.selected) return;
+      if (/^[0-9]$/.test(e.key)) {
+        if (errorState) { errorState = false; pin = ''; }
+        if (pin.length < 8) pin += e.key;
+        updateDots();
+        scheduleAutoSubmit();
+      } else if (e.key === 'Backspace') {
+        pin = pin.slice(0, -1);
+        clearTimeout(autoTimer);
+        updateDots();
+      } else if (e.key === 'Enter') {
+        clearTimeout(autoTimer);
+        submit();
+      }
+    }
+
+    let busy = false;
+    async function submit() {
+      if (!app.selected || busy || pin.length < 4) return;
+      busy = true;
+      msg.innerHTML = '<span class="muted">Connexion…</span>';
+      try {
+        const data = await api.post('/api/auth/login', { name: app.selected.name, pin });
+        setToken(data.token);
+        state.user = data.user;
+        document.removeEventListener('keydown', keyHandler);
+        toast(`Bienvenue ${data.user.name} !`, { type: 'success' });
+        onDone();
+      } catch (err) {
+        errorState = true;
+        pin = '';
+        updateDots();
+        msg.innerHTML = `<span style="color:var(--red-500);font-weight:600">${esc(err.message)}</span>`;
+      } finally {
+        busy = false;
+      }
+    }
+
+    await loadUsers();
+  }
+
+  /* ------------------------- Configuration --------------------- */
+  function renderSetup(status) {
+    root.innerHTML = `<div class="auth-wrap">${SIDE}
+      <div class="auth-panel">
+        <div class="auth-card">
+          <span class="pill pill-success" style="margin-bottom:12px">Première utilisation</span>
+          <h2 style="font-size:1.4rem;margin-bottom:4px">Créons votre commerce</h2>
+          <p class="muted small" style="margin-bottom:18px">Ces informations apparaissent sur vos reçus. Vous pourrez les modifier plus tard.</p>
+          <form id="setup-form">
+            <div class="field">
+              <label>Nom de la boutique / du commerce</label>
+              <input class="input" name="businessName" required placeholder="Ex : Boutique Awa" value="${esc(status.businessName || '')}" />
+            </div>
+            <div class="field">
+              <label>Votre nom (propriétaire)</label>
+              <input class="input" name="ownerName" required placeholder="Ex : Awa Traoré" />
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Adresse</label>
+                <input class="input" name="address" placeholder="Ex : Marché de Cocody, Abidjan" />
+              </div>
+              <div class="field">
+                <label>Téléphone</label>
+                <input class="input" name="phone" placeholder="+225 …" />
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label>Monnaie</label>
+                <select class="select" name="currency">
+                  <option value="FCFA" selected>FCFA (XOF/XAF)</option>
+                  <option value="€">Euro (€)</option>
+                  <option value="$">Dollar ($)</option>
+                  <option value="MAD">Dirham (MAD)</option>
+                  <option value="GNF">Franc guinéen (GNF)</option>
+                  <option value="CDF">Franc congolais (CDF)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>Code PIN propriétaire</label>
+                <input class="input" name="pin" type="password" inputmode="numeric" required minlength="4" maxlength="8" placeholder="4 à 8 chiffres" />
+                <span class="help">Sert à annuler une vente ou valider une remise forte.</span>
+              </div>
+            </div>
+            <button class="btn btn-primary btn-lg btn-block" type="submit" style="margin-top:8px">
+              ${icon('check')} Créer mon commerce
+            </button>
+          </form>
+          <p class="small muted" style="margin-top:14px;text-align:center">
+            Astuce : ajoutez l'application à l'écran d'accueil de votre téléphone.
+          </p>
+        </div>
+      </div>
+    </div>`;
+
+    const form = root.querySelector('#setup-form');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector('button[type=submit]');
+      const fd = new FormData(form);
+      btn.disabled = true;
+      btn.textContent = 'Création…';
+      try {
+        const data = await api.post('/api/setup', Object.fromEntries(fd.entries()));
+        setToken(data.token);
+        state.user = data.user;
+        toast('Votre commerce est prêt !', { type: 'success', title: 'Bienvenue' });
+        onDone();
+      } catch (err) {
+        toast(err.message, { type: 'danger' });
+        btn.disabled = false;
+        btn.innerHTML = `${icon('check')} Créer mon commerce`;
+      }
+    });
+  }
+}

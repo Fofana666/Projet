@@ -16,14 +16,14 @@ services:
         value: 20
       - key: NODE_ENV
         value: production
-      # Disque persistant : Render → Disks → Mount path /var/data (1 Go, ~1 $/mois).
-      # Sans disque, les données sont perdues à chaque redéploiement.
+      # Données dans le projet : conservées tant que le service tourne.
+      # ⚠️ Sur l'offre gratuite, Render ne propose PAS de disque : un
+      # redéploiement remet les données à zéro. Pour une vraie boutique :
+      #   - passer le service en Starter (7 $/mois) puis ajouter un disque
+      #     monté sur /var/data et mettre GESTISTOCK_DATA_DIR = /var/data
+      #   - en attendant : Sauvegardes → Exporter avant chaque mise à jour
       - key: GESTISTOCK_DATA_DIR
-        value: /var/data
+        value: /opt/render/project/src/data
       # À renseigner dans Render → Environment (facultatif mais recommandé) :
       #   PUBLIC_URL = https://<votre-service>.onrender.com
       #   OPENAI_API_KEY = sk-...   (assistant IA génératif)
-    disk:
-      name: gestistock-data
-      mountPath: /var/data
-      sizeGB: 1

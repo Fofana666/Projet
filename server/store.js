@@ -122,11 +122,14 @@ export function defaultDb() {
     purchases: [],
     suppliers: [],
     clients: [],
-    expenses: [],
     notifications: [],
     audit: [],
     sessions: [],     // appareils connectés (révocables)
     grants: [],       // déverrouillages propriétaire temporaires
+    cashSessions: [], // sessions de caisse (ouverture / clôture / écart)
+    stockCounts: [],  // inventaires physiques
+    promotions: [],   // remises automatiques
+    expenses: [],     // dépenses (créées ici pour éviter tout doublon)
   };
 }
 
@@ -191,7 +194,7 @@ export function load() {
     db.settings = { ...defaultSettings(), ...db.settings };
     for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
       'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit',
-      'sessions', 'grants']) {
+      'sessions', 'grants', 'cashSessions', 'stockCounts', 'promotions', 'expenses']) {
       if (!Array.isArray(db[k])) db[k] = [];
     }
     migrate(db);

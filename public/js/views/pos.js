@@ -7,6 +7,8 @@ import {
 export async function renderPos(root, ctx) {
   let products = [];
   let clients = [];
+  let redeemPoints = 0;      // points de fidélité utilisés sur ce ticket
+  let loyaltyCfg = null;
   const cart = new Map(); // productId -> { product, qty, price }
   let discount = 0;
   let paymentMethod = 'espèces';
@@ -23,6 +25,10 @@ export async function renderPos(root, ctx) {
 
   try {
     [products, clients] = await Promise.all([loadProducts(), loadClients()]);
+    try {
+      const ly = await api.get('/api/loyalty');
+      loyaltyCfg = { enabled: !!ly.enabled, pointValue: Number(ly.pointValue || 5), minRedeem: Number(ly.minRedeem || 20), pointPerAmount: Number(ly.pointPerAmount || 1000) };
+    } catch { loyaltyCfg = null; }
   } catch (err) {
     root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
     return;
@@ -200,7 +206,8 @@ export async function renderPos(root, ctx) {
     const disc = Math.min(discount, subtotal);
     const taxRate = Number(state.settings.taxRate || 0);
     const tax = Math.round((subtotal - disc) * (taxRate / 100));
-    return { subtotal, discount: disc, tax, total: subtotal - disc + tax };
+    const loyaltyValue = Math.min(loyaltyCfg ? redeemPoints * loyaltyCfg.pointValue : 0, subtotal - disc + tax);
+    return { subtotal, discount: disc, tax, loyaltyValue, total: subtotal - disc + tax - loyaltyValue };
   }
 
   function renderCart() {
@@ -228,6 +235,7 @@ export async function renderPos(root, ctx) {
       <div class="total-line"><span>Sous-total</span><span>${money(t.subtotal)}</span></div>
       ${t.discount > 0 ? `<div class="total-line" style="color:var(--red-500)"><span>Remise</span><span>− ${money(t.discount)}</span></div>` : ''}
       ${taxRate > 0 ? `<div class="total-line"><span>TVA (${taxRate}%)</span><span>${money(t.tax)}</span></div>` : ''}
+      ${t.loyaltyValue > 0 ? `<div class="total-line" style="color:var(--brand-600)"><span>⭐ Points fidélité</span><span>− ${money(t.loyaltyValue)}</span></div>` : ''}
       <div class="total-line big"><span>Total</span><span>${money(t.total)}</span></div>`;
 
     renderFoot(t);
@@ -245,7 +253,17 @@ export async function renderPos(root, ctx) {
       <div class="row" style="gap:6px">
         <button class="btn btn-sm" style="flex:1" id="discount-btn">🏷️ Remise</button>
         <button class="btn btn-sm" style="flex:1" id="client-btn">👤 Client</button>
+        ${loyaltyCfg?.enabled && selectedClientId ? '<button class="btn btn-sm" id="loyalty-btn" style="flex:1">⭐ Points</button>' : ''}
       </div>
+      ${selectedClientId ? (() => {
+    const c = clients.find((x) => x.id === selectedClientId);
+    if (!c) return '';
+    return `<div class="loyalty-chip">
+        <span>👤 <strong>${esc(c.name)}</strong>${c.debt > 0 ? ` · dette ${money(c.debt)}` : ''}</span>
+        ${loyaltyCfg?.enabled ? `<span class="pill ${redeemPoints ? 'pill-success' : ''}">
+          ⭐ ${num(c.points || 0)} pt${(c.points || 0) > 1 ? 's' : ''}${redeemPoints ? ` · −${redeemPoints} utilisés` : ''}</span>` : ''}
+      </div>`;
+  })() : ''}
       <div class="segmented" style="display:grid;grid-template-columns:repeat(2,1fr);gap:4px;width:100%">
         ${methods.map(([val, label]) => `<button data-pay="${val}" class="${paymentMethod === val ? 'active' : ''}" style="font-size:.78rem;padding:7px 4px">${label}</button>`).join('')}
       </div>
@@ -282,6 +300,7 @@ export async function renderPos(root, ctx) {
       });
     });
     cartFoot.querySelector('#discount-btn')?.addEventListener('click', openDiscount);
+    cartFoot.querySelector('#loyalty-btn')?.addEventListener('click', useLoyaltyPoints);
     cartFoot.querySelector('#client-btn')?.addEventListener('click', openClientPick);
     cartFoot.querySelector('#checkout-btn')?.addEventListener('click', checkout);
     const paidEl = cartFoot.querySelector('#paid-input');
@@ -303,6 +322,53 @@ export async function renderPos(root, ctx) {
         return;
       }
       selectedClientId = e.target.value;
+      redeemPoints = 0;
+      renderCart();
+    });
+  }
+
+  /* ------------------- Points de fidélité en caisse -------------- */
+  function useLoyaltyPoints() {
+    const c = clients.find((x) => x.id === selectedClientId);
+    if (!c) return;
+    const t = totals();
+    const pts = Number(c.points || 0);
+    const min = loyaltyCfg?.minRedeem || 20;
+    const value = loyaltyCfg?.pointValue || 5;
+    if (pts < min) {
+      toast(`${c.name} a ${num(pts)} point(s) : il en faut ${min} pour une remise.`, { type: 'info' });
+      return;
+    }
+    const maxUsable = Math.min(pts, Math.floor(t.total / value));
+    const m = openModal({
+      title: 'Points de fidélité',
+      narrow: true,
+      body: `<div class="insight success"><span class="ii">⭐</span><div>
+          <strong>${esc(c.name)}</strong> possède <strong>${num(pts)} point(s)</strong>
+          (${money(pts * value)}). Total du panier : <strong>${money(t.total)}</strong>.</div></div>
+        <div class="field" style="margin-top:12px"><label>Points à utiliser</label>
+          <input class="input" id="ly-pts" type="number" min="0" max="${maxUsable}" step="1" value="${Math.min(maxUsable, pts)}" />
+          <div class="hint">Remise correspondante : <strong id="ly-val">${money(Math.min(maxUsable, pts) * value)}</strong></div>
+        </div>`,
+      footer: `<button class="btn" data-cancel>Annuler</button>
+        <button class="btn" data-zero>Aucun point</button>
+        <button class="btn btn-primary" data-ok>Appliquer</button>`,
+    });
+    const input = m.overlay.querySelector('#ly-pts');
+    const val = m.overlay.querySelector('#ly-val');
+    input.addEventListener('input', () => {
+      val.textContent = money(Number(input.value || 0) * value);
+    });
+    m.overlay.querySelector('[data-cancel]').addEventListener('click', () => m.close());
+    m.overlay.querySelector('[data-zero]').addEventListener('click', () => {
+      redeemPoints = 0; m.close(); renderCart();
+    });
+    m.overlay.querySelector('[data-ok]').addEventListener('click', () => {
+      const n = Math.max(0, Math.min(maxUsable, Number(input.value || 0)));
+      redeemPoints = n;
+      m.close();
+      renderCart();
+      if (n) toast(`${n} point(s) appliqués : ${money(n * value)} de remise`, { type: 'success' });
     });
   }
 
@@ -374,6 +440,7 @@ export async function renderPos(root, ctx) {
     });
     m.overlay.querySelector('[data-save]').addEventListener('click', () => {
       selectedClientId = m.overlay.querySelector('#pick-client').value;
+      redeemPoints = 0;
       m.close();
       renderCart();
     });
@@ -399,12 +466,14 @@ export async function renderPos(root, ctx) {
         paymentMethod: isCredit ? 'crédit' : paymentMethod,
         paid: Math.min(paid, t.total),
         clientId: selectedClientId,
+        redeemPoints: redeemPoints || undefined,
       });
       lastReceipt = res;
       cart.clear();
       discount = 0;
       paidInput = '';
       selectedClientId = '';
+      redeemPoints = 0;
       paymentMethod = 'espèces';
       products = await loadProducts();
       clients = await loadClients();

@@ -16,6 +16,12 @@ import { renderReports } from './views/reports.js';
 import { renderSettings } from './views/settings.js';
 import { renderAI } from './views/ai.js';
 import { renderSecurity } from './views/security.js';
+import { renderFinance } from './views/finance.js';
+import { renderCashSessions } from './views/cash.js';
+import { renderLoyalty } from './views/loyalty.js';
+import { renderStockCount } from './views/stockcount.js';
+import { renderPromotions } from './views/promotions.js';
+import { renderExpenses } from './views/expenses.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
@@ -24,10 +30,16 @@ const VIEWS = {
   dashboard: { label: 'Tableau de bord', short: 'Accueil', icon: 'dashboard', perm: 'reports.view', render: renderDashboard, group: 'Pilotage' },
   pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: 'Vente' },
   sales: { label: 'Ventes', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSales, group: 'Vente' },
+  cash: { label: 'Caisse du jour', short: 'Caisse journée', icon: 'wallet', perm: 'pos.use', render: renderCashSessions, group: 'Vente' },
+  promotions: { label: 'Promotions', short: 'Promos', icon: 'tag', perm: 'sales.view.own', render: renderPromotions, group: 'Vente' },
   products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: 'Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: 'Stock' },
+  stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: 'Stock' },
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: 'Relations' },
+  loyalty: { label: 'Fidélité', short: 'Fidélité', icon: 'spark', perm: 'clients.manage', render: renderLoyalty, group: 'Relations' },
   notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: 'Pilotage' },
+  finance: { label: 'Finance & marges', short: 'Finance', icon: 'chart', perm: 'reports.view', render: renderFinance, group: 'Pilotage' },
+  expenses: { label: 'Dépenses', short: 'Dépenses', icon: 'bill', perm: 'reports.view', render: renderExpenses, group: 'Pilotage' },
   reports: { label: 'Rapports', short: 'Rapports', icon: 'chart', perm: 'reports.view', render: renderReports, group: 'Pilotage' },
   ai: { label: 'Intelligence', short: 'IA', icon: 'spark', perm: null, render: renderAI, group: 'Pilotage' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: 'Système' },

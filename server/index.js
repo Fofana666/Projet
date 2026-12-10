@@ -32,6 +32,7 @@ import {
   buildBriefing, answerQuestion, askGenerative, forecastDemand,
 } from './ai.js';
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
+import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
   computeStockValue, alertProducts, sameDay, startOfDay, thresholdOf,
@@ -93,6 +94,16 @@ app.post('/api/whatsapp/webhook',
     }
     res.sendStatus(200);
   });
+
+/* Réglages/tables du pack commerce : appliqués dès la première requête,
+   afin que les expressions régulières de route restent en fin de fichier. */
+app.use((req, res, next) => {
+  if (!app.locals.commerceReady) {
+    try { migrationCommerce(getDb()); save(); } catch (e) { console.error('Migration commerce :', e.message); }
+    app.locals.commerceReady = true;
+  }
+  next();
+});
 
 app.use(express.json({ limit: '12mb' }));
 
@@ -1308,14 +1319,25 @@ function buildSaleItems(rawItems) {
     if (!p || p.active === false) fail(400, `Produit introuvable : ${raw.name || raw.productId}`);
     const qty = Number(raw.qty);
     if (!(qty > 0)) fail(400, `Quantité invalide pour ${p.name}`);
-    const price = raw.price !== undefined ? Number(raw.price) : Number(p.price || 0);
-    if (!(price >= 0)) fail(400, `Prix invalide pour ${p.name}`);
+    const listed = raw.price !== undefined ? Number(raw.price) : Number(p.price || 0);
+    if (!(listed >= 0)) fail(400, `Prix invalide pour ${p.name}`);
+    /* Promotion active : elle s'applique automatiquement (sauf prix forcé
+       par un responsable), et le ticket indique l'économie réalisée. */
+    const promo = promoForProduct(p, db);
+    let price = listed;
+    let promoLabel = '';
+    if (promo && raw.price === undefined) {
+      price = promo.price;
+      promoLabel = promo.label;
+    }
     items.push({
       productId: p.id,
       name: p.name,
       qty,
       price,
       cost: Number(p.cost || 0),
+      promoLabel,
+      saved: promoLabel ? Math.round((listed - price) * qty) : 0,
       lineTotal: Math.round(qty * price),
     });
   }
@@ -1385,12 +1407,37 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
     paymentMethod,
     clientId,
     clientName: db.clients.find((c) => c.id === clientId)?.name || '',
+    clientPhone: db.clients.find((c) => c.id === clientId)?.phone || '',
     cashierId: req.user.id,
     cashierName: req.user.name,
     note: String(b.note || ''),
     cancelled: false,
     createdAt: nowISO(),
   };
+  /* --- Fidélité : cumul de points et remise par points ---------------- */
+  const client = clientId ? db.clients.find((c) => c.id === clientId) : null;
+  let loyaltyUsed = 0;
+  if (client && db.settings.loyaltyEnabled) {
+    const redeemPoints = Math.max(0, Number(b.redeemPoints || 0));
+    if (redeemPoints > 0) {
+      const value = Math.round(redeemPoints * Number(db.settings.loyaltyPointValue || 5));
+      if (Number(client.points || 0) < redeemPoints || value > sale.total) {
+        fail(400, 'Points de fidélité insuffisants pour cette remise');
+      }
+      loyaltyUsed = value;
+      client.points = Number(client.points || 0) - redeemPoints;
+      sale.total = Math.max(0, sale.total - value);
+      sale.paid = Math.min(sale.paid, sale.total);
+      sale.change = Math.max(0, sale.paid - sale.total);
+    }
+    const earned = Math.floor(Math.max(0, sale.total) / Math.max(1, Number(db.settings.loyaltyPointPerAmount || 1000)));
+    client.points = Number(client.points || 0) + earned;
+    client.loyaltyJoined = true;
+    client.lastVisitAt = nowISO();
+    sale.loyalty = { earned, used: loyaltyUsed, balance: client.points, tier: tierOf(client.points, db) };
+  }
+  sale.savedByPromo = items.reduce((s2, it) => s2 + Number(it.saved || 0), 0);
+  sale.sessionId = (db.cashSessions || []).find((x) => x.storeId === sale.storeId && x.status === 'open')?.id || '';
   db.sales.unshift(sale);
   audit({
     action: 'sale_create',
@@ -1724,6 +1771,8 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
     label,
     category: String(req.body?.category || 'Divers'),
     amount,
+    paymentMethod: ['espèces', 'mobile money', 'carte', 'banque'].includes(req.body?.paymentMethod)
+      ? req.body.paymentMethod : 'espèces',
     note: String(req.body?.note || ''),
     createdBy: req.user.name,
     createdAt: nowISO(),
@@ -2922,6 +2971,20 @@ function fallbackIcon(name) {
   </svg>`;
 }
 
+/* Pack commerce : fidélité, sessions de caisse, inventaires, promotions,
+   dépenses, reçus publics, statistiques avancées. */
+mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
+
+/* ---------------------- Reçu public (sans connexion) ----------------- */
+/* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne
+   contient que les lignes de la vente, aucun autre accès aux données. */
+app.get('/r/:token', wrap((req, res) => {
+  const db = getDb();
+  const sale = db.sales.find((x) => x.publicToken && x.publicToken === req.params.token);
+  if (!sale) return res.status(404).type('html').send(receiptPage(null, db, 'Reçu introuvable ou expiré'));
+  return res.type('html').send(receiptPage(sale, db));
+}));
+
 const PUBLIC_DIR = path.join(ROOT, 'public');
 
 /* L'application doit pouvoir tourner dans une iframe (aperçus en ligne) :
@@ -2946,8 +3009,13 @@ app.use((err, req, res, next) => {
   if (err?.type === 'entity.too.large') {
     return res.status(413).json({ error: 'Données trop volumineuses' });
   }
-  console.error(err);
-  res.status(500).json({ error: 'Erreur serveur' });
+  /* Les erreurs métier portent un statut (400, 403, 409…) : on le respecte. */
+  const status = Number(err?.status) || 500;
+  if (status >= 500) console.error(err);
+  res.status(status).json({
+    error: status >= 500 ? 'Erreur serveur' : (err?.message || 'Requête refusée'),
+    ...(err?.extra || {}),
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -3049,6 +3117,9 @@ function startHousekeeping() {
   setInterval(tick, 30 * 60 * 1000).unref?.();
 }
 
+/* Nouveaux réglages / tables du pack commerce */
+
+
 /* Nettoyage de sécurité au démarrage (anciennes entrées de journal) */
 try {
   const cleaned = scrubAudit();
@@ -3082,3 +3153,60 @@ app.listen(PORT, HOST, () => {
   startBriefingScheduler();
   startHousekeeping();
 });
+
+/* ------------------------------------------------------------------ */
+/*  Reçu public : page HTML autonome (aucun script, aucune donnée      */
+/*  sensible), partageable par WhatsApp ou imprimable.                 */
+/* ------------------------------------------------------------------ */
+function receiptPage(sale, db, message = '') {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[c]));
+  const money = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} ${esc(db.settings.currency || 'FCFA')}`;
+  const s = db.settings;
+  if (!sale) {
+    return `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Reçu</title><body style="font-family:system-ui;padding:40px;text-align:center;color:#334155">
+      <h2>Reçu</h2><p>${esc(message)}</p></body></html>`;
+  }
+  const rows = (sale.items || []).map((it) => `
+    <tr><td>${esc(it.name)}${it.promoLabel ? ` <span class="promo">promo</span>` : ''}</td>
+    <td class="c">${esc(it.qty)}</td><td class="r">${money(it.lineTotal)}</td></tr>`).join('');
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${esc(s.businessName)} — ${esc(sale.number)}</title>
+  <style>
+    :root{color-scheme:light}
+    body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:18px;background:#f1f5f9;color:#0f172a}
+    .card{max-width:420px;margin:0 auto;background:#fff;border-radius:16px;padding:22px;box-shadow:0 10px 30px rgba(15,23,42,.08)}
+    h1{font-size:18px;margin:0 0 2px} .muted{color:#64748b;font-size:13px;margin:0}
+    table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}
+    td,th{padding:7px 0;border-bottom:1px dashed #e2e8f0;vertical-align:top}
+    th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:#64748b}
+    .c{text-align:center;width:44px} .r{text-align:right;white-space:nowrap}
+    .tot{display:flex;justify-content:space-between;padding:4px 0;font-size:14px}
+    .tot.big{font-size:19px;font-weight:700;border-top:2px solid #0f172a;margin-top:8px;padding-top:10px}
+    .promo{background:#dcfce7;color:#166534;font-size:10px;padding:1px 5px;border-radius:6px;text-transform:uppercase}
+    .badge{display:inline-block;padding:3px 9px;border-radius:999px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600}
+    .cta{margin-top:16px;display:block;text-align:center;background:#0f766e;color:#fff;text-decoration:none;padding:12px;border-radius:10px;font-weight:600}
+    @media print{body{background:#fff;padding:0}.card{box-shadow:none}.cta{display:none}}
+  </style></head><body><div class="card">
+    <h1>${esc(s.businessName)}</h1>
+    <p class="muted">${esc(s.address || '')}${s.phone ? ` · ${esc(s.phone)}` : ''}</p>
+    <p style="margin:14px 0 0"><strong>${esc(sale.number)}</strong> ·
+      <span class="badge">${esc(sale.paymentMethod || 'espèces')}</span></p>
+    <p class="muted">${new Date(sale.createdAt).toLocaleString('fr-FR')} · Vendeur : ${esc(sale.cashierName || '')}</p>
+    <table><thead><tr><th>Article</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <div class="tot"><span>Sous-total</span><span>${money(sale.subtotal)}</span></div>
+    ${sale.discount ? `<div class="tot"><span>Remise</span><span>-${money(sale.discount)}</span></div>` : ''}
+    ${sale.savedByPromo ? `<div class="tot"><span>Économie promotions</span><span>-${money(sale.savedByPromo)}</span></div>` : ''}
+    <div class="tot"><span>Total payé</span><span>${money(sale.paid)}</span></div>
+    <div class="tot big"><span>Total</span><span>${money(sale.total)}</span></div>
+    ${Number(sale.paid) < Number(sale.total) ? `<p class="muted" style="color:#b91c1c">Reste à payer : ${money(Number(sale.total) - Number(sale.paid))}</p>` : ''}
+    ${sale.cancelled ? '<p class="badge" style="background:#fee2e2;color:#991b1b">Vente annulée</p>' : ''}
+    ${sale.loyalty ? `<p class="muted" style="margin-top:12px">Fidélité : +${esc(sale.loyalty.earned)} point(s) · solde ${esc(sale.loyalty.balance)} (${esc(sale.loyalty.tier?.label || '')})</p>` : ''}
+    <p class="muted" style="margin-top:14px;text-align:center">${esc(s.receiptFooter || '')}</p>
+    <a class="cta" href="javascript:window.print()">Imprimer / Enregistrer en PDF</a>
+  </div></body></html>`;
+}

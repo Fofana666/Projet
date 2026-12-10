@@ -34,6 +34,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
 | 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
+| 💼 **Fonctions pro** | **Caisse du jour** avec écart justifié, **finance & marges**, **fidélité** (points et paliers), **inventaire** avec écarts, **promotions automatiques**, **reçu client par WhatsApp**, **dépenses classées**, **import Excel**. Détail : [FONCTIONS.md](FONCTIONS.md). |
 | 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**, avec possibilité de **déverrouillage temporaire** tracé. |
 | 📲 **Installation mobile + ordinateur** | Application installable (PWA) sur Android, iPhone et PC/Mac, avec icône, démarrage plein écran et raccourcis Caisse / Alertes / IA. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
@@ -98,6 +99,9 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 - Le **journal d'audit** (écran Sécurité) conserve les 3 000 dernières opérations, exportable en CSV.
 - La caisse **ne permet jamais** de vendre plus que le stock connu : l'employé ne peut pas
   « contourner » une quantité ; un signalement est envoyé au propriétaire.
+
+> 💼 **Fonctions professionnelles** (caisse du jour, finance, fidélité, inventaire,
+> promotions, reçus WhatsApp) → [FONCTIONS.md](FONCTIONS.md).
 
 > 🫆 **Sécurité** : guide complet des protections (2FA, verrou propriétaire, journal
 > inviolable, note sur 100) → [SECURITE.md](SECURITE.md).
@@ -246,6 +250,7 @@ server/
   ai.js        moteur d'intelligence : prévisions, réappro, anomalies, assistant
   security.js  codes hachés, 2FA (TOTP), sessions, déverrouillage, note de sécurité
   firewall.js  journal chaîné (SHA-256) + pare-feu applicatif
+  commerce.js  fidélité, caisse du jour, inventaire, promotions, import, stats
   audit.js     journal horodaté des corrections (qui, quand, avant → après)
   seed.js      données de démonstration / remise à zéro
 public/

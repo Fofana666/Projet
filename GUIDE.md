@@ -141,6 +141,43 @@ Réglez la **couverture** (nombre de jours de vente à garder d'avance, 14 par d
 **marge de sécurité** (3 jours) dans **Paramètres → Intelligence**. Tout est calculé sur votre
 serveur : **pas d'abonnement, pas besoin d'Internet**.
 
+## 10 bis. La journée type du propriétaire
+
+**Le matin (2 minutes)**
+1. **Vente → Caisse du jour → Ouvrir la caisse** : saisissez le fond de caisse (la monnaie).
+2. **Pilotage → Finance** : coup d'œil au chiffre d'affaires de la veille et à l'heure de pointe.
+
+**Pendant la journée**
+- Les vendeurs encaissent ; pour un client habitué, ils choisissent **👤 Client** avant de
+  payer : les points de fidélité se cumulent tout seuls.
+- Une grosse dépense ? **Pilotage → Dépenses** (loyer, transport, carburant…).
+
+**Le soir (5 minutes)**
+1. **Vente → Caisse du jour → Clôturer** : comptez l'argent, saisissez le total.
+   L'écart s'affiche ; justifiez-le s'il y en a un.
+2. **Pilotage → Finance** : CA du jour, marge, dépenses, résultat.
+3. **Stock → Inventaire** une fois par mois pour vérifier la marchandise.
+
+## 10 ter. Faire revenir ses clients (⭐ fidélité)
+
+1. **Relations → Fidélité → Réglages** : activez le programme.
+2. En caisse, choisissez le client avant d'encaisser : il gagne 1 point par 1 000 FCFA.
+3. Quand il a 20 points (100 FCFA), le vendeur appuie sur **⭐ Points** et applique la remise.
+4. Les meilleurs clients montent **Bronze → Argent → Or → Platine** (motivation à revenir).
+
+## 10 quater. Déstocker et faire du cash (🏷️ promotions)
+
+1. **Pilotage → Finance → Produits qui dorment** : la liste du capital immobilisé.
+2. **Vente → Promotions → Nouvelle promotion** : par exemple −25 % sur ce produit pendant 7 jours.
+3. En caisse, le prix barré s'applique **automatiquement** ; le ticket montre l'économie.
+
+## 10 quinquies. Envoyer un reçu au client (🧾)
+
+**Vente → Ventes → ouvrir la vente → « Envoyer le reçu »** :
+- **WhatsApp** ouvre le message prêt (nom, ticket, total, lien) ;
+- le client voit son ticket dans son navigateur et peut l'enregistrer en PDF ;
+- aucune imprimante nécessaire, et aucune donnée de la boutique n'est exposée.
+
 ## 11 bis. Sécuriser le compte en 5 minutes (🫆)
 Ouvrez **Sécurité** (menu de gauche, groupe Système). Vous verrez une **note sur 100** et la
 liste de ce qu'il reste à faire.

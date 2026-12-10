@@ -204,6 +204,25 @@ svg { flex-shrink: 0; }
   box-shadow: var(--shadow-sm);
 }
 .card-pad { padding: 18px; }
+.segmented { display: inline-flex; background: var(--bg-soft); border-radius: 10px; padding: 3px; gap: 2px; flex-wrap: wrap; }
+.segmented button { border: 0; background: transparent; padding: 7px 13px; border-radius: 8px; font: inherit; font-size: .84rem; font-weight: 600; color: var(--text-mute); cursor: pointer; }
+.segmented button.active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm, 0 1px 2px rgba(15,23,42,.08)); }
+.table-wrap { overflow-x: auto; }
+.table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.table th { text-align: left; font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--text-mute); padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.table td { padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+.table tbody tr:hover { background: var(--bg-soft); }
+.table .r, .table th.r { text-align: right; }
+.spark-wrap { margin-top: 8px; height: 34px; }
+.sparkline { width: 100%; height: 34px; display: block; }
+.tier-bronze { background: #fef3c7; color: #92400e; }
+.tier-argent { background: #e2e8f0; color: #334155; }
+.tier-or { background: #fef08a; color: #854d0e; }
+.tier-platine { background: #e0e7ff; color: #3730a3; }
+[data-theme="dark"] .tier-bronze { background: rgba(245,158,11,.18); color: #fcd34d; }
+[data-theme="dark"] .tier-argent { background: rgba(148,163,184,.2); color: #cbd5e1; }
+[data-theme="dark"] .tier-or { background: rgba(234,179,8,.2); color: #fde047; }
+[data-theme="dark"] .tier-platine { background: rgba(129,140,248,.2); color: #c7d2fe; }
 .card-head {
   display: flex; align-items: center; gap: 10px;
   padding: 15px 18px; border-bottom: 1px solid var(--border);
@@ -706,3 +725,10 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
 .strength-bar { height: 6px; border-radius: 999px; background: var(--bg-soft); overflow: hidden; }
 .strength-bar span { display: block; height: 100%; width: 0; border-radius: 999px; transition: width .2s ease, background .2s ease; }
 .strength-label { font-weight: 600; }
+
+/* Bandeau client + fidélité en caisse */
+.loyalty-chip {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  background: var(--bg-soft); border: 1px dashed var(--line); border-radius: 10px;
+  padding: 7px 10px; font-size: .82rem;
+}

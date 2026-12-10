@@ -218,7 +218,45 @@ export async function renderSales(root, ctx) {
           Règlements partiels : ${s.payments.map((p) => `${money(p.amount)} (${fmtDate(p.at, false)})`).join(' · ')}</div></div>` : ''}`,
       footer: `
         <button class="btn" data-close>Fermer</button>
+        <button class="btn" id="share-receipt">${icon('whatsapp')} Envoyer le reçu</button>
         ${canCancel ? `<button class="btn btn-danger" id="cancel-sale">${icon('x')} Annuler la vente</button>` : ''}`,
+    });
+
+    /* Reçu client : lien public /r/<jeton> — à envoyer par WhatsApp.
+       Aucune donnée sensible : uniquement les lignes du ticket. */
+    m.overlay.querySelector('#share-receipt')?.addEventListener('click', async () => {
+      try {
+        const { url } = await api.post(`/api/sales/${s.id}/share`, {});
+        const full = `${location.origin}${url}`;
+        const msg = `Bonjour${s.clientName ? ` ${s.clientName}` : ''}, voici votre reçu ${s.number} `
+          + `de ${state.settings.businessName || 'la boutique'} : total ${money(s.total)}. ${full}`;
+        const sm = openModal({
+          title: 'Envoyer le reçu au client',
+          narrow: true,
+          body: `
+            <div class="insight success"><span class="ii">🧾</span>
+              <div>Le lien ci-dessous affiche le ticket (aucune donnée de la boutique).</div></div>
+            <div class="field" style="margin-top:12px">
+              <label>Lien du reçu</label>
+              <input class="input" id="rc-link" readonly value="${esc(full)}" />
+            </div>
+            ${s.clientPhone ? `<div class="hint">Téléphone du client : ${esc(s.clientPhone)}</div>`
+    : '<div class="hint">Aucun numéro enregistré pour ce client : copiez le lien et envoyez-le comme vous voulez.</div>'}`,
+          footer: `<button class="btn" data-copy>Copier le lien</button>
+            ${s.clientPhone ? `<a class="btn btn-primary" target="_blank" rel="noopener"
+              href="https://wa.me/${esc(String(s.clientPhone).replace(/[^0-9]/g, ''))}?text=${encodeURIComponent(msg)}">${icon('whatsapp')} WhatsApp</a>` : ''}
+            <a class="btn" target="_blank" rel="noopener" href="${esc(full)}">Ouvrir</a>`,
+        });
+        sm.overlay.querySelector('[data-copy]')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(full);
+            toast('Lien copié', { type: 'success' });
+          } catch {
+            sm.overlay.querySelector('#rc-link').select();
+            toast('Sélectionnez puis copiez le lien', { type: 'info' });
+          }
+        });
+      } catch (err) { toast(err.message, { type: 'danger' }); }
     });
 
     m.overlay.querySelector('#cancel-sale')?.addEventListener('click', async () => {

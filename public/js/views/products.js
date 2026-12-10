@@ -74,7 +74,8 @@ export async function renderProducts(root, ctx) {
           <div class="spacer"></div>
           <button class="btn btn-sm" id="p-export">${icon('download')} Exporter</button>
           ${canManage ? `
-            <button class="btn btn-sm" id="p-inventory">📋 Inventaire</button>
+            <button class="btn btn-sm" id="p-import">${icon('download')} Importer</button>
+            <button class="btn btn-sm" id="p-inventory">📋 Ajuster le stock</button>
             <button class="btn btn-primary btn-sm" id="p-add">${icon('plus')} Nouveau produit</button>` : ''}
         </div>
         <div class="table-wrap" id="p-table"></div>
@@ -562,6 +563,7 @@ export async function renderProducts(root, ctx) {
     renderTable();
   });
   root.querySelector('#p-add')?.addEventListener('click', () => openProductForm());
+  root.querySelector('#p-import')?.addEventListener('click', openImport);
   root.querySelector('#p-inventory')?.addEventListener('click', openInventory);
   root.querySelector('#p-export')?.addEventListener('click', () => {
     const rows = [['Nom', 'SKU', 'Catégorie', 'Prix vente', 'Prix achat', 'Stock', 'Unité', 'Seuil', 'Valeur stock']];
@@ -573,6 +575,60 @@ export async function renderProducts(root, ctx) {
     downloadText(`stock-${new Date().toISOString().slice(0, 10)}.csv`, `\uFEFF${toCSV(rows)}`, 'text/csv;charset=utf-8');
     toast('Export du stock téléchargé', { type: 'success' });
   });
+
+  function openImport() {
+    const m = openModal({
+      title: 'Importer mon catalogue',
+      wide: true,
+      body: `
+        <div class="insight info"><span class="ii">📋</span>
+          <div>Copiez vos lignes depuis <strong>Excel</strong> ou un cahier numérique, puis collez-les ici.
+            Une ligne = un produit : <strong>nom ; prix de vente ; prix d'achat ; stock ; catégorie ; unité</strong>.
+            Les lignes déjà existantes sont signalées, sans rien écraser.</div></div>
+        <div class="field" style="margin-top:12px">
+          <label>Votre liste</label>
+          <textarea class="input" id="imp-text" rows="10" style="font-family:ui-monospace,monospace;font-size:.82rem"
+            placeholder="Savon VIP 250g;600;450;24;Hygiène;pièce
+Sucre 1kg;900;750;12;Épicerie;kg
+Eau minérale 1,5L;500;350;30;Boissons;bouteille"></textarea>
+        </div>
+        <div class="hint">Le séparateur peut être le point-virgule (Excel français), la tabulation (copier-coller)
+          ou la virgule. Les prix et le stock sont facultatifs (0 par défaut) ; le nom est obligatoire.</div>
+        <div id="imp-result"></div>`,
+      footer: `<button class="btn" data-close>Fermer</button>
+        <button class="btn" data-template>Modèle à remplir</button>
+        <button class="btn btn-primary" data-ok>Importer</button>`,
+    });
+    m.overlay.querySelector('[data-close]').addEventListener('click', () => m.close());
+    m.overlay.querySelector('[data-template]').addEventListener('click', () => {
+      downloadText('modele-produits.csv',
+        '\uFEFFNom;Prix vente;Prix achat;Stock;Catégorie;Unité\nSavon VIP 250g;600;450;24;Hygiène;pièce\nSucre 1kg;900;750;12;Épicerie;kg\n',
+        'text/csv;charset=utf-8');
+      toast('Modèle téléchargé : remplissez-le puis recollez les lignes ici', { type: 'info' });
+    });
+    m.overlay.querySelector('[data-ok]').addEventListener('click', async () => {
+      const btn = m.overlay.querySelector('[data-ok]');
+      btn.disabled = true; btn.textContent = 'Import…';
+      try {
+        const res = await api.post('/api/products/import', { text: m.overlay.querySelector('#imp-text').value });
+        m.overlay.querySelector('#imp-result').innerHTML = `<div class="insight success" style="margin-top:12px">
+          <span class="ii">✅</span><div><strong>${res.created} produit(s) importés.</strong>
+          ${res.errors?.length ? `<br/><span class="small">Ignorés : ${esc(res.errors.join(' · '))}</span>` : ''}</div></div>`;
+        btn.textContent = 'Terminer';
+        btn.disabled = false;
+        products = await loadProducts();
+        const archived = await api.get('/api/products?active=0');
+        products = [...products, ...archived.filter((a) => !products.some((p) => p.id === a.id))];
+        state.categories = await api.get('/api/categories');
+        renderTable();
+        btn.onclick = () => { m.close(); };
+        renderTable();
+      } catch (err) {
+        toast(err.message, { type: 'danger' });
+        btn.disabled = false; btn.textContent = 'Importer';
+      }
+    });
+  }
 
   renderTable();
   loadMovements();

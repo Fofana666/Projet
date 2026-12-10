@@ -119,7 +119,11 @@ export async function mountGrowthPanel(container, ctx, { onRefresh } = {}) {
     container.querySelector('#gw-link')?.addEventListener('click', () => copyText(fullUrl(), 'Lien de la boutique copié'));
     container.querySelector('#gw-refresh')?.addEventListener('click', () => { load(); onRefresh?.(); });
     container.querySelector('#gw-poster')?.addEventListener('click', showPoster);
-    container.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { tab = b.dataset.tab; paint(); }));
+    container.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => {
+      campaign.message = container.querySelector('#cp-msg')?.value ?? campaign.message;
+      tab = b.dataset.tab;
+      paint();
+    }));
     container.querySelectorAll('[data-fix]').forEach((b) => b.addEventListener('click', () => fix(b.dataset.fix)));
     paintTab();
   }
@@ -237,6 +241,7 @@ export async function mountGrowthPanel(container, ctx, { onRefresh } = {}) {
     }
     /* Onglet campagne */
     container.querySelectorAll('[data-seg]').forEach((b) => b.addEventListener('click', () => {
+      campaign.message = container.querySelector('#cp-msg')?.value ?? campaign.message;
       campaign.segment = b.dataset.seg;
       paintTab();
     }));
@@ -470,7 +475,7 @@ export async function mountGrowthPanel(container, ctx, { onRefresh } = {}) {
         ${(r.recent || []).length ? `<div class="card card-pad">
           <h3 style="margin:0 0 8px;font-size:.95rem">Derniers parrainages réussis</h3>
           <div class="stack" style="gap:6px">
-            ${r.recent.map((x) => `<div class="row" style="gap:8px;align-items:center" class="small">
+            ${r.recent.map((x) => `<div class="row" style="gap:8px;align-items:center">
               <span>🎉</span><div style="flex:1" class="small"><strong>${esc(x.referrerName || '')}</strong> a amené ${esc(x.phone || '')}
                 <span class="muted">· ${fmtDate(x.createdAt)}</span></div>
               <span class="pill pill-success">+${num(x.reward)} pts</span></div>`).join('')}

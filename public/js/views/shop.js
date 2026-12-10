@@ -2,6 +2,7 @@ import { api, state } from '../api.js';
 import {
   icon, money, num, esc, toast, emptyState, openModal, fmtDate, timeAgo,
 } from '../ui.js';
+import { mountGrowthPanel } from './growth.js';
 
 /* ==================================================================
    Boutique en ligne : une adresse publique à partager sur WhatsApp,
@@ -18,6 +19,7 @@ export async function renderShop(root, ctx) {
     try {
       data = await api.get('/api/shop/settings');
       paint();
+      mountGrowth();
     } catch (err) {
       root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
     }
@@ -103,6 +105,10 @@ export async function renderShop(root, ctx) {
           </div>
         </div>
 
+        <div class="card card-pad" id="sh-growth" style="padding:0;border:0;background:transparent">
+          <div class="center"><div class="spinner"></div></div>
+        </div>
+
         <div class="grid-2">
           <div class="card card-pad">
             <h3 style="margin:0 0 8px;font-size:.95rem">${icon('spark')} Comment en tirer profit</h3>
@@ -140,6 +146,19 @@ export async function renderShop(root, ctx) {
     const search = root.querySelector('#sh-search');
     search?.addEventListener('input', () => { query = search.value; paint(); root.querySelector('#sh-search')?.focus(); });
     root.querySelectorAll('[data-order]').forEach((b) => b.addEventListener('click', () => manage(b.dataset.order)));
+
+  }
+
+  /* Bloc « Faire connaître ma boutique » : visibilité, campagnes, parrainage.
+     Monté après le rendu pour ne pas bloquer l'écran si l'appel échoue. */
+  async function mountGrowth() {
+    const host = root.querySelector('#sh-growth');
+    if (!host) return;
+    try {
+      await mountGrowthPanel(host, ctx, { onRefresh: load });
+    } catch (err) {
+      host.innerHTML = `<div class="insight warning">${esc(err.message)}</div>`;
+    }
   }
 
   function settingsModal() {

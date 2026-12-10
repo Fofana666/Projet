@@ -35,6 +35,7 @@ import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
 import { mountStorefront } from './storefront.js';
+import { mountGrowth } from './growth.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
   computeStockValue, alertProducts, sameDay, startOfDay, thresholdOf,
@@ -2996,6 +2997,7 @@ mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
 mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore });
 /* Boutique en ligne publique + commandes */
 mountStorefront(app, { requireAuth, requirePerm, scopeOf, writeStore });
+mountGrowth(app, { requireAuth, requirePerm, scopeOf, writeStore });
 
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne

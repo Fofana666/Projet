@@ -170,6 +170,53 @@ ponctuelle (avec le code du propriétaire).*
   apparaît dans l'écran avec les boutons **Confirmer / Livrée / Annuler**.
 - Aucune inscription pour le client ; **il ne voit ni vos marges, ni votre stock réel,
   ni vos autres clients**.
+- Pour la visibilité (référencement, affiche QR, campagnes, parrainage) : voir la section **10 bis**.
+
+## 10 bis. 📣 Être vu et trouver des clients (nouveau)
+
+**Menu → Relations → Boutique en ligne → « Faire connaître ma boutique »**
+
+Le but n'est pas seulement d'avoir une page : c'est que **chaque produit publié soit vu**.
+Tout est dans un bloc unique, avec une note de visibilité sur 100 et la liste de ce qui bloque.
+
+**1. Trouvé sur Google (référencement automatique)**
+- Chaque boutique a **son titre, sa description et sa photo d'aperçu** ; chaque produit a
+  **sa propre page** (`/boutique/<boutique>/produit/<article>`) avec son prix, sa
+  disponibilité et ses données structurées (Google affiche prix et stock directement).
+- `sitemap.xml` et `robots.txt` sont générés automatiquement : Google trouve tous les
+  articles sans intervention.
+- L'**adresse publique** (ex. `https://gestistock-ob02.onrender.com`) peut être renseignée
+  en un clic pour que les liens partagés soient toujours corrects.
+
+**2. Aperçu riche au partage**
+- Un lien collé dans **WhatsApp / Facebook** affiche une **grande image avec le nom,
+  le prix et le bouton « Commander »** (balises Open Graph + carte 1200 × 630 générée).
+
+**3. Prêt à publier (textes et affiche)**
+- Quatre **textes prêts à copier** : statut WhatsApp, publication Facebook, SMS groupé,
+  message produit — un clic copie, un clic ouvre WhatsApp.
+- **Affiche QR A4 à imprimer** (vitrine, comptoir, sac) : QR code généré **sans service
+  externe**, avec les articles phares et le numéro WhatsApp.
+- **Un lien par produit**, copiable en un clic, pour l'envoyer avec la photo.
+- Guide **catalogue WhatsApp Business** en 4 étapes.
+- Lien d'**avis Google** proposé au client après sa commande (collecte d'avis = plus de
+  visibilité locale).
+
+**4. Campagnes clients (WhatsApp)**
+- Message groupé aux clients qui ont un numéro, par segment : **tous**, **fidèles (20 pts +)**,
+  **meilleurs clients (Or)**, **absents depuis 30 jours**.
+- Trois modèles prêts, estimation du nombre de destinataires, puis **un bouton WhatsApp par
+  client avec le message prérempli** — l'envoi reste un geste manuel, donc **aucun risque de
+  blocage WhatsApp** et aucun coût.
+
+**5. Parrainage**
+- Chaque client reçoit un **code personnel** ; quand un filleul commande avec ce code,
+  le parrain gagne des points de fidélité (montant réglable) — **une seule fois par filleul**.
+- Tableau des codes, lien de parrainage prêt à envoyer, historique des réussites.
+
+**6. Mesures**
+- Compteur de **vues de la boutique** et **vues par produit**, nombre de commandes en ligne
+  sur 30 jours et montant généré : on voit ce qui marche.
 
 ## 11. 📒 Comptabilité SYSCOHADA & factures (nouveau)
 

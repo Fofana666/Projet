@@ -265,6 +265,14 @@ d'accueil »** pour l'utiliser comme une application.
 
 ---
 
+## 🌍 Voir l'application
+
+| | Lien | À quoi ça sert |
+|---|---|---|
+| **Démo publique** (lecture seule) | <https://fofana666.github.io/Projet/public/demo/> | montrer l'application, sans installation |
+| **Application réelle** | `npm install` puis `npm start` → <http://localhost:3000> | votre boutique : ventes, stock, reçus |
+| **Application réelle en ligne** | voir `MISE-EN-LIGNE.md` | adresse fixe, données conservées |
+
 ## 🧱 Architecture
 
 ```

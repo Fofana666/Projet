@@ -6,7 +6,7 @@ services:
     runtime: node
     plan: free
     region: frankfurt
-    branch: arena/344027a7-projet
+    branch: main
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
@@ -16,12 +16,12 @@ services:
         value: 20
       - key: NODE_ENV
         value: production
-      # Données dans le projet : conservées tant que le service tourne.
-      # ⚠️ Sur l'offre gratuite, Render ne propose PAS de disque : un
-      # redéploiement remet les données à zéro. Pour une vraie boutique :
-      #   - passer le service en Starter (7 $/mois) puis ajouter un disque
-      #     monté sur /var/data et mettre GESTISTOCK_DATA_DIR = /var/data
-      #   - en attendant : Sauvegardes → Exporter avant chaque mise à jour
+      # Données : par défaut dans le projet (conservées tant que le service
+      # tourne). Pour une boutique qui ouvre tous les jours :
+      #   - passer le service en Starter (7 $/mois)
+      #   - ajouter un disque monté sur /var/data
+      #   - remplacer la valeur ci-dessous par /var/data
+      # Voir MISE-EN-LIGNE.md (section A, étape 5).
       - key: GESTISTOCK_DATA_DIR
         value: /opt/render/project/src/data
       # À renseigner dans Render → Environment (facultatif mais recommandé) :

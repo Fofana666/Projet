@@ -7,6 +7,7 @@ import { storage } from './storage.js';
 import { offline, startOfflineSync } from './offline.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
+import { renderLive } from './views/live.js';
 import { renderPos } from './views/pos.js';
 import { renderProducts } from './views/products.js';
 import { renderSales } from './views/sales.js';
@@ -30,6 +31,7 @@ import { renderAccounting } from './views/accounting.js';
 /* ------------------------------------------------------------------ */
 const VIEWS = {
   dashboard: { label: 'Tableau de bord', short: 'Accueil', icon: 'dashboard', perm: 'reports.view', render: renderDashboard, group: '1 · Vue d’ensemble' },
+  live: { label: 'Caisse en direct', short: 'Direct', icon: 'eye', perm: 'reports.view', render: renderLive, group: '1 · Vue d’ensemble' },
   products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: '2 · Stock' },
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
@@ -242,9 +244,10 @@ export function renderShell() {
                 ${icon('home')}<span class="truncate">${esc(currentStoreName())}</span>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
               </button>` : ''}
-            <span class="pill" id="live-pill" title="Connexion temps réel">
-              <span class="dot-live"></span> <span class="hide-mobile">Direct</span>
-            </span>
+            <button class="pill" id="live-pill" title="Voir la caisse en direct, où que vous soyez"
+              style="border:0;cursor:pointer;font:inherit;background:var(--green-50,#ecfdf5);color:var(--green-700,#047857)">
+              <span class="dot-live"></span> <span class="hide-mobile">Caisse en direct</span>
+            </button>
             <button class="btn btn-icon" id="theme-btn" title="Mode sombre / clair">${icon('moon')}</button>
             <button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
               ${icon('bell')}
@@ -288,6 +291,8 @@ export function renderShell() {
   app.querySelector('#new-sale-btn')?.addEventListener('click', () => navigate('pos', { focus: true }));
   app.querySelector('#store-btn')?.addEventListener('click', openStoreSwitcher);
   app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
+  /* Le bandeau « Caisse en direct » reste visible sur tous les écrans. */
+  app.querySelector('#live-pill')?.addEventListener('click', () => navigate('live'));
   app.querySelector('#user-chip')?.addEventListener('click', () => navigate('settings'));
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
 
@@ -429,6 +434,7 @@ export function navigate(key, params = {}) {
     user: state.user,
     setTimer: (fn, ms) => { nav.timer = setInterval(fn, ms); },
     setCleanup: (fn) => { nav.cleanup = fn; },
+    go: (key) => navigate(key),
     setSub: (txt) => { nav.els.sub.textContent = txt; },
     setTitle: (txt) => { nav.els.title.textContent = txt; },
   };
@@ -444,6 +450,7 @@ export function navigate(key, params = {}) {
 function subtitleFor(key) {
   switch (key) {
     case 'pos': return 'Encaissez et le stock se met à jour automatiquement';
+    case 'live': return 'Les ventes du jour, à la seconde, où que vous soyez';
     case 'products': return 'Catalogue, quantités et seuils d’alerte';
     case 'sales': return 'Historique et annulations';
     case 'clients': return 'Crédits en cours et règlements';

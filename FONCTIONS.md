@@ -12,6 +12,29 @@ que les logiciels payants du marché (Kora, Plazza POS, Jookko, Loyverse, Square
 
 ---
 
+## 1 bis. 📡 Caisse en direct — voir les ventes en voyage (nouveau)
+
+**Menu → Vue d'ensemble → Caisse en direct** (ou le bandeau vert « Caisse en direct » en haut de l'écran)
+
+Le propriétaire n'a **pas besoin d'appeler la boutique** : l'écran est mis à jour **tout seul**.
+
+- **Nombre de ventes du jour** et **montant encaissé**, **boutique par boutique** et en total.
+- **État de chaque caisse** : ouverte (avec le nom du caissier et l'heure d'ouverture) ou fermée,
+  et les **espèces qui devraient être dans le tiroir**.
+- **Chaque vente en direct** : numéro, heure, articles, caissier, moyen de paiement, crédit éventuel.
+  Une vente encaissée apparaît **en moins d'une seconde**, avec une notification et un son visuel.
+- **Récapitulatif par moyen de paiement** (espèces, Mobile Money, carte, crédit).
+- **Ce qui se vend maintenant** (top 5 du jour) et **ce qu'il faut racheter** (articles sous le minimum).
+- **Une autre journée** : on choisit une date et on voit son total.
+- **Reçu d'une vente** : bouton pour l'ouvrir ou l'envoyer au client.
+
+**Qui voit quoi** : réservé au **propriétaire** (permission « rapports »). Le caissier et le
+magasinier sont **refusés**. L'écran ne transmet que les ventes des boutiques auxquelles le
+compte a droit, et chaque connexion au flux temps réel exige une **session valide**.
+
+**Si le réseau est faible** (voyage, avion, hôtel) : l'écran se met à jour **toutes les 20 secondes**
+par un simple appel, même si le flux temps réel est coupé.
+
 ## 1. 🏦 Caisse du jour (ouverture / clôture / écart)
 
 **Menu → Vente → Caisse du jour**

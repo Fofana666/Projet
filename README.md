@@ -27,6 +27,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 ### Pour le propriétaire
 | Fonction | Détail |
 |---|---|
+| 📡 **Caisse en direct (à distance)** | Le propriétaire en voyage ouvre **« Caisse en direct »** et voit, **sans appeler personne** : le **nombre de ventes du jour** et l'argent encaissé **boutique par boutique**, l'état de chaque caisse (ouverte/fermée, caissier), et **chaque vente qui s'affiche à la seconde** où le caissier l'encaisse (articles, moyen de paiement, reçu). Détail et sécurité : [FONCTIONS.md](FONCTIONS.md) section 1 bis. |
 | 🔔 **Notifications en direct** | Chaque vente, crédit, dépense, annulation ou rupture de stock arrive instantanément (technologie *Server-Sent Events*, pas besoin de recharger la page). |
 | 💬 **Alertes WhatsApp** | Numéro saisi **à l'installation**. Deux modes : lien `wa.me` (gratuit) ou **API WhatsApp Business (Cloud API)** pour un envoi 100 % automatique — voir [WHATSAPP.md](WHATSAPP.md). |
 | 🖼️ **Alertes détaillées** | Chaque alerte contient **date, heure, boutique, article, quantité, prix unitaire, stock restant ou RUPTURE**, le caissier et la **photo de l'article**. |
@@ -277,6 +278,7 @@ server/
   security.js  codes hachés, 2FA (TOTP), sessions, déverrouillage, note de sécurité
   firewall.js  journal chaîné (SHA-256) + pare-feu applicatif
   commerce.js  fidélité, caisse du jour, inventaire, promotions, import, stats
+  live.js      caisse en direct : ventes du jour par boutique, diffusion SSE
   accounting.js comptabilité SYSCOHADA, factures, TVA, multi-devises
   audit.js     journal horodaté des corrections (qui, quand, avant → après)
   seed.js      données de démonstration / remise à zéro

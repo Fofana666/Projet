@@ -178,6 +178,17 @@ serveur : **pas d'abonnement, pas besoin d'Internet**.
 - le client voit son ticket dans son navigateur et peut l'enregistrer en PDF ;
 - aucune imprimante nécessaire, et aucune donnée de la boutique n'est exposée.
 
+## 10 sexies bis. Suivre la caisse depuis l'étranger (📡)
+
+1. Connectez-vous avec **votre compte propriétaire** (pas celui du caissier).
+2. Touchez le bandeau vert **« Caisse en direct »** en haut, ou **Vue d'ensemble → Caisse en direct**.
+3. Vous voyez immédiatement : **ventes du jour**, **argent encaissé**, **caisses ouvertes**.
+4. Laissez l'écran ouvert : chaque vente du caissier **s'affiche toute seule**, avec les articles
+   et le moyen de paiement. Vous pouvez ouvrir le **reçu** d'une vente.
+5. Pour changer de boutique, utilisez le menu déroulant ; pour voir une autre date, choisissez
+   le jour en bas de l'écran.
+6. Réseau faible à l'hôtel ? L'écran se rafraîchit quand même toutes les 20 secondes.
+
 ## 10 sexies. Vendre sans réseau (📴)
 
 1. Si la connexion tombe, **continuez à vendre** : un bandeau orange apparaît,

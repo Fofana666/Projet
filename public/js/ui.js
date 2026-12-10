@@ -43,6 +43,7 @@ const P = {
   phoneDown: '<rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 18h.01"/>',
   desktop: '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/>',
   lock: '<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  eye: '<path d="M1.5 12S5 5.5 12 5.5 22.5 12 22.5 12 19 18.5 12 18.5 1.5 12 1.5 12z"/><circle cx="12" cy="12" r="3.2"/>',
   key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3l2 2-1.5 1.5L22 8l-2 2-1.5-1.5L17 10l1.5 1.5"/>',
 };
 

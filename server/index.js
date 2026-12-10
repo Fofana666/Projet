@@ -32,6 +32,7 @@ import {
   buildBriefing, answerQuestion, askGenerative, forecastDemand,
 } from './ai.js';
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
+import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './live.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
 import {
@@ -1570,6 +1571,10 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
     });
   }
 
+  /* Caisse en direct : les écrans du propriétaire (même à l'étranger)
+     reçoivent la vente à la seconde où elle est encaissée. */
+  broadcastSale(db, sale);
+
   res.status(201).json({
     sale,
     items,
@@ -1673,6 +1678,7 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
       ],
     },
   });
+  broadcastCancelled(db, sale);
   res.json({ ok: true, sale });
 }));
 
@@ -2998,6 +3004,9 @@ function fallbackIcon(name) {
 mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
 /* Comptabilité SYSCOHADA, factures, multi-devises */
 mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore });
+
+/* Caisse en direct : ventes du jour, boutique par boutique */
+mountLive(app, { requireAuth, requirePerm, storesOf });
 
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne

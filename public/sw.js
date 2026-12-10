@@ -3,7 +3,7 @@
    Coquille de l'application hors ligne + démarrage rapide.
    Les appels /api/* ne sont JAMAIS mis en cache (données en direct).
    ================================================================= */
-const VERSION = 'gestistock-v1.7.0';
+const VERSION = 'gestistock-v1.8.0';
 const SHELL = [
   '/',
   '/index.html',
@@ -15,6 +15,7 @@ const SHELL = [
   '/js/storage.js',
   '/js/views/auth.js',
   '/js/views/dashboard.js',
+  '/js/views/live.js',
   '/js/views/pos.js',
   '/js/views/products.js',
   '/js/views/sales.js',

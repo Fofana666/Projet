@@ -6,6 +6,7 @@
 import express from 'express';
 import crypto from 'node:crypto';
 import { getDb, save, uid, nowISO } from './store.js';
+import { broadcastCash } from './live.js';
 import { hashPin, verifyPin, can } from './auth.js';
 import { audit } from './audit.js';
 
@@ -304,6 +305,9 @@ export function mountCommerce(app, { requireAuth, requirePerm, writeStore, scope
     save({ immediate: true });
     audit({ action: 'cash_open', actor: req.user, storeId: store.id, target: session.id,
       label: `Ouverture de caisse (${round(opening)} FCFA)` });
+    broadcastCash('ouverture de caisse', {
+      storeId: store.id, storeName: store.name, by: req.user.name, amount: round(opening),
+    });
     res.status(201).json({ session, totals: sessionTotals(db, session) });
   }));
 
@@ -355,6 +359,10 @@ export function mountCommerce(app, { requireAuth, requirePerm, writeStore, scope
       label: `Clôture de caisse — compté ${counted} FCFA, écart ${difference > 0 ? '+' : ''}${difference}`,
       reason: String(req.body?.justification || ''),
       severity: Math.abs(difference) > 0 ? 'warning' : 'info',
+    });
+    broadcastCash('clôture de caisse', {
+      storeId: store.id, storeName: store.name, by: req.user.name,
+      amount: counted, difference,
     });
     res.json({ session });
   }));

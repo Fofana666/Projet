@@ -4,6 +4,7 @@ import {
 } from './api.js';
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
 import { storage } from './storage.js';
+import { offline, startOfflineSync } from './offline.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderPos } from './views/pos.js';
@@ -22,6 +23,8 @@ import { renderLoyalty } from './views/loyalty.js';
 import { renderStockCount } from './views/stockcount.js';
 import { renderPromotions } from './views/promotions.js';
 import { renderExpenses } from './views/expenses.js';
+import { renderAccounting } from './views/accounting.js';
+import { renderShop } from './views/shop.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
@@ -37,11 +40,13 @@ const VIEWS = {
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: 'Stock' },
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: 'Relations' },
   loyalty: { label: 'Fidélité', short: 'Fidélité', icon: 'spark', perm: 'clients.manage', render: renderLoyalty, group: 'Relations' },
+  shop: { label: 'Boutique en ligne', short: 'Boutique', icon: 'store', perm: 'settings.manage', render: renderShop, group: 'Relations' },
   notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: 'Pilotage' },
   finance: { label: 'Finance & marges', short: 'Finance', icon: 'chart', perm: 'reports.view', render: renderFinance, group: 'Pilotage' },
   expenses: { label: 'Dépenses', short: 'Dépenses', icon: 'bill', perm: 'reports.view', render: renderExpenses, group: 'Pilotage' },
   reports: { label: 'Rapports', short: 'Rapports', icon: 'chart', perm: 'reports.view', render: renderReports, group: 'Pilotage' },
   ai: { label: 'Intelligence', short: 'IA', icon: 'spark', perm: null, render: renderAI, group: 'Pilotage' },
+  accounting: { label: 'Comptabilité & factures', short: 'Compta', icon: 'file', perm: 'reports.view', render: renderAccounting, group: 'Pilotage' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: 'Système' },
   security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: 'Système' },
 };
@@ -108,6 +113,42 @@ setUnauthorizedHandler(() => {
   stopLive();
   renderAuth();
 });
+
+/* ------------------------------------------------------------------ */
+/*  Hors connexion : bandeau + file d'attente des ventes               */
+/* ------------------------------------------------------------------ */
+let netBanner = null;
+function renderNetBanner() {
+  const pending = offline.count();
+  const online = navigator.onLine;
+  if (!netBanner) {
+    netBanner = document.createElement('div');
+    document.body.appendChild(netBanner);
+  }
+  if (online && !pending) { netBanner.className = ''; netBanner.innerHTML = ''; netBanner.hidden = true; return; }
+  netBanner.hidden = false;
+  netBanner.className = `net-banner${online ? ' online' : ''}`;
+  netBanner.innerHTML = online
+    ? `<span>✅ ${pending} vente(s) en attente, envoi en cours…</span>
+       <button id="net-sync">Envoyer maintenant</button>`
+    : `<span>📴 Hors connexion — les ventes sont enregistrées sur l'appareil${pending ? ` (${pending} en attente)` : ''}.</span>
+       ${pending ? '<button id="net-try">Réessayer</button>' : ''}`;
+  netBanner.querySelector('#net-sync')?.addEventListener('click', () => offline.flush().then((n) => {
+    toast(n ? `${n} vente(s) envoyée(s)` : 'Rien à envoyer', { type: n ? 'success' : 'info' });
+    renderNetBanner();
+  }));
+  netBanner.querySelector('#net-try')?.addEventListener('click', () => offline.flush().then(() => renderNetBanner()));
+}
+
+window.addEventListener('online', renderNetBanner);
+window.addEventListener('offline', renderNetBanner);
+window.addEventListener('gestistock:offline', renderNetBanner);
+startOfflineSync((n) => {
+  toast(`${n} vente(s) hors connexion envoyée(s) au serveur`, { type: 'success', title: 'Synchronisé' });
+  renderNetBanner();
+  if (state.user) loadNotifications();
+});
+setTimeout(renderNetBanner, 400);
 
 async function boot() {
   if (!state.token) return renderAuth();

@@ -1,4 +1,5 @@
 import { api, state, loadProducts, loadClients } from '../api.js';
+import { offline } from '../offline.js';
 import {
   icon, money, num, esc, toast, openModal, confirmDialog, emptyState,
   statePill, initials, downloadText, debounce,
@@ -459,15 +460,40 @@ export async function renderPos(root, ctx) {
     busy = true;
     const btn = cartFoot.querySelector('#checkout-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Encaissement…'; }
+    const payload = {
+      items: [...cart.values()].map((l) => ({ productId: l.product.id, qty: l.qty, price: l.price, name: l.product.name })),
+      discount: t.discount,
+      paymentMethod: isCredit ? 'crédit' : paymentMethod,
+      paid: Math.min(paid, t.total),
+      clientId: selectedClientId,
+      clientName: clients.find((c) => c.id === selectedClientId)?.name || '',
+      cashierName: state.user?.name || '',
+      total: t.total,
+      redeemPoints: redeemPoints || undefined,
+      idempotencyKey: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    };
     try {
-      const res = await api.post('/api/sales', {
-        items: [...cart.values()].map((l) => ({ productId: l.product.id, qty: l.qty, price: l.price })),
-        discount: t.discount,
-        paymentMethod: isCredit ? 'crédit' : paymentMethod,
-        paid: Math.min(paid, t.total),
-        clientId: selectedClientId,
-        redeemPoints: redeemPoints || undefined,
-      });
+      let res;
+      try {
+        res = await api.post('/api/sales', payload);
+      } catch (netErr) {
+        if (!offline.isNetworkError(netErr)) throw netErr;
+        /* Pas de réseau : la vente est mise en attente sur l'appareil. */
+        const localSale = offline.enqueue(payload);
+        cart.clear();
+        discount = 0;
+        paidInput = '';
+        selectedClientId = '';
+        redeemPoints = 0;
+        paymentMethod = 'espèces';
+        renderProducts();
+        renderCart();
+        showReceipt({ sale: localSale, offlineSale: true });
+        toast("Pas de réseau : vente enregistrée sur l'appareil, elle partira toute seule.", {
+          type: 'warning', title: 'Vente hors connexion', duration: 6500,
+        });
+        return;
+      }
       lastReceipt = res;
       cart.clear();
       discount = 0;
@@ -499,14 +525,23 @@ export async function renderPos(root, ctx) {
     const s = res.sale;
     const curSym = res.currency || cur();
     const fmt = (n) => `${num(n)} ${curSym}`;
+    /* Vente mise en attente hors connexion : le serveur n'a pas encore
+       attribué de numéro définitif ni de boutique. */
+    const business = res.business || {
+      name: state.settings.businessName || 'Ma boutique',
+      address: state.settings.address || '',
+      phone: state.settings.phone || '',
+    };
+    const offlineReceipt = !!res.offlineSale;
     const m = openModal({
       title: `Reçu ${s.number}`,
       body: `
         <div id="print-area" class="receipt">
           <div class="r-head">
-            <div class="r-title">${esc(res.business.name)}</div>
-            ${res.business.address ? `<div>${esc(res.business.address)}</div>` : ''}
-            ${res.business.phone ? `<div>${esc(res.business.phone)}</div>` : ''}
+            <div class="r-title">${esc(business.name)}</div>
+            ${business.address ? `<div>${esc(business.address)}</div>` : ''}
+            ${business.phone ? `<div>${esc(business.phone)}</div>` : ''}
+            ${offlineReceipt ? '<div class="r-sep"></div><div><strong>⏳ Vente hors connexion</strong> — sera numérotée dès le retour du réseau</div>' : ''}
             <div class="r-sep"></div>
             <div><strong>Reçu ${esc(s.number)}</strong></div>
             <div>${new Date(s.createdAt).toLocaleString('fr-FR')}</div>
@@ -559,9 +594,9 @@ export async function renderPos(root, ctx) {
     m.overlay.querySelector('#print-receipt')?.addEventListener('click', () => window.print());
     m.overlay.querySelector('#dl-receipt')?.addEventListener('click', () => {
       const text = [
-        res.business.name,
-        res.business.address,
-        res.business.phone,
+        business.name,
+        business.address,
+        business.phone,
         '',
         `Reçu ${s.number} — ${new Date(s.createdAt).toLocaleString('fr-FR')}`,
         `Caissier : ${s.cashierName}`,
@@ -574,7 +609,7 @@ export async function renderPos(root, ctx) {
         `Payé (${s.paymentMethod}) : ${s.paid}`,
         s.total - s.paid > 0 ? `Reste : ${s.total - s.paid}` : '',
         '',
-        res.receiptFooter || '',
+        res.receiptFooter || state.settings.receiptFooter || '',
       ].filter(Boolean).join('\n');
       downloadText(`recu-${s.number}.txt`, text, 'text/plain;charset=utf-8');
     });

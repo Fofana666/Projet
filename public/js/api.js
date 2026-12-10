@@ -91,8 +91,19 @@ export async function loadSettings() {
 }
 
 export async function loadProducts() {
-  state.products = await api.get('/api/products');
-  return state.products;
+  try {
+    state.products = await api.get('/api/products');
+    try { (await import('./offline.js')).offline.cacheCatalog(state.products); } catch { /* cache facultatif */ }
+    return state.products;
+  } catch (err) {
+    /* Hors connexion : on sert le dernier catalogue connu. */
+    const { offline } = await import('./offline.js');
+    if (offline.isNetworkError(err)) {
+      const cached = offline.cachedProducts();
+      if (cached.length) { state.products = cached; return cached; }
+    }
+    throw err;
+  }
 }
 
 export async function loadCategories() {
@@ -101,8 +112,18 @@ export async function loadCategories() {
 }
 
 export async function loadClients() {
-  state.clients = await api.get('/api/clients');
-  return state.clients;
+  try {
+    state.clients = await api.get('/api/clients');
+    try { (await import('./offline.js')).offline.cacheCatalog(undefined, state.clients); } catch { /* cache facultatif */ }
+    return state.clients;
+  } catch (err) {
+    const { offline } = await import('./offline.js');
+    if (offline.isNetworkError(err)) {
+      const cached = offline.cachedClients();
+      if (cached.length) { state.clients = cached; return cached; }
+    }
+    throw err;
+  }
 }
 
 export async function loadSuppliers() {

@@ -178,6 +178,32 @@ serveur : **pas d'abonnement, pas besoin d'Internet**.
 - le client voit son ticket dans son navigateur et peut l'enregistrer en PDF ;
 - aucune imprimante nécessaire, et aucune donnée de la boutique n'est exposée.
 
+## 10 sexies. Vendre sans réseau (📴)
+
+1. Si la connexion tombe, **continuez à vendre** : un bandeau orange apparaît,
+   la vente s'enregistre sur l'appareil et le reçu s'affiche.
+2. **Ne fermez pas l'application** : les ventes repartiront toutes seules au retour du réseau.
+3. Vous pouvez forcer l'envoi avec le bouton **« Réessayer »** du bandeau.
+4. Au retour du réseau, un message confirme **« X vente(s) envoyée(s) »**.
+
+## 10 septies. Ouvrir sa boutique en ligne (🏪)
+
+1. **Relations → Boutique en ligne → Réglages** : cochez « Ouvrir la boutique ».
+2. Choisissez l'adresse (`/boutique/ma-boutique`), une phrase d'accueil et une note
+   (horaires, frais de livraison).
+3. **Copier** le lien → collez-le dans votre **statut WhatsApp** ou votre page Facebook.
+4. Les commandes arrivent dans l'écran : **Confirmer → Livrée**, et « Répondre »
+   ouvre WhatsApp avec un message déjà rédigé.
+
+## 10 octies. Facturer un client professionnel (📒)
+
+1. **Pilotage → Comptabilité & factures → Mentions légales** : saisissez votre **IFU**,
+   votre **RCCM** et activez la TVA si vous y êtes assujetti.
+2. Onglet **Factures → Nouvelle facture** : choisissez une vente existante ou saisissez
+   une prestation.
+3. La facture s'ouvre : **imprimer** ou **enregistrer en PDF**, puis l'envoyer au client.
+4. Chaque fin de mois : onglet **Balance → Exporter** donne un fichier CSV à votre comptable.
+
 ## 11 bis. Sécuriser le compte en 5 minutes (🫆)
 Ouvrez **Sécurité** (menu de gauche, groupe Système). Vous verrez une **note sur 100** et la
 liste de ce qu'il reste à faire.

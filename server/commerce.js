@@ -52,6 +52,27 @@ export function migrationCommerce(db) {
     onlineStoreEnabled: false,
     onlineStoreSlug: '',
     onlineStoreIntro: 'Commandez sur WhatsApp, retirez en boutique.',
+    /* Multi-devises : devise principale + devise secondaire (taux manuel).
+       Les montants sont TOUJOURS stockés dans la devise principale. */
+    secondaryCurrency: '',
+    secondaryRate: 0,              // 1 devise principale = X devise secondaire
+    secondaryEnabled: false,
+    /* Comptabilité SYSCOHADA simplifiée */
+    companyTaxId: '',              // IFU / NIF
+    companyRccm: '',               // RCCM
+    vatNumber: '',                 // numéro de TVA
+    vatEnabled: false,
+    vatRate: 18,
+    vatMode: 'exclu',              // exclu = prix HT | inclus = prix TTC
+    invoiceYear: 0,
+    /* Fidélité avancée */
+    loyaltyRedeemOnline: true,
+    loyaltyBirthdayGift: 50,       // points offerts le jour de l'anniversaire
+    /* Crédit : relances automatiques */
+    creditReminderWhatsapp: false,
+    /* Boutique en ligne */
+    onlineStoreActive: false,
+    onlineStoreNote: '',
   };
   for (const [k, v] of Object.entries(defaults)) {
     if (s[k] === undefined) s[k] = v;

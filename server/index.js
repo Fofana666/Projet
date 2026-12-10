@@ -33,6 +33,8 @@ import {
 } from './ai.js';
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
+import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
+import { mountStorefront } from './storefront.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
   computeStockValue, alertProducts, sameDay, startOfDay, thresholdOf,
@@ -1361,6 +1363,15 @@ function stockCheck(items) {
 app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res) => {
   const db = getDb();
   const b = req.body || {};
+  /* Vente rejouée après une coupure réseau : on renvoie la vente déjà
+     enregistrée au lieu de créer un doublon. */
+  const idem = String(b.idempotencyKey || '').slice(0, 60);
+  if (idem) {
+    const existing = db.sales.find((s) => s.idempotencyKey === idem);
+    if (existing) {
+      return res.status(200).json({ sale: { ...existing, ...saleTotals(existing) }, replay: true });
+    }
+  }
   const items = buildSaleItems(b.items);
   stockCheck(items);
   const subtotal = items.reduce((s, it) => s + it.lineTotal, 0);
@@ -1438,6 +1449,9 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
   }
   sale.savedByPromo = items.reduce((s2, it) => s2 + Number(it.saved || 0), 0);
   sale.sessionId = (db.cashSessions || []).find((x) => x.storeId === sale.storeId && x.status === 'open')?.id || '';
+  if (idem) sale.idempotencyKey = idem;
+  if (b.offline) sale.offline = true;
+  if (b.clientCreatedAt) sale.clientCreatedAt = String(b.clientCreatedAt).slice(0, 40);
   db.sales.unshift(sale);
   audit({
     action: 'sale_create',
@@ -1458,6 +1472,8 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
       ref: sale.id,
     });
   }
+  /* Écriture comptable équilibrée (comptabilité SYSCOHADA simplifiée) */
+  try { postSale(db, sale, { vatAmount: vatOf(sale.total, db) }); } catch (e) { console.error('Comptabilité vente :', e.message); }
   save();
 
   const cur = db.settings.currency;
@@ -1689,6 +1705,7 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((r
     createdAt: nowISO(),
   };
   db.purchases.unshift(purchase);
+  try { postPurchase(db, purchase); } catch (e) { console.error('Comptabilité achat :', e.message); }
   for (const it of items) {
     const p = productById(it.productId);
     if (it.unitCost > 0) p.cost = it.unitCost;
@@ -1778,6 +1795,7 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
     createdAt: nowISO(),
   };
   db.expenses.unshift(expense);
+  try { postExpense(db, expense); } catch (e) { console.error('Comptabilité dépense :', e.message); }
   save();
   if (db.settings.notifyOnExpense) {
     notify({
@@ -2974,6 +2992,10 @@ function fallbackIcon(name) {
 /* Pack commerce : fidélité, sessions de caisse, inventaires, promotions,
    dépenses, reçus publics, statistiques avancées. */
 mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
+/* Comptabilité SYSCOHADA, factures, multi-devises */
+mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore });
+/* Boutique en ligne publique + commandes */
+mountStorefront(app, { requireAuth, requirePerm, scopeOf, writeStore });
 
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne

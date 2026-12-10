@@ -141,6 +141,57 @@ ponctuelle (avec le code du propriétaire).*
 
 ---
 
+## 9. 📴 Ventes hors connexion (nouveau)
+
+**Caisse → vendre sans réseau**
+
+- Réseau coupé ? La vente est **enregistrée sur l'appareil** et le reçu s'affiche
+  avec la mention « hors connexion ».
+- Un **bandeau orange** rappelle combien de ventes attendent.
+- Dès le retour du réseau, elles **partent automatiquement** (toutes les 45 s et à
+  la reconnexion). Un bandeau vert confirme l'envoi.
+- **Aucun doublon possible** : chaque vente porte une clé unique ; même renvoyée trois
+  fois, elle n'est comptée qu'une fois (vérifié par test).
+- Le catalogue et les clients sont **mémorisés sur l'appareil** : on peut vendre même
+  après un redémarrage du téléphone.
+
+> Le stock, lui, ne peut être vérifié qu'en ligne : une vente hors ligne est donc
+> **signalée** dans le journal pour un contrôle au retour du réseau.
+
+## 10. 🏪 Boutique en ligne (nouveau)
+
+**Menu → Relations → Boutique en ligne**
+
+- Une **adresse publique** : `/boutique/<votre-nom>` à partager sur WhatsApp,
+  Facebook, ou en QR code.
+- Le client voit les produits **en stock uniquement**, ajoute au panier, laisse
+  **son nom et son numéro**, choisit retrait ou livraison et son moyen de paiement.
+- Vous recevez une **notification**, un **message WhatsApp prêt**, et la commande
+  apparaît dans l'écran avec les boutons **Confirmer / Livrée / Annuler**.
+- Aucune inscription pour le client ; **il ne voit ni vos marges, ni votre stock réel,
+  ni vos autres clients**.
+
+## 11. 📒 Comptabilité SYSCOHADA & factures (nouveau)
+
+**Menu → Pilotage → Comptabilité & factures**
+
+- Chaque **vente, achat et dépense** génère une **écriture équilibrée** (débit = crédit)
+  sur un plan de comptes simplifié (701 ventes, 601 achats, 571 caisse, 521 banque,
+  531 Mobile Money, 411 clients, 443 TVA…).
+- **Balance générale** et **résultat** de l'exercice, export CSV pour le comptable.
+- **Factures pro** : numérotation **continue sans trou** (FA-2026-0001, même après
+  annulation), mentions **IFU / RCCM / n° TVA**, TVA à 18 % (ou autre) **exclue ou incluse**.
+- Facture **imprimable / PDF** par lien, et annulation tracée réservée au propriétaire.
+
+## 12. 💱 Multi-devises (nouveau)
+
+**Comptabilité → Devises**
+
+- Devise principale (FCFA) + **devise secondaire** (EUR, USD…) au taux que vous fixez.
+- Les montants restent **stockés en devise principale** (comptabilité fiable) ; l'équivalent
+  s'affiche sur la **boutique en ligne** et dans les réglages.
+- Utile si une partie de votre clientèle paie en euros ou en dollars.
+
 ## Ce qui existait déjà (rappel)
 
 Caisse tactile, code-barres et photos produit, ventes et annulations contrôlées, achats et
@@ -155,7 +206,7 @@ anomalies), application installable (PWA), sécurité 2FA et journal inviolable.
 | Comptabilité SYSCOHADA complète | hors périmètre : les **exports CSV** permettent de la confier à un comptable |
 | Paiement Mobile Money intégré (API Wave / Orange) | nécessite un **contrat marchand** avec l'opérateur ; le suivi des encaissements Mobile Money est déjà là |
 | Boutique en ligne publique | le **catalogue + WhatsApp** couvre 90 % du besoin ; à étudier si vous le souhaitez |
-| Multi-devises (USD/CDF) | votre activité est en **FCFA** ; le champ devise reste paramétrable |
-| Hors ligne complet | l'application **s'installe** et se recharge hors ligne, mais une vente doit atteindre le serveur (protection anti-double vente) — dites-moi si votre réseau est souvent coupé |
+| Paiement Mobile Money intégré (Wave / Orange / MTN) | **non branché** : cela exige un **contrat marchand** avec l'opérateur (clé API, KYC, compte pro). Dès que vous l'obtenez, l'écran d'encaissement est prêt à recevoir le bouton « Payer par Wave ». En attendant, le suivi des encaissements Mobile Money est complet |
 
-Chaque point ci-dessus peut être ajouté sur demande.
+Tout le reste est désormais **inclus** : hors ligne, boutique en ligne, comptabilité
+SYSCOHADA avec factures pro, multi-devises.

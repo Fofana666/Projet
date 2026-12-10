@@ -3,7 +3,10 @@
 **Lien à ouvrir (après l'activation, 30 secondes, voir plus bas) :**
 <https://fofana666.github.io/Projet/>
 
-## Activer le lien en 2 clics (une seule fois)
+> Le site est statique (fichiers `public/…`, page d'accueil `index.html`).
+> Sur GitHub Pages, l'adresse de la démo est `/public/demo/`.
+
+## Activer le lien en 2 clics (une seule fois) — déjà fait
 
 GitHub doit autoriser la publication du site :
 

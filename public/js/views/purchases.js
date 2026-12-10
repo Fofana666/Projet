@@ -19,6 +19,9 @@ export async function renderPurchases(root, ctx) {
       loadProducts(),
       state.suppliers.length ? Promise.resolve(state.suppliers) : loadSuppliers(),
     ]);
+    if (!state.categories.length) {
+      try { state.categories = await api.get('/api/categories'); } catch { /* facultatif */ }
+    }
   } catch (err) {
     root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
     return;
@@ -179,7 +182,7 @@ export async function renderPurchases(root, ctx) {
         </div>
         <div class="field">
           <label>Ajouter un produit</label>
-          <div class="row" style="gap:6px">
+          <div class="row" id="pu-pick" style="gap:6px">
             <select class="select" id="pu-product" style="flex:1">
               <option value="">— Choisir un produit —</option>
               ${products.filter((p) => p.active !== false).map((p) => `<option value="${esc(p.id)}">${esc(p.name)} (stock ${p.stock})</option>`).join('')}
@@ -188,6 +191,31 @@ export async function renderPurchases(root, ctx) {
             <input class="input" id="pu-cost" inputmode="numeric" placeholder="Prix achat" style="width:110px" />
             <button class="btn btn-primary" id="pu-add">${icon('plus')}</button>
           </div>
+          <button class="btn btn-ghost btn-sm" id="pu-newprod" type="button" style="margin-top:8px;padding-left:0">
+            ➕ Mon fournisseur m’a livré un produit qui n’est pas dans la liste
+          </button>
+        </div>
+        <div id="pu-newprod-zone" hidden>
+          <div class="insight info" style="margin-bottom:10px"><span class="ii">🆕</span>
+            <div>Produit absent du catalogue ? Déclarez-le ici : il sera créé <strong>et</strong> ajouté à cette réception.</div></div>
+          <div class="form-grid">
+            <div class="field"><label>Nom du produit *</label>
+              <input class="input" id="pu-new-name" placeholder="Ex. Lait en poudre 400 g" /></div>
+            <div class="field"><label>Quantité reçue *</label>
+              <input class="input" id="pu-new-qty" inputmode="numeric" placeholder="12" /></div>
+            <div class="field"><label>Prix d’achat unitaire</label>
+              <input class="input" id="pu-new-cost" inputmode="numeric" placeholder="900" /></div>
+            <div class="field"><label>Prix de vente *</label>
+              <input class="input" id="pu-new-price" inputmode="numeric" placeholder="1 200" /></div>
+            <div class="field"><label>Catégorie</label>
+              <select class="select" id="pu-new-cat">
+                <option value="">— Aucune —</option>
+                ${(state.categories || []).map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+              </select></div>
+            <div class="field" style="align-self:end"><label>&nbsp;</label>
+              <button class="btn btn-primary btn-block" id="pu-create" type="button">Ajouter à la réception</button></div>
+          </div>
+          <div id="pu-msg"></div>
         </div>
         <div id="pu-lines" style="margin-top:10px"></div>`,
       footer: `<button class="btn" data-close>Annuler</button>
@@ -219,6 +247,54 @@ export async function renderPurchases(root, ctx) {
       }));
     };
     renderLines();
+
+    /* Marchandise déjà livrée mais pas encore saisie : on peut la déclarer ici.
+       (« Mon fournisseur m'a livré un produit qui n'est pas dans la liste ») */
+    const newProdBox = m.overlay.querySelector('#pu-newprod');
+    const productPicker = m.overlay.querySelector('#pu-pick');
+    newProdBox?.addEventListener('click', () => {
+      const opening = newProdBox.dataset.on !== '1';
+      newProdBox.dataset.on = opening ? '1' : '0';
+      productPicker.hidden = opening;
+      m.overlay.querySelector('#pu-newprod-zone').hidden = !opening;
+      if (opening) m.overlay.querySelector('#pu-new-name')?.focus();
+      m.overlay.querySelector('#pu-newprod').textContent = opening ? '↩️ Revenir à un produit existant' : '➕ Mon fournisseur m’a livré un produit qui n’est pas dans la liste';
+    });
+    m.overlay.querySelector('#pu-create')?.addEventListener('click', async () => {
+      const name = m.overlay.querySelector('#pu-new-name').value.trim();
+      const qty = Number(m.overlay.querySelector('#pu-new-qty').value);
+      const cost = Number(m.overlay.querySelector('#pu-new-cost').value);
+      const price = Number(m.overlay.querySelector('#pu-new-price').value);
+      if (!name) return m.setError('Indiquez le nom du produit livré');
+      if (!(qty > 0)) return m.setError('Indiquez la quantité reçue');
+      if (!(price > 0)) return m.setError('Indiquez le prix de vente (pour la caisse)');
+      const twin = products.find((p) => p.active !== false
+        && p.name.trim().toLowerCase() === name.toLowerCase());
+      if (twin) {
+        return m.setError(`« ${twin.name} » existe déjà (stock ${twin.stock}) : choisissez-le dans la liste des produits.`);
+      }
+      const btn = m.overlay.querySelector('#pu-create');
+      btn.disabled = true;
+      try {
+        const created = await withOwnerPin((pin) => api.post('/api/products', {
+          ownerPin: pin,
+          name, stock: 0, cost: cost > 0 ? cost : 0, price,
+          categoryId: m.overlay.querySelector('#pu-new-cat').value || '',
+        }), { action: 'product_create' });
+        products = await loadProducts();
+        lines.push({ productId: created.id, name: created.name, qty, unitCost: cost > 0 ? cost : 0 });
+        m.overlay.querySelector('#pu-new-name').value = '';
+        m.overlay.querySelector('#pu-new-qty').value = '';
+        m.overlay.querySelector('#pu-new-cost').value = '';
+        m.overlay.querySelector('#pu-new-price').value = '';
+        m.overlay.querySelector('#pu-msg').innerHTML = `<div class="insight success" style="margin-top:8px"><span class="ii">✅</span><div>« ${esc(name)} » ajouté et mis dans la réception. Il sera créé dans le stock à l'enregistrement.</div></div>`;
+        renderLines();
+      } catch (err) {
+        m.setError(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
 
     const prodSel = m.overlay.querySelector('#pu-product');
     prodSel.addEventListener('change', () => {

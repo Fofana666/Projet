@@ -37,6 +37,7 @@ const SHELL = [
   '/js/views/expenses.js',
   '/js/views/accounting.js',
   '/js/views/team.js',
+  '/js/views/live.js',
 ];
 
 self.addEventListener('install', (event) => {

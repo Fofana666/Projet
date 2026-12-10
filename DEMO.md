@@ -1,6 +1,17 @@
 # Voir GestiStock en ligne (démonstration)
 
-**Lien à ouvrir :** <https://fofana666.github.io/Projet/>
+**Lien à ouvrir (après l'activation, 30 secondes, voir plus bas) :**
+<https://fofana666.github.io/Projet/>
+
+## Activer le lien en 2 clics (une seule fois)
+
+GitHub doit autoriser la publication du site :
+
+1. Ouvrir <https://github.com/Fofana666/Projet/settings/pages>
+2. *Source* → **Deploy from a branch** · *Branch* → **main** · *Folder* → **/ (root)**
+3. **Save** — le lien `https://fofana666.github.io/Projet/` est actif au bout d'une minute.
+
+Rien n'est à installer, l'ordinateur peut rester éteint, le lien ne change plus.
 
 Cette adresse ouvre une **démonstration** de GestiStock : de vraies données de
 boutique (Cocody / Yopougon), de vrais écrans, **sans serveur à installer**.
@@ -47,7 +58,7 @@ node tools/demo-snapshot.mjs
 git add public/demo/api.json && git commit -m "demo: mise à jour des données" && git push
 ```
 
-La page est publiée automatiquement par GitHub Pages à chaque envoi sur la branche
+La page est republiée automatiquement par GitHub Pages à chaque envoi sur la branche
 `main` (dossier `public/demo/`). Comptes utilisés par la capture :
 `Awa/1234` (propriétaire), `Adama/5555` (gérant), `Koffi/1111` (caissier),
 `Fatou/2222` (magasinier).

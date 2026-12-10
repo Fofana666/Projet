@@ -14,7 +14,7 @@ import { renderLogin } from '../js/views/auth.js';
 /* ------------------------------------------------------------------ */
 /*  1. Données enregistrées                                            */
 /* ------------------------------------------------------------------ */
-const boot = await fetch('./api.json', { cache: 'no-cache' }).then((r) => r.json());
+import { demoData as boot } from './api-data.js';
 window.__gsCurrency = boot.accounts?.owner?.settings?.currency || 'FCFA';
 
 const ACCOUNTS = [
@@ -108,6 +108,12 @@ function emptyFor(clean) {
   if (EMPTY[clean] !== undefined) return EMPTY[clean];
   if (EMPTY[pathOnly] !== undefined) return EMPTY[pathOnly];
   if (pathOnly.startsWith('/api/cash-sessions')) return { items: [], open: null };
+  /* Filtres exotiques : on sert l'enregistrement le plus proche du même chemin */
+  const near = Object.keys(boot.users[demo.accountKey] || {})
+    .filter((k) => k.split('?')[0] === pathOnly)
+    .sort((a, b) => b.length - a.length)[0];
+  if (near) return boot.users[demo.accountKey][near];
+  if (pathOnly.startsWith('/api/users')) return boot.users.owner?.['/api/users'] || [];
   if (pathOnly.startsWith('/api/sales/')) return { ok: true, demo: true };
   return [];
 }
@@ -308,7 +314,29 @@ function mountBanner() {
 /* ------------------------------------------------------------------ */
 /*  6. Démarrage                                                       */
 /* ------------------------------------------------------------------ */
-setUnauthorizedHandler(() => { setToken(''); renderDemoLogin(); });
+/* En démo, la déconnexion ne doit pas se transformer en erreur d'accès */
+setUnauthorizedHandler(() => {
+  if (state.user) renderDemoLogin();
+  setToken('');
+});
+
+/* Filet de sécurité : si la démo n'a pas démarré, l'expliquer lisiblement */
+setTimeout(() => {
+  if (document.querySelector('.demo-card') || document.querySelector('.shell')) return;
+  const box = document.getElementById('app');
+  if (!box) return;
+  box.innerHTML = `
+    <div class="boot-splash" style="max-width:520px">
+      <div class="boot-logo">📦</div>
+      <div class="boot-title">GestiStock</div>
+      <div class="boot-sub">La démonstration n'a pas pu démarrer sur ce navigateur.</div>
+      <p class="muted" style="font-size:.85rem;line-height:1.55">
+        Ouvrez cette page dans Chrome, Safari ou Firefox récent.
+        Si vous êtes sur un réseau d'entreprise, essayez depuis votre téléphone en 4G.
+      </p>
+      <button class="btn btn-primary" onclick="location.reload()">Réessayer</button>
+    </div>`;
+}, 9000);
 
 /* Déconnexion : on revient au choix des profils (et on vide la démo) */
 window.addEventListener('gestistock:logout', (event) => {

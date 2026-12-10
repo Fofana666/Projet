@@ -19,10 +19,10 @@ const OUT = path.join(ROOT, 'public', 'demo', 'api.json');
 
 /* Comptes de démonstration : nom → code PIN (jamais exposés dans la démo) */
 const ACCOUNTS = [
-  { key: 'owner', name: 'Awa', pin: '1234' },
-  { key: 'gerant', name: 'Adama', pin: '5555' },
-  { key: 'caissier', name: 'Koffi', pin: '1111' },
-  { key: 'magasinier', name: 'Fatou', pin: '2222' },
+  { key: 'owner', name: 'Awa', pin: '1234', label: 'Propriétaire' },
+  { key: 'gerant', name: 'Adama', pin: '5555', label: 'Gérant' },
+  { key: 'caissier', name: 'Koffi', pin: '1111', label: 'Caissier' },
+  { key: 'magasinier', name: 'Fatou', pin: '2222', label: 'Magasinier' },
 ];
 
 const login = async (name, pin) => {
@@ -94,6 +94,8 @@ const ENDPOINTS = [
   '/api/movements?limit=30',
   '/api/backups',
   '/api/audit?limit=40',
+  '/api/security/state',
+  '/api/security/sessions',
   '/api/ai/overview',
   '/api/alerts/status',
   '/api/currency',
@@ -115,11 +117,13 @@ for (const acc of ACCOUNTS) {
     key: acc.key,
     name: session.user.name,
     role: session.user.role,
-    roleLabel: session.user.roleLabel || '',
     stores: session.stores || [],
     store,
+    roleLabel: session.user.roleLabel || '',
     settings: session.settings || {},
   };
+  const me = await get(session.token, '/api/auth/me', store);
+  out.accounts[acc.key].roleLabel = me?.user?.roleLabel || acc.label || session.user.role;
   const dump = {};
   for (const raw of ENDPOINTS) {
     const endpoint = raw.replace('YEAR', year);
@@ -130,10 +134,17 @@ for (const acc of ACCOUNTS) {
     }
   }
   out.users[acc.key] = dump;
-  console.log(`✅ ${acc.name} (${acc.role}) : ${Object.keys(dump).length} réponses`);
+  console.log(`✅ ${acc.name} (${out.accounts[acc.key].roleLabel}) : ${Object.keys(dump).length} réponses`);
 }
 
 fs.mkdirSync(path.dirname(OUT), { recursive: true });
 fs.writeFileSync(OUT, JSON.stringify(out));
+/* Variante importable directement par la démo (aucun fetch : fonctionne sur
+   n'importe quel hébergement statique, même à MIME type incertain). */
+fs.writeFileSync(
+  path.join(path.dirname(OUT), 'api-data.js'),
+  `/* Généré par tools/demo-snapshot.mjs — ne pas éditer à la main. */\n`
+  + `export const demoData = ${JSON.stringify(out)};\n`,
+);
 const size = fs.statSync(OUT).size;
 console.log(`📦 ${path.relative(ROOT, OUT)} — ${(size / 1024).toFixed(0)} Ko`);

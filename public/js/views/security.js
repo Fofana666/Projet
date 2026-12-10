@@ -37,7 +37,16 @@ export async function renderSecurity(root) {
         sec?.isOwner !== false ? api.get('/api/audit?limit=150').catch(() => ({ entries: [], total: 0 })) : { entries: [], total: 0 },
         api.get('/api/security/sessions').catch(() => ({ sessions: [] })),
       ]);
-      sec = stateSec;
+      sec = stateSec || {};
+      /* Réponse incomplète (réseau capricieux, démo publique) : la page
+         s'affiche quand même, au lieu de rester figée sur une erreur. */
+      if (!sec.posture) {
+        sec.posture = {
+          score: 0, grade: '—', checks: [], advice: [],
+          note: 'Le bilan de sécurité n’a pas pu être chargé. Rechargez la page.',
+          counts: {},
+        };
+      }
       auditData = audit;
       sessions = ses.sessions || [];
       settings = state.settings?.businessName ? state.settings : await api.get('/api/settings');

@@ -154,7 +154,8 @@ export function seedDemo({ blank = false } = {}) {
     price,
     cost,
     stock,
-    alertThreshold: null,
+    /* stock minimum : seuil d'alerte propre à l'article */
+    alertThreshold: stock <= 12 ? stock + 3 : 5,   // les articles faibles passent sous le minimum
     supplierId: '',
     active: true,
     createdAt: daysAgo(50 - i),
@@ -181,7 +182,7 @@ export function seedDemo({ blank = false } = {}) {
       categoryId: base?.categoryId || cats[0].id,
       unit,
       price, cost, stock,
-      alertThreshold: null,
+      alertThreshold: stock <= 15 ? stock + 2 : 5,
       supplierId: '',
       active: true,
       createdAt: daysAgo(18 - i),

@@ -288,21 +288,32 @@ les raccourcis **Caisse**, **Alertes** et **IA**.
 > (prix, quantité, vente), le logiciel lui demande **votre code** et enregistre l'opération
 > dans le journal. Sans votre code, rien ne change.
 
-| Action | Propriétaire | Caissier | Magasinier |
-|---|---|---|---|
-| Encaisser | ✅ | ✅ | — |
-| Voir toutes les ventes | ✅ | jour même + les siennes | — |
-| Consulter le stock | ✅ | ✅ | ✅ |
-| **Corriger un produit / un stock** | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
-| Réception de marchandise | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
-| Annuler une vente | ✅ | 🔑 **code propriétaire** | — |
-| Dépense au-dessus du plafond | ✅ | 🔑 **code propriétaire** | — |
-| Petite dépense (sous le plafond) | ✅ | ✅ | — |
-| Rapports & marges | ✅ | ventes du jour | stock |
-| Écran Intelligence | ✅ complet | ruptures / réappro | ruptures / réappro |
-| Clients & crédits | ✅ | ✅ | — |
-| Paramètres, équipe, journal d'audit | ✅ | — | — |
-| Alertes WhatsApp / SMS | ✅ | voir | voir |
+| Action | Propriétaire | Gérant | Caissier | Magasinier |
+|---|---|---|---|---|
+| Encaisser | ✅ | ✅ | ✅ | — |
+| Voir toutes les ventes de **toutes** ses boutiques | ✅ | — | — | — |
+| Voir les ventes de **sa** boutique | ✅ | ✅ | jour même + les siennes | — |
+| **Mes ventes du jour** (compteur dans la caisse) | ✅ | ✅ | ✅ | — |
+| Caisse en direct (à distance) | ✅ | — | — | — |
+| Ventes par caissier (qui a vendu quoi) | ✅ toutes | ✅ sa boutique | — | — |
+| Consulter le stock | ✅ | ✅ | ✅ | ✅ |
+| **Corriger un produit / un stock** | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
+| Réception de marchandise | ✅ direct | 🔑 **code propriétaire** | 🔑 **code propriétaire** | 🔑 **code propriétaire** |
+| Annuler une vente | ✅ | 🔑 **code propriétaire** | 🔑 **code propriétaire** | — |
+| Dépense au-dessus du plafond | ✅ | 🔑 **code propriétaire** | 🔑 **code propriétaire** | — |
+| Petite dépense (sous le plafond) | ✅ | — | ✅ | — |
+| Rapports & marges | ✅ | ventes de sa boutique | ventes du jour | stock |
+| Écran Intelligence | ✅ complet | ruptures / réappro | ruptures / réappro | ruptures / réappro |
+| Clients & crédits | ✅ | ✅ | ✅ | — |
+| Comptabilité, factures, dépenses | ✅ | — | — | — |
+| Paramètres, équipe, journal d'audit | ✅ | — | — | — |
+| Alertes WhatsApp / SMS | ✅ | voir | voir | voir |
+
+**Le gérant** est le profil à créer quand on laisse quelqu'un tenir la boutique :
+il encaisse (comme le caissier) **et** il suit les ventes de sa boutique
+(**Ventes par caissier**, **Mes ventes**), mais il ne voit **ni les marges, ni les
+dépenses, ni la comptabilité, ni les réglages**. Il est rattaché à **une seule**
+boutique, choisie par le propriétaire à la création du compte.
 | Créer / gérer les boutiques | ✅ | — | — |
 | Voir le journal, exporter, restaurer | ✅ | — | — |
 | Modifier les réglages de sécurité | ✅ | — | — |

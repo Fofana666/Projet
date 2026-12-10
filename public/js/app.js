@@ -8,6 +8,7 @@ import { offline, startOfflineSync } from './offline.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderLive } from './views/live.js';
+import { renderTeamSales } from './views/team.js';
 import { renderPos } from './views/pos.js';
 import { renderProducts } from './views/products.js';
 import { renderSales } from './views/sales.js';
@@ -32,6 +33,7 @@ import { renderAccounting } from './views/accounting.js';
 const VIEWS = {
   dashboard: { label: 'Tableau de bord', short: 'Accueil', icon: 'dashboard', perm: 'reports.view', render: renderDashboard, group: '1 · Vue d’ensemble' },
   live: { label: 'Caisse en direct', short: 'Direct', icon: 'eye', perm: 'reports.view', render: renderLive, group: '1 · Vue d’ensemble' },
+  team: { label: 'Ventes par caissier', short: 'Équipe', icon: 'users', perm: 'reports.store', render: renderTeamSales, group: '1 · Vue d’ensemble' },
   products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: '2 · Stock' },
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
@@ -55,6 +57,8 @@ const PERMS = {
   owner: ['*'],
   caissier: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
     'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily'],
+  gerant: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
+    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'reports.store'],
   magasinier: ['products.view', 'stock.view', 'stock.manage',
     'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own'],
 };
@@ -191,7 +195,7 @@ function renderAuth() {
 export function renderShell() {
   const views = visibleViews();
   if (!views.find(([k]) => k === nav.current)) nav.current = views[0]?.[0] || 'settings';
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
   const isOwner = state.user.role === 'owner';
 
   const navGroups = {};
@@ -349,7 +353,7 @@ export async function openStoreSwitcher() {
 /* Menu complet sur téléphone */
 function openMenuSheet() {
   const views = visibleViews();
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
   const m = openModal({
     title: 'Tous les écrans',
     body: `
@@ -451,6 +455,7 @@ function subtitleFor(key) {
   switch (key) {
     case 'pos': return 'Encaissez et le stock se met à jour automatiquement';
     case 'live': return 'Les ventes du jour, à la seconde, où que vous soyez';
+    case 'team': return 'Qui a vendu quoi : le détail par caissier';
     case 'products': return 'Catalogue, quantités et seuils d’alerte';
     case 'sales': return 'Historique et annulations';
     case 'clients': return 'Crédits en cours et règlements';

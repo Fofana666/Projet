@@ -44,7 +44,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 💡 **Conseils automatiques** | « Journée faible », « 3 produits en rupture », « produits invendus depuis 30 jours », « meilleur jour de la semaine »… |
 | 📈 **Rapports** | Chiffre d'affaires, marge brute, dépenses, résultat estimé, performance par caissier, répartition des paiements. |
 | 📝 **Crédits clients** | Ventes à crédit, règlements partiels, fiche client, relances. |
-| 👥 **Équipe** | Création de comptes caissier / magasinier avec code PIN, restrictions par rôle. |
+| 👥 **Équipe** | Comptes **caissier**, **gérant** (encaisse + suit les ventes de sa boutique) et **magasinier**, avec code PIN et restrictions par rôle. Le propriétaire voit **toutes les ventes de toutes ses boutiques**, y compris celles de ses gérants. |
 | 💾 **Sauvegardes** | Sauvegarde manuelle, restauration, export complet des données en JSON. |
 
 ### Pour le caissier
@@ -257,7 +257,9 @@ d'accueil »** pour l'utiliser comme une application.
 - code propriétaire obligatoire pour une forte remise (+ pourcentage max.)
 - impression automatique du reçu
 
-**Équipe** : ajouter / modifier / désactiver / supprimer un membre, changer son PIN.
+**Équipe** : ajouter / modifier / désactiver / supprimer un membre, changer son PIN, choisir son rôle (caissier / **gérant** / magasinier) et la boutique du gérant.
+
+**Ventes du personnel** : chaque vente porte le nom de la personne qui l'a encaissée. Le bandeau « Mes ventes aujourd'hui » (dans la caisse) et l'écran **Ventes par caissier** donnent le nombre de ventes, le montant encaissé et le crédit par personne.
 
 **Données** : sauvegardes, restauration, export JSON.
 

@@ -74,12 +74,23 @@ export const ROLES = {
     perms: ['*', 'stores.manage', 'settings.manage', 'users.manage', 'reports.view'],
   },
   caissier: {
-    label: 'Caissier',
-    description: 'Encaissement, ventes, consultation du stock',
+    label: 'Caissier / gérant',
+    description: 'Encaissement, ventes du jour, consultation du stock',
     perms: [
       'pos.use', 'sales.create', 'sales.view.own',
       'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
       'reports.daily',
+    ],
+  },
+  /* Gérant : tient la caisse ET suit les ventes de sa boutique (hors
+     marges, dépenses, comptabilité et réglages, réservés au propriétaire). */
+  gerant: {
+    label: 'Gérant',
+    description: 'Encaissement + suivi des ventes de sa boutique',
+    perms: [
+      'pos.use', 'sales.create', 'sales.view.own',
+      'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
+      'reports.daily', 'reports.store',
     ],
   },
   magasinier: {

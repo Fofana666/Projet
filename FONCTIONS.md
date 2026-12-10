@@ -12,6 +12,27 @@ que les logiciels payants du marché (Kora, Plazza POS, Jookko, Loyverse, Square
 
 ---
 
+## 1 ter. 👤 Gérant et propriétaire : qui encaisse, qui regarde (nouveau)
+
+| | Propriétaire | Gérant | Caissier |
+|---|---|---|---|
+| Encaisser | ✅ | ✅ | ✅ |
+| Voir les ventes de **sa** boutique | ✅ | ✅ | jour même + les siennes |
+| Voir les ventes de **toutes** les boutiques | ✅ | — | — |
+| **Ventes par caissier** (qui a vendu quoi) | ✅ toutes boutiques | ✅ sa boutique | — |
+| **Mes ventes aujourd'hui** (en caisse) | ✅ | ✅ | ✅ |
+| Marges, dépenses, comptabilité, réglages | ✅ | — | — |
+
+- Nouveau profil **Gérant** : à créer par le propriétaire (Paramètres → Équipe → rôle « Gérant »).
+  Il est rattaché à **une seule boutique** et ne peut encaisser que dans celle-ci.
+- Dans la caisse, un bandeau **« Mes ventes aujourd'hui »** affiche en direct le nombre de ventes
+  et le montant encaissés par la personne connectée, avec le détail de ses tickets.
+- Nouvel écran **Ventes par caissier** (Vue d'ensemble) : ventes, montant, encaissé, crédit et
+  dernière vente **par personne**, sur 1, 7 ou 30 jours, avec le détail des tickets au clic.
+  Le gérant n'y voit que sa boutique ; le propriétaire voit toutes les siennes.
+- Le propriétaire, lui, garde **tous** les accès : caisse en direct, rapports, marges,
+  comptabilité et paramètres.
+
 ## 1 bis. 📡 Caisse en direct — voir les ventes en voyage (nouveau)
 
 **Menu → Vue d'ensemble → Caisse en direct** (ou le bandeau vert « Caisse en direct » en haut de l'écran)

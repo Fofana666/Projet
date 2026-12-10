@@ -886,5 +886,5 @@ const FIELD_LABELS = {
 };
 
 function roleLabel(r) {
-  return { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier', system: 'Système' }[r] || r || '';
+  return { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', system: 'Système' }[r] || r || '';
 }

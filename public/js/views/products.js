@@ -6,7 +6,7 @@ import {
 } from '../ui.js';
 
 export async function renderProducts(root, ctx) {
-  const canManage = state.user.role === 'owner' || state.user.role === 'magasinier';
+  const canManage = ['owner', 'magasinier', 'gerant'].includes(state.user.role) && state.user.role !== 'caissier';
   let products = [];
   let filter = 'all';
   let search = '';

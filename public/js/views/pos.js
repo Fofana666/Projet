@@ -61,6 +61,16 @@ export async function renderPos(root, ctx) {
           </div>
         </div>
 
+        <div id="mine-strip" class="card card-pad" style="padding:10px 14px">
+          <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
+            <span class="small muted">${icon('bill')} Mes ventes aujourd’hui</span>
+            <strong id="mine-count">—</strong>
+            <span class="small" id="mine-revenue"></span>
+            <div class="spacer"></div>
+            <button class="btn btn-sm btn-ghost" id="mine-detail">Voir le détail</button>
+          </div>
+        </div>
+
         <div id="product-area"></div>
       </div>
 
@@ -76,6 +86,46 @@ export async function renderPos(root, ctx) {
         <div class="cart-foot" id="cart-foot"></div>
       </div>
     </div>`;
+
+  /* Mes ventes du jour : le caissier ou le gérant garde son propre compte. */
+  async function refreshMine() {
+    try {
+      const m = await api.get('/api/sales/mine');
+      const c = root.querySelector('#mine-count');
+      const r = root.querySelector('#mine-revenue');
+      if (c) c.textContent = `${num(m.count)} vente${m.count > 1 ? 's' : ''}`;
+      if (r) r.innerHTML = `${money(m.revenue)} encaissés${m.credit ? ` · <span class="muted">crédit ${money(m.credit)}</span>` : ''}`;
+      root.querySelector('#mine-detail')?.addEventListener('click', () => showMine());
+    } catch { /* le bandeau reste discret en cas d'erreur */ }
+  }
+
+  async function showMine() {
+    try {
+      const m = await api.get('/api/sales/mine');
+      const m2 = openModal({
+        title: 'Mes ventes aujourd’hui',
+        wide: true,
+        body: `
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px">
+            <span class="pill">${num(m.count)} vente(s)</span>
+            <span class="pill">${money(m.revenue)}</span>
+            <span class="pill">${num(m.items)} article(s)</span>
+          </div>
+          ${m.sales.length ? `<div class="table-wrap"><table class="table">
+            <thead><tr><th>Reçu</th><th>Heure</th><th>Paiement</th><th class="r">Total</th></tr></thead>
+            <tbody>${m.sales.map((x) => `<tr>
+              <td><strong class="small">${esc(x.number)}</strong></td>
+              <td class="small">${new Date(x.createdAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</td>
+              <td class="small">${esc(x.paymentMethod || '')}</td>
+              <td class="r"><strong>${money(x.total)}</strong></td></tr>`).join('')}</tbody>
+          </table></div>` : '<p class="small muted">Aucune vente pour le moment.</p>'}`,
+        footer: '<button class="btn" data-close>Fermer</button>',
+      });
+      m2.overlay.querySelector('[data-close]').addEventListener('click', () => m2.close());
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  }
+
+  refreshMine();
 
   const searchInput = root.querySelector('#pos-search');
   const productArea = root.querySelector('#product-area');
@@ -506,6 +556,7 @@ export async function renderPos(root, ctx) {
       renderProducts();
       renderCart();
       showReceipt(res);
+      refreshMine();
       toast(`Vente ${res.sale.number} enregistrée — ${money(res.sale.total)}`, { type: 'success' });
     } catch (err) {
       toast(err.message, { type: 'danger', title: 'Vente non enregistrée' });

@@ -1608,15 +1608,6 @@ app.get('/api/sales', requireAuth, wrap((req, res) => {
   res.json(items.slice(0, limit).map((s) => ({ ...s, ...saleTotals(s) })));
 }));
 
-app.get('/api/sales/:id', requireAuth, wrap((req, res) => {
-  const sale = getDb().sales.find((s) => s.id === req.params.id);
-  if (!sale) fail(404, 'Vente introuvable');
-  if (!can(req.user, 'reports.view') && sale.cashierId !== req.user.id) {
-    fail(403, 'Accès non autorisé');
-  }
-  res.json({ ...sale, ...saleTotals(sale) });
-}));
-
 app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
   const db = getDb();
   const sale = db.sales.find((s) => s.id === req.params.id);
@@ -1836,6 +1827,8 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
 /*  Notifications                                                      */
 /* ------------------------------------------------------------------ */
 app.get('/api/notifications', requireAuth, wrap((req, res) => {
+  /* Un gérant ne doit voir que les mouvements de SA boutique : sinon il
+     lirait les ventes des autres points de vente. */
   const db = getDb();
   const limit = Math.min(Number(req.query.limit || 60), 300);
   const unreadOnly = req.query.unread === '1';
@@ -1961,6 +1954,81 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
     store: scope,
     online: onlineCount(),
   });
+}));
+
+/* Mes ventes : chaque caissier/gérant peut vérifier ce qu'il a lui-même
+   encaissé aujourd'hui (jamais les ventes des autres). */
+app.get('/api/sales/mine', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const now = new Date();
+  const rows = db.sales
+    .filter((s) => s.cashierId === req.user.id && !s.cancelled && sameDay(s.createdAt, now))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  res.json({
+    count: rows.length,
+    revenue: rows.reduce((a, s) => a + Number(s.total || 0), 0),
+    collected: rows.reduce((a, s) => a + Number(s.paid || 0), 0),
+    credit: rows.reduce((a, s) => a + saleTotals(s).due, 0),
+    items: rows.reduce((a, s) => a + (s.items || []).reduce((x, it) => x + Number(it.qty || 0), 0), 0),
+    last: rows[0] ? { ...rows[0], ...saleTotals(rows[0]) } : null,
+    sales: rows.slice(0, 50).map((s) => ({ ...s, ...saleTotals(s) })),
+  });
+}));
+
+/* Ventes par encaisseur : le gérant suit son équipe, le propriétaire voit
+   toutes ses boutiques. On ne renvoie que des totaux de vente (jamais les
+   marges ni les dépenses). */
+app.get('/api/sales/by-cashier', requireAuth, wrap((req, res) => {
+  if (!can(req.user, 'reports.store') && !can(req.user, 'reports.view')) {
+    fail(403, 'Accès non autorisé');
+  }
+  const db = getDb();
+  const stores = storesOf(req.user);
+  const scope = scopeOf(req);
+  const only = req.query.store ? [scope] : stores.map((s) => ({ id: s.id, name: s.name }));
+  const allowed = only.filter((s) => s.id);
+  const days = Math.min(31, Math.max(1, Number(req.query.days || 1)));
+  const from = startOfDay(new Date());
+  from.setDate(from.getDate() - (days - 1));
+  const rows = db.sales.filter((s) => !s.cancelled && s.createdAt >= from.toISOString()
+    && allowed.some((st) => st.id === s.storeId));
+  const by = {};
+  for (const s of rows) {
+    const key = `${s.storeId}|${s.cashierName || 'Inconnu'}`;
+    by[key] = by[key] || {
+      storeId: s.storeId,
+      storeName: allowed.find((st) => st.id === s.storeId)?.name || s.storeName || '',
+      cashier: s.cashierName || 'Inconnu',
+      count: 0,
+      revenue: 0,
+      collected: 0,
+      credit: 0,
+      lastAt: '',
+    };
+    by[key].count += 1;
+    by[key].revenue += Number(s.total || 0);
+    by[key].collected += Number(s.paid || 0);
+    by[key].credit += saleTotals(s).due;
+    if (s.createdAt > by[key].lastAt) by[key].lastAt = s.createdAt;
+  }
+  res.json({
+    days,
+    from: from.toISOString(),
+    rows: Object.values(by).sort((a, b) => b.revenue - a.revenue),
+    total: {
+      count: rows.length,
+      revenue: rows.reduce((a, s) => a + Number(s.total || 0), 0),
+    },
+  });
+}));
+
+app.get('/api/sales/:id', requireAuth, wrap((req, res) => {
+  const sale = getDb().sales.find((s) => s.id === req.params.id);
+  if (!sale) fail(404, 'Vente introuvable');
+  if (!can(req.user, 'reports.view') && sale.cashierId !== req.user.id) {
+    fail(403, 'Accès non autorisé');
+  }
+  res.json({ ...sale, ...saleTotals(sale) });
 }));
 
 app.get('/api/stats/report', requireAuth, requirePerm('reports.view'), wrap((req, res) => {
@@ -2793,9 +2861,15 @@ app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap((req, res)
     phone: req.body?.phone,
   });
   const allStores = getDb().stores.map((st) => st.id);
+  /* Un gérant est rattaché à UNE boutique : c'est celle du propriétaire
+     qui le crée (boutique courante), sauf choix explicite. Un caissier ou
+     un magasinier peut être autorisé sur plusieurs boutiques. */
+  const fallback = user.role === 'gerant'
+    ? [currentStore(req.user)?.id || allStores[0]]
+    : allStores;
   const wanted = Array.isArray(req.body?.storeIds) && req.body.storeIds.length
     ? req.body.storeIds.filter((id) => allStores.includes(id))
-    : allStores;
+    : fallback;
   user.storeIds = wanted;
   user.activeStoreId = wanted[0] || '';
   save();

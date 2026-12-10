@@ -403,7 +403,7 @@ export async function renderSettings(root, ctx) {
 
   /* ---------------------- Actions ------------------------- */
   root.querySelector('#switch-user').addEventListener('click', async () => {
-    if (state.user.role === 'caissier' || state.user.role === 'magasinier') {
+    if (['caissier', 'gerant', 'magasinier'].includes(state.user.role)) {
       setToken('');
       state.user = null;
       location.reload();
@@ -945,6 +945,7 @@ export async function renderSettings(root, ctx) {
         <div class="field"><label>Rôle</label>
           <select class="select" id="uf-role">
             <option value="caissier" ${user?.role === 'caissier' ? 'selected' : ''}>Caissier — encaisse les ventes</option>
+            <option value="gerant" ${user?.role === 'gerant' ? 'selected' : ''}>Gérant — encaisse et suit les ventes de sa boutique</option>
             <option value="magasinier" ${user?.role === 'magasinier' ? 'selected' : ''}>Magasinier — gère le stock</option>
             <option value="owner" ${user?.role === 'owner' ? 'selected' : ''}>Propriétaire — accès complet</option>
           </select></div>
@@ -960,12 +961,13 @@ export async function renderSettings(root, ctx) {
           <label>Boutiques autorisées</label>
           <div class="stack" style="gap:5px">
             ${state.stores.map((st) => `<label class="checkbox">
-              <input type="checkbox" data-store="${esc(st.id)}"
-                ${(!isEdit || (user.storeIds || []).includes(st.id)) ? 'checked' : ''}/>
+              <input type="${user?.role === 'gerant' ? 'radio' : 'checkbox'}" name="ustore" data-store="${esc(st.id)}"
+                ${(!isEdit ? st.id === state.store : (user.storeIds || []).includes(st.id)) ? 'checked' : ''}/>
               <span>${esc(st.name)}</span>
             </label>`).join('')}
           </div>
-          <span class="help">Un caissier ne voit que les boutiques cochées.</span>
+          <span class="help">Le <strong>gérant</strong> est rattaché à une seule boutique (la boutique courante) :
+            il encaisse et suit les ventes de cette boutique, sans accès aux marges, dépenses ni comptabilité.</span>
         </div>` : ''}`,
       footer: `<button class="btn" data-close>Annuler</button>
         <button class="btn btn-primary" id="uf-save">${isEdit ? 'Enregistrer' : 'Créer le compte'}</button>`,

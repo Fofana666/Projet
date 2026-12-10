@@ -35,8 +35,6 @@ const SHELL = [
   '/js/views/promotions.js',
   '/js/views/expenses.js',
   '/js/views/accounting.js',
-  '/js/views/shop.js',
-  '/js/views/growth.js',
 ];
 
 self.addEventListener('install', (event) => {

@@ -102,16 +102,6 @@ export function defaultSettings() {
     requirePinForExpense: true,
     maxExpenseEmployee: 5000,
     requirePinForReprint: false,
-    // Boutique en ligne : visibilité, parrainage, campagnes
-    onlineStoreActive: false,
-    onlineStoreIntro: 'Commandez en ligne, on vous livre ou vous passez récupérer.',
-    onlineStoreNote: '',
-    publicUrl: '',              // adresse publique réelle (ex. https://gestistock.onrender.com)
-    googleReviewUrl: '',        // lien d'avis Google (collecte d'avis clients)
-    referralEnabled: false,     // parrainage : un client en amène un autre
-    referralReward: 500,        // points offerts au parrain
-    referralSignupBonus: 0,     // points offerts au filleul
-    campaignLift: 1500,         // panier moyen estimé pour une campagne
     // Divers
     theme: 'light',
     receiptPrefix: 'VT',

@@ -186,34 +186,6 @@ serveur : **pas d'abonnement, pas besoin d'Internet**.
 3. Vous pouvez forcer l'envoi avec le bouton **« Réessayer »** du bandeau.
 4. Au retour du réseau, un message confirme **« X vente(s) envoyée(s) »**.
 
-## 10 septies. Ouvrir sa boutique en ligne (🏪)
-
-1. **Relations → Boutique en ligne → Réglages** : cochez « Ouvrir la boutique ».
-2. Choisissez l'adresse (`/boutique/ma-boutique`), une phrase d'accueil et une note
-   (horaires, frais de livraison).
-3. **Copier** le lien → collez-le dans votre **statut WhatsApp** ou votre page Facebook.
-4. Les commandes arrivent dans l'écran : **Confirmer → Livrée**, et « Répondre »
-   ouvre WhatsApp avec un message déjà rédigé.
-
-## 10 octies bis. Faire connaître sa boutique et trouver des clients (📣)
-
-1. **Relations → Boutique en ligne** : le bloc « Faire connaître ma boutique » affiche une
-   **note de visibilité sur 100**. Les boutons sous la note règlent ce qui manque (ouvrir la
-   boutique, ajouter des photos, renseigner l'adresse publique).
-2. Onglet **Prêt à publier** : cliquez **Copier** sur le texte « Statut WhatsApp », puis
-   collez-le dans votre statut. Faites de même pour Facebook.
-3. Cliquez **Affiche QR → Ouvrir l'affiche → Imprimer**. Collez-la sur la vitrine ou le comptoir :
-   un client scanne, il voit tous vos articles et commande.
-4. Onglet **Campagnes clients** : choisissez un segment, prenez un **modèle**, cliquez
-   **Voir combien de clients**, puis **Préparer l'envoi**. Ouvrez chaque ligne pour envoyer le
-   message prérempli (10 à 20 par jour).
-5. Onglet **Parrainage** : activez-le, puis **Inviter** un bon client : il reçoit son code et
-   son lien à partager. Chaque filleul rapporte des points au parrain.
-6. Chaque produit a **son lien** (onglet « Prêt à publier » → « Un lien par produit ») :
-   envoyez-le avec la photo, l'aperçu affiche le prix.
-7. Vérifiez une fois par mois la **note de visibilité** : elle doit monter. Une note de 80+
-   signifie que Google, WhatsApp et vos clients réguliers travaillent pour vous.
-
 ## 10 octies. Facturer un client professionnel (📒)
 
 1. **Pilotage → Comptabilité & factures → Mentions légales** : saisissez votre **IFU**,

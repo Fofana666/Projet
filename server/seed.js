@@ -65,13 +65,6 @@ export function seedDemo({ blank = false } = {}) {
     requirePinForCancel: true,
     requirePinForReprint: false,
     maxExpenseEmployee: 5000,
-    // Boutique en ligne visible dès la démonstration + parrainage actif
-    onlineStoreActive: true,
-    onlineStoreIntro: 'Commandez en ligne, on vous livre à Abidjan — paiement à la réception.',
-    referralEnabled: true,
-    referralReward: 500,
-    referralSignupBonus: 200,
-    googleReviewUrl: '',
     sessionHours: 8,
     maxLoginAttempts: 6,
     lockoutMinutes: 15,
@@ -87,7 +80,6 @@ export function seedDemo({ blank = false } = {}) {
     address: 'Marché de Cocody, Abidjan',
     phone: '+225 07 00 00 00',
     manager: 'Awa Traoré',
-    publicSlug: 'boutique-awa',
     active: true,
     createdAt: daysAgo(60, 9),
   };
@@ -97,7 +89,6 @@ export function seedDemo({ blank = false } = {}) {
     address: 'Yopougon Selmer, Abidjan',
     phone: '+225 05 00 00 00',
     manager: 'Fatou',
-    publicSlug: 'depot-awa',
     active: true,
     createdAt: daysAgo(20, 9),
   };

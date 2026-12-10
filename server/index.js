@@ -34,8 +34,6 @@ import {
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
-import { mountStorefront } from './storefront.js';
-import { mountGrowth } from './growth.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
   computeStockValue, alertProducts, sameDay, startOfDay, thresholdOf,
@@ -968,10 +966,15 @@ function normalizeImage(raw) {
 
 function productOut(p, req = null) {
   const state = stockState(p);
+  const qty = Number(p.stock || 0);
+  const min = thresholdOf(p);
   return {
     ...p,
     state,
-    alertThreshold: thresholdOf(p),
+    stockAvailable: qty,                 // ce qui est réellement en rayon
+    stockMinimum: min,                   // stock mini : en dessous, on réapprovisionne
+    stockAlert: state === 'low',         // disponible mais sous le minimum
+    alertThreshold: min,
     imageUrl: req ? publicImageUrl(req, p) : '',
   };
 }
@@ -2995,9 +2998,6 @@ function fallbackIcon(name) {
 mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
 /* Comptabilité SYSCOHADA, factures, multi-devises */
 mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore });
-/* Boutique en ligne publique + commandes */
-mountStorefront(app, { requireAuth, requirePerm, scopeOf, writeStore });
-mountGrowth(app, { requireAuth, requirePerm, scopeOf, writeStore });
 
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne

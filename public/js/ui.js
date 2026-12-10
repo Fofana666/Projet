@@ -254,10 +254,12 @@ export function emptyState(ico, title, desc = '') {
     ${desc ? `<div class="small" style="margin-top:4px">${esc(desc)}</div>` : ''}</div>`;
 }
 
-export function statePill(state) {
-  if (state === 'out') return '<span class="pill pill-danger">Rupture</span>';
-  if (state === 'low') return '<span class="pill pill-warning">Stock bas</span>';
-  return '<span class="pill pill-success">Disponible</span>';
+/* Trois états, les mots du commerçant :
+   Disponible → Alerté (sous le minimum) → Rupture. */
+export function statePill(state, extra = '') {
+  if (state === 'out') return `<span class="pill pill-danger">${extra}Rupture</span>`;
+  if (state === 'low') return '<span class="pill pill-warning">⚠️ Sous le minimum</span>';
+  return '<span class="pill pill-success">✓ Disponible</span>';
 }
 
 export function debounce(fn, ms = 220) {

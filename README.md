@@ -1,6 +1,7 @@
 # 📦 GestiStock — Gestion de stock & caisse avec notifications en direct
 
-Logiciel de gestion pour petit commerce (boutique, alimentation, quincaillerie…) :
+**Logiciel de gestion de stock et de caisse pour boutique** — à installer chez le commerçant
+(boutique, alimentation, quincaillerie, dépôt) :
 le **caissier encaisse**, le **stock se met à jour tout seul**, et le **propriétaire
 reçoit une notification instantanée** sur son téléphone — à l'écran, par **WhatsApp**
 ou par **SMS** — sur le numéro qu'il a saisi à l'installation.
@@ -34,8 +35,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
 | 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
-| 📣 **Boutique qu'on trouve** | **Référencement Google automatique** (une page par produit, plan du site, prix et stock dans les résultats), **aperçu riche au partage WhatsApp/Facebook**, **affiche QR A4 à imprimer**, textes prêts à copier, **campagnes WhatsApp** par segment de clients, **parrainage** à points, et **note de visibilité sur 100**. Détail : [FONCTIONS.md](FONCTIONS.md) section 10 bis. |
-| 💼 **Fonctions pro** | **Caisse du jour** avec écart justifié, **finance & marges**, **fidélité** (points et paliers), **inventaire** avec écarts, **promotions automatiques**, **reçu client par WhatsApp**, **dépenses classées**, **import Excel**, **ventes hors connexion**, **boutique en ligne**, **comptabilité SYSCOHADA avec factures pro**, **multi-devises**. Détail : [FONCTIONS.md](FONCTIONS.md). |
+| 💼 **Fonctions pro** | **Caisse du jour** avec écart justifié, **finance & marges**, **fidélité** (points et paliers), **inventaire** avec écarts, **promotions automatiques**, **reçu client par WhatsApp**, **dépenses classées**, **import Excel**, **ventes hors connexion**, **comptabilité SYSCOHADA avec factures pro**, **multi-devises**. Détail : [FONCTIONS.md](FONCTIONS.md). |
 | 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**, avec possibilité de **déverrouillage temporaire** tracé. |
 | 📲 **Installation mobile + ordinateur** | Application installable (PWA) sur Android, iPhone et PC/Mac, avec icône, démarrage plein écran et raccourcis Caisse / Alertes / IA. |
 | 📊 **Tableau de bord** | Recettes du jour vs hier, encaissements réels, valeur du stock, crédits à recouvrer, graphique des 7 derniers jours, meilleures ventes. |
@@ -162,6 +162,31 @@ les alertes WhatsApp/SMS (vous choisissez le pays avec l'indicatif).
 
 ---
 
+## 📊 Ce que le propriétaire voit sur son stock
+
+Chaque article affiche **trois chiffres** et **un état**, sans calcul :
+
+| Affichage | Signification |
+|---|---|
+| **Disponible** | Quantité réellement en rayon, mise à jour à chaque vente. |
+| **Minimum** | Le seuil que vous avez fixé pour cet article (ou le seuil par défaut). |
+| **État** | ✓ **Disponible** · ⚠️ **Sous le minimum** · 🚫 **Rupture** |
+| **Valeur du stock** | Ce que représente le stock, au prix d'achat. |
+| **À réapprovisionner** | Nombre d'articles sous le minimum, dont les ruptures. |
+
+Quand un article passe sous son minimum, l'application **alerte sur le téléphone**
+(notification, WhatsApp ou SMS) avec le stock restant, et l'article remonte dans la liste
+« À réapprovisionner ». L'écran **Intelligence** ajoute le nombre de jours de vente restants
+et la quantité à commander.
+
+## 🧾 Reçus sur imprimante thermique
+
+- **58 mm et 80 mm** (Xprinter, Epson TM, imprimantes Bluetooth de téléphone).
+- Impression depuis la caisse, à chaque vente : reçu avec le nom de la boutique, l'IFU/RCCM
+  si renseignés, le détail des articles, le total, le moyen de paiement et le **rendu de monnaie**.
+- **Reçu envoyé au client par WhatsApp** (lien `/r/<jeton>`) ou **partagé** en un geste.
+- Aperçu imprimable avant impression, et **réimpression** d'un ancien reçu depuis l'écran Ventes.
+
 ## 📱 Utilisation au quotidien
 
 1. **Le propriétaire** ouvre l'application sur son téléphone et reste connecté (écran
@@ -253,7 +278,6 @@ server/
   firewall.js  journal chaîné (SHA-256) + pare-feu applicatif
   commerce.js  fidélité, caisse du jour, inventaire, promotions, import, stats
   accounting.js comptabilité SYSCOHADA, factures, TVA, multi-devises
-  storefront.js boutique en ligne publique + commandes
   audit.js     journal horodaté des corrections (qui, quand, avant → après)
   seed.js      données de démonstration / remise à zéro
 public/

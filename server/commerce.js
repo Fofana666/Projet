@@ -49,9 +49,6 @@ export function migrationCommerce(db) {
     stockCountReminderDays: 30,
     receiptPublic: true,               // reçu partageable par lien
     mobileMoneyNumbers: { wave: '', orange: '', mtn: '', moov: '' },
-    onlineStoreEnabled: false,
-    onlineStoreSlug: '',
-    onlineStoreIntro: 'Commandez sur WhatsApp, retirez en boutique.',
     /* Multi-devises : devise principale + devise secondaire (taux manuel).
        Les montants sont TOUJOURS stockés dans la devise principale. */
     secondaryCurrency: '',
@@ -70,9 +67,6 @@ export function migrationCommerce(db) {
     loyaltyBirthdayGift: 50,       // points offerts le jour de l'anniversaire
     /* Crédit : relances automatiques */
     creditReminderWhatsapp: false,
-    /* Boutique en ligne */
-    onlineStoreActive: false,
-    onlineStoreNote: '',
   };
   for (const [k, v] of Object.entries(defaults)) {
     if (s[k] === undefined) s[k] = v;

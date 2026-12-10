@@ -53,9 +53,15 @@ export async function renderProducts(root, ctx) {
         </div>
         <div class="stat">
           <div class="stat-icon">🔔</div>
-          <div class="stat-label">Seuil d'alerte par défaut</div>
+          <div class="stat-label">Stock minimum par défaut</div>
           <div class="stat-value">${num(state.settings.defaultAlertThreshold ?? 5)}</div>
-          <div class="stat-hint">Modifiable dans Paramètres</div>
+          <div class="stat-hint">Sous ce niveau : alerte</div>
+        </div>
+        <div class="stat">
+          <div class="stat-icon">🩺</div>
+          <div class="stat-label">En rupture</div>
+          <div class="stat-value" style="color:${products.filter((p) => p.state === 'out').length ? 'var(--red-600)' : 'inherit'}">${num(products.filter((p) => p.state === 'out').length)}</div>
+          <div class="stat-hint">À recommander d'urgence</div>
         </div>
       </div>
 
@@ -125,7 +131,8 @@ export async function renderProducts(root, ctx) {
           <th class="hide-mobile">Catégorie</th>
           <th class="num">Prix de vente</th>
           <th class="num hide-mobile">Prix d'achat</th>
-          <th class="num" data-sort="stock" style="cursor:pointer">Stock ⇅</th>
+          <th class="num" data-sort="stock" style="cursor:pointer">Disponible ⇅</th>
+          <th class="num hide-mobile">Minimum</th>
           <th>État</th>
           <th class="num hide-mobile" data-sort="value" style="cursor:pointer">Valeur ⇅</th>
           <th style="width:1%"></th>
@@ -154,6 +161,7 @@ export async function renderProducts(root, ctx) {
               <td class="num">
                 <strong>${num(p.stock)}</strong> <span class="muted small">${esc(p.unit || '')}</span>
               </td>
+              <td class="num muted hide-mobile">${num(p.stockMinimum ?? p.alertThreshold ?? state.settings.defaultAlertThreshold ?? 5)}</td>
               <td>${statePill(p.state)}</td>
               <td class="num muted hide-mobile">${money(value)}</td>
               <td style="text-align:right;white-space:nowrap">
@@ -250,9 +258,9 @@ export async function renderProducts(root, ctx) {
             <input class="input" id="f-stock" inputmode="numeric" placeholder="0" value="0" />
           </div>`}
           <div class="field">
-            <label>Seuil d'alerte</label>
+            <label>Stock minimum (alerte)</label>
             <input class="input" id="f-threshold" inputmode="numeric" placeholder="défaut : ${state.settings.defaultAlertThreshold ?? 5}" value="${p?.alertThreshold ?? ''}" />
-            <span class="help">Vous êtes alerté sous ce niveau.</span>
+            <span class="help">Sous ce niveau, le produit est signalé « sous le minimum » et vous êtes alerté.</span>
           </div>
           <div class="field">
             <label>Code-barres</label>

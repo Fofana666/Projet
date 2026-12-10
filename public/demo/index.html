@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="robots" content="noindex" />
+  <title>GestiStock — démonstration</title>
+  <link rel="icon" type="image/png" sizes="192x192" href="../icons/icon-192.png" />
+  <link rel="shortcut icon" href="../icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="../icons/icon-192.png" />
+  <link rel="stylesheet" href="../styles.css" />
+  <link rel="stylesheet" href="./demo.css" />
+  <meta name="description" content="Démonstration de GestiStock : stock, caisse, reçus imprimante thermique, alertes et suivi des ventes par le propriétaire." />
+</head>
+<body>
+  <div id="app">
+    <div class="boot-splash" id="boot-splash">
+      <div class="boot-logo">📦</div>
+      <div class="boot-title">GestiStock</div>
+      <div class="boot-sub">Chargement de la démonstration…</div>
+      <div class="boot-spinner"></div>
+    </div>
+  </div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <script type="module" src="./demo.js"></script>
+</body>
+</html>

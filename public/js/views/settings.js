@@ -412,6 +412,9 @@ export async function renderSettings(root, ctx) {
     try { await api.post('/api/auth/logout'); } catch { /* ignore */ }
     setToken('');
     state.user = null;
+    /* La page peut intercepter la déconnexion (démo publique) */
+    const ev = new CustomEvent('gestistock:logout', { cancelable: true });
+    if (!window.dispatchEvent(ev)) return;
     location.reload();
   });
 

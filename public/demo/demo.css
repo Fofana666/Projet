@@ -1,0 +1,128 @@
+/* ===================================================================
+   GestiStock — styles propres à la démonstration publique
+   =================================================================== */
+
+.demo-splash {
+  max-width: 980px;
+  margin: 0 auto;
+  padding: 34px 18px 90px;
+  text-align: center;
+}
+
+.demo-splash .boot-title { font-size: 2rem; margin-top: 6px; }
+.demo-splash .boot-sub { margin-top: 6px; }
+
+.demo-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 26px 0 14px;
+}
+
+.demo-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 16px 16px 14px;
+  border: 1px solid rgba(15, 118, 110, .22);
+  border-radius: 14px;
+  background: #fff;
+  color: #0f172a;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .06), 0 10px 24px -18px rgba(15, 23, 42, .35);
+  transition: transform .12s ease, box-shadow .12s ease, border-color .12s ease;
+}
+.demo-card:hover {
+  transform: translateY(-2px);
+  border-color: #0f766e;
+  box-shadow: 0 2px 4px rgba(15, 23, 42, .08), 0 16px 32px -20px rgba(15, 118, 110, .6);
+}
+.demo-card-role {
+  font-size: .68rem;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  color: #0f766e;
+  font-weight: 700;
+}
+.demo-card-name { font-size: 1.22rem; font-weight: 700; }
+.demo-card-hint { font-size: .78rem; color: #64748b; line-height: 1.35; min-height: 2.2em; }
+.demo-card-go { margin-top: 8px; font-size: .8rem; font-weight: 700; color: #0f766e; }
+
+.demo-note {
+  font-size: .78rem;
+  color: #64748b;
+  line-height: 1.5;
+  max-width: 520px;
+  margin: 0 auto 16px;
+}
+
+.demo-real {
+  font-size: .82rem;
+  background: #f1f5f9;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+}
+
+/* Bandeau permanent */
+#demo-banner {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  padding-bottom: max(8px, env(safe-area-inset-bottom));
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: .76rem;
+}
+#demo-banner .demo-badge {
+  background: #f59e0b;
+  color: #1f2937;
+  font-weight: 800;
+  letter-spacing: .08em;
+  font-size: .66rem;
+  padding: 3px 7px;
+  border-radius: 999px;
+}
+#demo-banner .demo-banner-text { flex: 1; min-width: 0; opacity: .85; }
+#demo-banner button {
+  background: rgba(255, 255, 255, .12);
+  color: #fff;
+  border: 0;
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+#demo-banner button:hover { background: rgba(255, 255, 255, .22); }
+
+/* Laisse la place au bandeau */
+body { padding-bottom: 46px; }
+
+/* Sur téléphone, la barre de navigation est déjà en bas : le bandeau démo
+   se place juste au-dessus, et rien ne se chevauche. */
+@media (max-width: 860px) {
+  body { padding-bottom: 116px; }
+  #demo-banner { bottom: calc(58px + env(safe-area-inset-bottom)); }
+  .toasts { bottom: 176px; }
+  .net-banner { bottom: calc(104px + env(safe-area-inset-bottom)); }
+}
+
+@media (max-width: 720px) {
+  .demo-splash { padding-top: 20px; }
+  .demo-card-hint { min-height: 0; }
+}
+
+/* Impression : le bandeau ne sort pas sur le reçu */
+@media print {
+  #demo-banner { display: none; }
+  body { padding-bottom: 0; }
+}

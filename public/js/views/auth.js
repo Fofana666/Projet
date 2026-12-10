@@ -36,7 +36,7 @@ const SIDE = `
     </div>
   </div>`;
 
-export function renderLogin(root, { onDone }) {
+export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) {
   const app = { users: [], selected: null, pin: '' };
   let needsSetup = false;
 
@@ -46,9 +46,12 @@ export function renderLogin(root, { onDone }) {
 
   async function bootstrap() {
     try {
-      const status = await api.get('/api/setup/status');
-      needsSetup = status.needsSetup;
-      if (needsSetup) return renderSetup(status);
+      /* Démo publique : on saute la vérification d'installation */
+      if (!demoCredentials) {
+        const status = await api.get('/api/setup/status');
+        needsSetup = status.needsSetup;
+        if (needsSetup) return renderSetup(status);
+      }
       await renderLoginScreen();
     } catch (err) {
       root.innerHTML = `<div class="center"><div class="card card-pad" style="max-width:420px;text-align:center">
@@ -95,8 +98,14 @@ export function renderLogin(root, { onDone }) {
     async function loadUsers() {
       try {
         // Les comptes sont exposés via un endpoint public limité (nom + rôle)
-        const data = await api.get('/api/auth/users-public');
-        app.users = data.users || [];
+        if (demoCredentials) {
+          app.users = demoCredentials.map((u, i) => ({
+            id: `demo-${i}`, name: u.name, roleLabel: u.role,
+          }));
+        } else {
+          const data = await api.get('/api/auth/users-public');
+          app.users = data.users || [];
+        }
       } catch {
         app.users = [];
       }
@@ -235,6 +244,17 @@ export function renderLogin(root, { onDone }) {
         const data = await api.post('/api/auth/login', body);
         finish(data);
       } catch (err) {
+        /* Démo publique : le bon code PIN ouvre le profil correspondant */
+        if (demoCredentials) {
+          const match = demoCredentials.find((u) => u.name === app.selected.name && String(u.pin) === pinValue);
+          if (match && onDemoPick) {
+            document.removeEventListener('keydown', keyHandler);
+            onDemoPick(match.key);
+            return;
+          }
+          busy = false;
+          return resetToPin('Code PIN incorrect pour ce profil.');
+        }
         const info = err.data || {};
         if (info.needsPassword) {
           stage = { step: 2, password: '', code2fa: '' };

@@ -68,7 +68,14 @@
     /* Installation sur téléphone / ordinateur (PWA) */
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/sw.js').catch(() => {});
+        // Toujours servir la dernière version des fichiers (jamais de vieux cache)
+        var hadController = !!navigator.serviceWorker.controller;
+        navigator.serviceWorker.addEventListener('controllerchange', function () {
+          if (hadController) location.reload();
+        });
+        navigator.serviceWorker.register('/sw.js').then(function (reg) {
+          reg.update().catch(function () {});
+        }).catch(function () {});
       });
     }
   </script>

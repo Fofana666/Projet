@@ -15,14 +15,14 @@ const TYPES = {
 const TYPE_MAP = {
   sale: 'sale', large_sale: 'sale', cancel: 'sale',
   credit: 'credit', payment: 'credit',
-  low_stock: 'stock', out_of_stock: 'stock', inventory: 'stock', purchase: 'stock',
+  low_stock: 'stock', out_of_stock: 'stock', inventory: 'stock', purchase: 'stock', transfer: 'stock',
   expense: 'money',
   info: 'other', login: 'other',
 };
 
 const ICONS = {
   sale: '🧾', large_sale: '💰', credit: '📝', payment: '✅', low_stock: '⚠️',
-  out_of_stock: '🚫', purchase: '📦', expense: '💸', login: '🔐', cancel: '↩️',
+  out_of_stock: '🚫', purchase: '📦', transfer: '🚚', expense: '💸', login: '🔐', cancel: '↩️',
   inventory: '📋', info: 'ℹ️',
 };
 

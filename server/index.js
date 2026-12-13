@@ -34,6 +34,7 @@ import {
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './live.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
+import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
@@ -906,7 +907,11 @@ app.get('/api/events', (req, res) => {
   });
   res.write(`retry: 3000\n\n`);
   res.write(`event: ready\ndata: ${JSON.stringify({ user: publicUser(user), at: nowISO() })}\n\n`);
-  const remove = addClient(res);
+  const remove = addClient(res, {
+    userId: user.id,
+    sessionId: req.tokenData?.sid,
+    tokenVersion: req.tokenData?.tv,
+  });
   const keepAlive = setInterval(() => {
     try { res.write(': keep-alive\n\n'); } catch { /* ignore */ }
   }, 20000);
@@ -1827,28 +1832,32 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
 /*  Notifications                                                      */
 /* ------------------------------------------------------------------ */
 app.get('/api/notifications', requireAuth, wrap((req, res) => {
-  /* Un gérant ne doit voir que les mouvements de SA boutique : sinon il
-     lirait les ventes des autres points de vente. */
+  /* Les employés ne voient que les alertes utiles à leur boutique et à leur rôle. */
   const db = getDb();
   const limit = Math.min(Number(req.query.limit || 60), 300);
   const unreadOnly = req.query.unread === '1';
   const scope = scopeOf(req);
-  let items = db.notifications.filter((n) => (n.storeId || scope.id) === scope.id);
+  const canViewAll = can(req.user, 'reports.view');
+  const inScope = (n) => (n.storeId || scope.id) === scope.id;
+  const visible = (n) => canViewAll
+    || ['low_stock', 'out_of_stock', 'sale'].includes(n.type)
+    || n.actor === req.user.name;
+  let items = db.notifications.filter((n) => inScope(n) && visible(n));
   if (unreadOnly) items = items.filter((n) => !n.read);
-  if (!can(req.user, 'reports.view')) {
-    items = items.filter((n) => ['low_stock', 'out_of_stock', 'sale'].includes(n.type) || n.actor === req.user.name);
-  }
-  const unread = db.notifications
-    .filter((n) => (n.storeId || scope.id) === scope.id && !n.read).length;
+  const unread = db.notifications.filter((n) => inScope(n) && visible(n) && !n.read).length;
   res.json({ items: items.slice(0, limit), unread });
 }));
 
 app.post('/api/notifications/read', requireAuth, wrap((req, res) => {
   const db = getDb();
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : null;
+  const scope = scopeOf(req);
+  const canViewAll = can(req.user, 'reports.view');
+  const visible = (n) => (n.storeId || scope.id) === scope.id
+    && (canViewAll || ['low_stock', 'out_of_stock', 'sale'].includes(n.type) || n.actor === req.user.name);
   let count = 0;
   for (const n of db.notifications) {
-    if (ids && !ids.includes(n.id)) continue;
+    if (!visible(n) || (ids && !ids.includes(n.id))) continue;
     if (!n.read) {
       n.read = true;
       count += 1;
@@ -3076,6 +3085,8 @@ function fallbackIcon(name) {
 /* Pack commerce : fidélité, sessions de caisse, inventaires, promotions,
    dépenses, reçus publics, statistiques avancées. */
 mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
+/* Transferts de stock suivis entre boutiques (owner only) */
+mountTransfers(app, { requireAuth, requirePerm });
 /* Comptabilité SYSCOHADA, factures, multi-devises */
 mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore });
 

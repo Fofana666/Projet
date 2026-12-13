@@ -15,6 +15,7 @@ import { renderSales } from './views/sales.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderClients } from './views/clients.js';
 import { renderPurchases } from './views/purchases.js';
+import { renderTransfers } from './views/transfers.js';
 import { renderReports } from './views/reports.js';
 import { renderSettings } from './views/settings.js';
 import { renderAI } from './views/ai.js';
@@ -37,6 +38,7 @@ const VIEWS = {
   products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: '2 · Stock' },
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
+  transfers: { label: 'Transferts inter-boutiques', short: 'Transferts', icon: 'truck', perm: 'stores.manage', render: renderTransfers, group: '2 · Stock' },
   pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: '3 · Caisse & ventes' },
   sales: { label: 'Ventes & reçus', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSales, group: '3 · Caisse & ventes' },
   cash: { label: 'Caisse du jour', short: 'Caisse journée', icon: 'wallet', perm: 'pos.use', render: renderCashSessions, group: '3 · Caisse & ventes' },
@@ -460,6 +462,7 @@ function subtitleFor(key) {
     case 'sales': return 'Historique et annulations';
     case 'clients': return 'Crédits en cours et règlements';
     case 'purchases': return 'Entrées de marchandises et fournisseurs';
+    case 'transfers': return 'Suivre les envois, réceptions partielles et écarts de stock';
     case 'notifications': return 'Tout ce qui se passe dans votre commerce';
     case 'reports': return 'Recettes, marges et performances';
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
@@ -480,7 +483,7 @@ function startLive() {
     onNotification: (notif) => {
       refreshBadges();
       // Le propriétaire est prévenu visuellement sur n'importe quel écran
-      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase'].includes(notif.type)) {
+      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase', 'transfer'].includes(notif.type)) {
         const type = notif.severity === 'danger' ? 'danger'
           : notif.severity === 'warning' ? 'warning'
             : notif.severity === 'success' ? 'success' : 'info';

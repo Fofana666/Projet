@@ -1,23 +1,59 @@
 import { getDb, uid, nowISO, save } from './store.js';
 import { queueAlert, buildAlertText, buildDetailedAlert, buildShortAlert } from './alerts.js';
+import { can } from './auth.js';
 
 /* ------------------------------------------------------------------ */
 /*  Bus d'événements temps réel (SSE)                                  */
 /* ------------------------------------------------------------------ */
 const clients = new Set();
 
-export function addClient(res) {
-  clients.add(res);
-  return () => clients.delete(res);
+export function addClient(res, context = {}) {
+  const client = {
+    res,
+    userId: String(context.userId || ''),
+    sessionId: String(context.sessionId || ''),
+    tokenVersion: Number(context.tokenVersion || 0),
+  };
+  clients.add(client);
+  return () => clients.delete(client);
+}
+
+function canReceive(client, event, data) {
+  const db = getDb();
+  const user = db.users.find((candidate) => candidate.id === client.userId);
+  if (!user || user.active === false
+    || Number(user.tokenVersion || 0) !== client.tokenVersion) return false;
+  const session = (db.sessions || []).find((candidate) => candidate.id === client.sessionId
+    && candidate.userId === user.id);
+  if (!session || session.revokedAt
+    || (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now())) return false;
+
+  // Le battement de vie ne contient pas de donnée métier.
+  if (event === 'ping') return true;
+  if (user.role === 'owner') return true;
+
+  const storeId = String(data?.storeId || data?.meta?.storeId || '');
+  const hasStoreAccess = !!storeId && (user.storeIds || []).includes(storeId);
+  if (event === 'notification') {
+    return hasStoreAccess
+      && (['low_stock', 'out_of_stock', 'sale'].includes(data?.type)
+        || data?.actor === user.name);
+  }
+  if (['sale', 'live', 'cash'].includes(event)) {
+    return can(user, 'reports.view') && hasStoreAccess;
+  }
+  // Les détails de livraison WhatsApp / SMS sont réservés au propriétaire.
+  return false;
 }
 
 export function broadcast(event, data) {
   const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) {
+  for (const client of clients) {
+    if (!canReceive(client, event, data)) continue;
     try {
-      res.write(payload);
+      client.res.write(payload);
     } catch {
-      clients.delete(res);
+      clients.delete(client);
     }
   }
 }
@@ -37,6 +73,7 @@ export const NOTIF_TYPES = {
   low_stock: { icon: '⚠️', label: 'Stock bas' },
   out_of_stock: { icon: '🚫', label: 'Rupture de stock' },
   purchase: { icon: '📦', label: 'Réception marchandise' },
+  transfer: { icon: '🚚', label: 'Transfert inter-boutiques' },
   expense: { icon: '💸', label: 'Nouvelle dépense' },
   login: { icon: '🔐', label: 'Connexion caisse' },
   cancel: { icon: '↩️', label: 'Vente annulée' },

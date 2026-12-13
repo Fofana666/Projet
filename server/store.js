@@ -129,6 +129,7 @@ export function defaultDb() {
     cashSessions: [], // sessions de caisse (ouverture / clôture / écart)
     stockCounts: [],  // inventaires physiques
     promotions: [],   // remises automatiques
+    transfers: [],    // transferts de stock entre boutiques
     expenses: [],     // dépenses (créées ici pour éviter tout doublon)
   };
 }
@@ -194,7 +195,7 @@ export function load() {
     db.settings = { ...defaultSettings(), ...db.settings };
     for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
       'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit',
-      'sessions', 'grants', 'cashSessions', 'stockCounts', 'promotions', 'expenses']) {
+      'sessions', 'grants', 'cashSessions', 'stockCounts', 'promotions', 'transfers']) {
       if (!Array.isArray(db[k])) db[k] = [];
     }
     migrate(db);

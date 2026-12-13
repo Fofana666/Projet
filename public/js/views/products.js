@@ -449,9 +449,10 @@ export async function renderProducts(root, ctx) {
               <td class="small">${fmtDate(x.createdAt)}</td>
               <td>${x.type === 'in' ? '<span class="pill pill-success">Entrée</span>'
     : x.type === 'out' ? '<span class="pill pill-warning">Sortie</span>'
-      : '<span class="pill pill-info">Ajustement</span>'}</td>
-              <td class="num strong">${x.type === 'out' ? '−' : '+'}${num(Math.abs(x.qty))}</td>
-              <td class="num small muted">${num(x.before)} → ${num(x.after)}</td>
+      : x.type === 'loss' ? '<span class="pill pill-danger">Écart transfert</span>'
+        : '<span class="pill pill-info">Ajustement</span>'}</td>
+              <td class="num strong">${x.type === 'out' || x.type === 'loss' ? '−' : '+'}${num(Math.abs(x.qty))}</td>
+              <td class="num small muted">${x.type === 'loss' ? '—' : `${num(x.before)} → ${num(x.after)}`}</td>
               <td class="small soft">${esc(x.reason)}</td>
               <td class="small muted">${esc(x.actor || '—')}</td>
             </tr>`).join('')}
@@ -549,8 +550,9 @@ export async function renderProducts(root, ctx) {
               <td class="small strong">${esc(x.productName)}</td>
               <td>${x.type === 'in' ? '<span class="pill pill-success">Entrée</span>'
     : x.type === 'out' ? '<span class="pill pill-warning">Sortie</span>'
-      : '<span class="pill pill-info">Ajustement</span>'}</td>
-              <td class="num strong">${x.type === 'out' ? '−' : '+'}${num(Math.abs(x.qty))}</td>
+      : x.type === 'loss' ? '<span class="pill pill-danger">Écart transfert</span>'
+        : '<span class="pill pill-info">Ajustement</span>'}</td>
+              <td class="num strong">${x.type === 'out' || x.type === 'loss' ? '−' : '+'}${num(Math.abs(x.qty))}</td>
               <td class="small soft">${esc(x.reason)}</td>
               <td class="small muted hide-mobile">${esc(x.actor || '—')}</td>
             </tr>`).join('')}

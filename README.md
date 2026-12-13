@@ -33,6 +33,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 🖼️ **Alertes détaillées** | Chaque alerte contient **date, heure, boutique, article, quantité, prix unitaire, stock restant ou RUPTURE**, le caissier et la **photo de l'article**. |
 | 📷 **Photo par article** | Prise au téléphone (compressée automatiquement) ou URL ; affichée en caisse et envoyée sur WhatsApp. |
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
+| 🚚 **Transferts inter-boutiques** | Brouillon → expédition → transit → réception. Le stock sort à l’expédition et entre seulement à la réception ; réception partielle, dommages et manquants restent suivis et audités. Réservé au propriétaire. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
 | 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
@@ -46,6 +47,8 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 📝 **Crédits clients** | Ventes à crédit, règlements partiels, fiche client, relances. |
 | 👥 **Équipe** | Comptes **caissier**, **gérant** (encaisse + suit les ventes de sa boutique) et **magasinier**, avec code PIN et restrictions par rôle. Le propriétaire voit **toutes les ventes de toutes ses boutiques**, y compris celles de ses gérants. |
 | 💾 **Sauvegardes** | Sauvegarde manuelle, restauration, export complet des données en JSON. |
+
+> **Étude comparative et feuille de route :** [bonnes pratiques de Square, Shopify, Lightspeed, Stripe, Mollie et PayPal](ETUDE-MARCHE.md) (recherche réalisée le 11 décembre 2026).
 
 ### Pour le caissier
 - Caisse rapide : recherche produit, code-barres, panier, remise, espèces / mobile money / carte / crédit.
@@ -69,6 +72,7 @@ Chaque message contient : date et heure, boutique, caissier, **article**, **quan
 - Boutiques et dépôts séparés : stock, ventes, clients, dépenses, notifications.
 - Chaque membre voit uniquement les boutiques autorisées par le propriétaire.
 - Tableau de bord consolidé : recettes du jour et valeur de stock par boutique.
+- **Transferts inter-boutiques** réservés au propriétaire : création d’un brouillon, expédition avec sortie du stock source, réception partielle ou complète côté destination, suivi des quantités endommagées/manquantes, notifications et journal d’audit. Les produits absents de la destination sont créés à la première réception conforme.
 
 ### Impression thermique
 - Ticket 58 mm (portable) ou 80 mm (comptoir), 1 à N copies, QR code de la vente.

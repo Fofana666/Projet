@@ -10,10 +10,12 @@ Deux chemins possibles :
 - **B. Votre propre ordinateur + tunnel** — aucune carte bancaire, mais l'ordinateur
   doit rester allumé pendant les heures d'ouverture.
 
-> ⚠️ **À savoir avant de commencer** : les données sont dans un **fichier** (`data/db.json`).
-> Sur les hébergeurs gratuits, ce fichier est **effacé à chaque redéploiement**. Pour une vraie
-> boutique, ajoutez un **disque persistant** (Render : *Disks*, ~1 $/mois) ou sauvegardez
-> régulièrement depuis **Paramètres → Sauvegardes**.
+> ⚠️ **Avant d'utiliser de vraies données** : les données sont dans `data/db.json`.
+> Le `render.yaml` actuel utilise le plan gratuit et **ne déclare pas de disque persistant** ;
+> le chemin par défaut peut donc être éphémère. Vérifiez l'onglet **Disks** du service Render
+> et la compatibilité du plan. Avant d'ajouter un disque ou de changer `GESTISTOCK_DATA_DIR`,
+> téléchargez une sauvegarde depuis **Paramètres → Sauvegardes** : le nouveau chemin est un
+> dossier différent et ne récupérera pas automatiquement les données de l'ancien.
 
 ---
 
@@ -27,15 +29,20 @@ Le dépôt contient déjà `render.yaml`, il n'y a rien à modifier.
    (autorisez Render à voir le dépôt `Fofana666/Projet`).
 2. Tableau de bord → **New +** → **Blueprint**.
 3. Choisissez le dépôt **`Fofana666/Projet`**.
-4. Render lit `render.yaml` tout seul et propose le service **gestistock**
-   (branche `arena/344027a7-projet`, disque de 1 Go déjà configuré).
-5. Cliquez **Apply / Create** — le premier déploiement prend 2 à 4 minutes.
-6. En haut du service, l'adresse apparaît :
-   **`https://gestistock-xxxx.onrender.com`** → c'est votre site, ouvrez-le sur le téléphone.
+4. Render lit `render.yaml` et propose le service **gestistock** sur la branche **`main`**.
+   Le fichier active le redéploiement automatique, mais ne configure pas de disque persistant.
+5. Cliquez **Apply / Create** — le premier déploiement prend quelques minutes.
+6. En haut du service, Render affiche son adresse publique `.onrender.com`.
 
 > **Sans Blueprint ?** **New + → Web Service** → dépôt `Fofana666/Projet` →
-> *Branch* `arena/344027a7-projet`, *Build* `npm install`, *Start* `npm start`,
-> *Environment* `NODE_VERSION = 20`, `GESTISTOCK_DATA_DIR = /var/data`.
+> *Branch* `main`, *Build* `npm install`, *Start* `npm start`, *Health Check Path* `/api/health`,
+> *Environment* `NODE_VERSION = 20`. Ajoutez `GESTISTOCK_DATA_DIR = /var/data` uniquement après
+> avoir créé le disque correspondant.
+
+### Publier une mise à jour de ce dépôt
+Le Blueprint (`render.yaml`) suit **`main`** avec `autoDeploy: true`. Les changements d'une
+branche de travail ne sont pas publiés directement par cette configuration : poussez la branche,
+ouvrez une pull request vers `main`, puis faites-la fusionner. Render redéploiera alors `main`.
 
 > **Autre possibilité** : le dépôt contient un `Dockerfile`. Sur Render, Railway,
 > Fly.io ou un serveur personnel, il suffit de monter un volume sur `/data`.
@@ -48,11 +55,16 @@ Le dépôt contient déjà `render.yaml`, il n'y a rien à modifier.
 | `PUBLIC_URL` | Adresse publique, utile pour les **photos envoyées sur WhatsApp** | `https://gestistock.onrender.com` |
 | `OPENAI_API_KEY` | *Optionnel* : active l'assistant IA génératif (le moteur local marche sans) | `sk-…` |
 
-### 4. Disque persistant
-Déjà prévu par `render.yaml` (disque `gestistock-data`, 1 Go, monté sur `/var/data`).
-Si vous avez créé le service à la main : **Disks → Add Disk**, *Mount path* `/var/data`,
-puis variable `GESTISTOCK_DATA_DIR = /var/data` et redéployez.
-Sans disque, le fichier de données est effacé à chaque redéploiement.
+### 4. Rendre les données persistantes
+Le Blueprint actuel **ne crée pas de disque**. Pour conserver les données entre redéploiements :
+1. Dans le service Render, vérifiez que votre plan permet un disque persistant.
+2. Créez une sauvegarde depuis l'application et téléchargez-la avant de modifier la configuration.
+3. Dans **Disks → Add Disk**, montez un disque sur `/var/data`.
+4. Dans **Environment**, définissez `GESTISTOCK_DATA_DIR = /var/data`, puis enregistrez.
+5. Après redémarrage, restaurez la sauvegarde dans l'application avant de reprendre les ventes.
+
+Vérifiez ensuite que les comptes, produits et ventes sont présents et créez une nouvelle
+sauvegarde. Ne supposez pas que le changement du chemin a migré les anciennes données.
 
 ### 5. Première ouverture
 - Ouvrez l'URL fournie (`https://gestistock-xxxx.onrender.com`).
@@ -64,8 +76,9 @@ Sans disque, le fichier de données est effacé à chaque redéploiement.
   Partager → « Sur l'écran d'accueil »). L'icône GestiStock apparaît sur l'écran d'accueil.
 - **Activez la sécurité** : voir [SECURITE.md](SECURITE.md) (mot de passe, 2FA, sauvegarde).
 
-> Sur l'offre gratuite, le service **s'endort** après 15 minutes sans visite : la première
-> ouverture du matin peut prendre 30 à 50 secondes. L'offre payante (7 $/mois) évite cela.
+> Sur l'offre gratuite, le service peut s'endormir après une période sans visite. Les limites,
+> tarifs et options de disque de Render évoluent : vérifiez les conditions actuelles avant de
+> choisir un plan pour une boutique en activité.
 
 ---
 
@@ -99,6 +112,8 @@ Sans disque, le fichier de données est effacé à chaque redéploiement.
 | **Sécurité → Installation** | bouton d'installation + procédure |
 | Modifier un prix en tant que caissier | demande du **code propriétaire** |
 | **Sécurité → Journal** | la correction apparaît avec votre nom |
+| **Stock → Transferts inter-boutiques** | brouillon sans changement de stock, puis sortie à l'expédition et entrée à réception |
+| Réception partielle d'un transfert | le reliquat reste « En transit » ; dommages/manquants sont consignés |
 
 ## Sauvegardes (à ne pas négliger)
 

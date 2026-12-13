@@ -10,7 +10,7 @@ import {
 export async function renderAI(root, ctx) {
   const isOwner = state.user.role === 'owner';
   let data = null;
-  let tab = 'briefing';
+  let tab = 'synthesis';
   let asked = [];
 
   root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
@@ -51,9 +51,9 @@ export async function renderAI(root, ctx) {
         </div>
 
         <div class="card card-pad" style="padding:10px 14px">
-          <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:4px">
-            ${[['briefing', '📋 Briefing'], ['reorder', '🛒 Réappro'], ['analysis', '📊 Analyse'], ['ask', '💬 Assistant']]
-    .map(([v, l]) => `<button data-tab="${v}" class="${tab === v ? 'active' : ''}" style="font-size:.8rem">${l}</button>`).join('')}
+          <div class="segmented" style="width:100%;display:grid;grid-template-columns:repeat(4,1fr);gap:4px" role="tablist" aria-label="Modules d’intelligence">
+            ${[['synthesis', '✨ Synthèse'], ['reorder', '🛒 Réappro'], ['analysis', '📊 Analyse'], ['ask', '💬 Assistant']]
+    .map(([v, l]) => `<button type="button" role="tab" aria-selected="${tab === v}" data-tab="${v}" class="${tab === v ? 'active' : ''}" style="font-size:.8rem">${l}</button>`).join('')}
           </div>
         </div>
 
@@ -121,12 +121,12 @@ export async function renderAI(root, ctx) {
   function renderTab() {
     const box = root.querySelector('#ai-body');
     if (!box) return;
-    if (tab === 'briefing') box.innerHTML = tabBriefing();
+    if (tab === 'synthesis') box.innerHTML = tabSynthesis();
     else if (tab === 'reorder') box.innerHTML = tabReorder();
     else if (tab === 'analysis') box.innerHTML = tabAnalysis();
     else box.innerHTML = tabAsk();
 
-    if (tab === 'briefing' || tab === 'analysis') {
+    if (tab === 'synthesis' || tab === 'analysis') {
       // le graphique est injecté après le rendu (élément #hour-chart)
       setTimeout(() => {
         const host = box.querySelector('#hour-chart');
@@ -134,6 +134,34 @@ export async function renderAI(root, ctx) {
       }, 20);
     }
     if (tab === 'ask') bindAsk(box);
+    box.querySelectorAll('[data-ai-tab]').forEach((button) => button.addEventListener('click', () => {
+      tab = button.dataset.aiTab;
+      root.querySelectorAll('[data-tab]').forEach((item) => {
+        item.classList.toggle('active', item.dataset.tab === tab);
+        item.setAttribute('aria-selected', String(item.dataset.tab === tab));
+      });
+      renderTab();
+    }));
+    const askFromSynthesis = () => {
+      const shortcut = box.querySelector('#ai-question-shortcut');
+      const question = shortcut?.value.trim();
+      if (!question) { shortcut?.focus(); return; }
+      tab = 'ask';
+      root.querySelectorAll('[data-tab]').forEach((item) => {
+        item.classList.toggle('active', item.dataset.tab === tab);
+        item.setAttribute('aria-selected', String(item.dataset.tab === tab));
+      });
+      renderTab();
+      const input = root.querySelector('#ai-question');
+      if (input) {
+        input.value = question;
+        root.querySelector('#ai-send')?.click();
+      }
+    };
+    box.querySelector('#ai-ask-shortcut')?.addEventListener('click', askFromSynthesis);
+    box.querySelector('#ai-question-shortcut')?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') askFromSynthesis();
+    });
     box.querySelector('#copy-briefing')?.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(data.briefing.text);
@@ -143,81 +171,116 @@ export async function renderAI(root, ctx) {
     box.querySelector('#export-reorder')?.addEventListener('click', exportReorder);
   }
 
-  function tabBriefing() {
-    const b = data.briefing;
-    return `
-      <div class="grid-2">
-        <div class="card">
-          <div class="card-head"><h3>🤖 ${icon('file')} Message du jour</h3>
-            <div class="spacer"></div>
-            <button class="btn btn-sm" id="copy-briefing">Copier</button></div>
-          <div class="card-pad">
-            <div class="receipt" style="white-space:pre-wrap;font-size:.8rem;line-height:1.6">${esc(b.text)}</div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-head"><h3>${icon('alert')} À traiter aujourd'hui</h3></div>
-          <div class="card-pad stack" style="gap:9px">
-            ${data.plan.alerts.length === 0
-    ? '<div class="insight success"><span class="ii">✅</span><div>Aucune rupture prévue dans les 7 prochains jours. Votre stock est bien calibré.</div></div>'
-    : data.plan.alerts.slice(0, 6).map((p) => `
-                <div class="row" style="gap:10px;padding:8px 0;border-bottom:1px solid var(--border)">
-                  <div style="flex:1;min-width:0">
-                    <div class="strong small truncate">${esc(p.name)}</div>
-                    <div class="muted" style="font-size:.71rem">
-                      ${p.daysLeft !== null ? `rupture dans ${Math.round(p.daysLeft)} j` : 'aucune vente récente'}
-                      · commander ${p.suggestedQty} ${esc(p.unit)}
-                    </div>
-                  </div>
-                  <span class="pill ${p.urgency === 'rupture' ? 'pill-danger' : p.urgency === 'critique' ? 'pill-warning' : 'pill-info'}">
-                    ${p.urgency === 'rupture' ? 'rupture' : p.urgency === 'critique' ? 'critique' : 'bientôt'}
-                  </span>
-                </div>`).join('')}
-            ${data.anomalies.length ? `<div class="nav-group" style="padding-left:0;margin-top:8px">À vérifier</div>
-              ${data.anomalies.slice(0, 3).map((a) => `
-                <div class="insight ${a.severity}"><span class="ii">🔍</span>
-                  <div><strong>${esc(a.title)}</strong><br/>${esc(a.detail)}</div></div>`).join('')}` : ''}
-          </div>
-        </div>
-      </div>
+  function priorityActions() {
+    const actions = [];
+    for (const product of data.plan.alerts) {
+      const urgency = product.urgency === 'rupture' || product.urgency === 'critique' ? 'danger' : 'warning';
+      actions.push({
+        rank: product.urgency === 'rupture' ? 0 : product.urgency === 'critique' ? 1 : 2,
+        tone: urgency,
+        icon: product.urgency === 'rupture' ? '🚨' : '📦',
+        title: product.urgency === 'rupture' ? `Rupture : ${product.name}` : `Surveiller ${product.name}`,
+        detail: `${product.daysLeft === null ? 'Stock à vérifier' : `Rupture estimée dans ${Math.max(0, Math.round(product.daysLeft))} j`} · commander ${num(product.suggestedQty)} ${product.unit || 'unité(s)'}`,
+        target: 'reorder',
+        label: 'Voir le réappro',
+      });
+    }
+    for (const anomaly of data.anomalies) {
+      actions.push({
+        rank: anomaly.severity === 'danger' ? 0 : 2,
+        tone: anomaly.severity === 'danger' ? 'danger' : 'warning',
+        icon: anomaly.severity === 'danger' ? '🚨' : '🔎',
+        title: anomaly.title,
+        detail: anomaly.detail,
+        target: 'analysis',
+        label: 'Examiner',
+      });
+    }
+    if (isOwner) {
+      for (const client of data.clients.filter((item) => item.due > 0).slice(0, 3)) {
+        actions.push({
+          rank: 2,
+          tone: 'warning',
+          icon: '🧾',
+          title: `Crédit à suivre : ${client.name}`,
+          detail: `${money(client.due)} à recouvrer · ${client.purchases} achat(s)`,
+          target: 'analysis',
+          label: 'Voir les clients',
+        });
+      }
+      for (const product of data.plan.deadStock.slice(0, 2)) {
+        actions.push({
+          rank: 3,
+          tone: 'info',
+          icon: '💤',
+          title: `Capital immobilisé : ${product.name}`,
+          detail: `${num(product.stock)} en stock sans vente récente · ${money(product.capital)}`,
+          target: 'reorder',
+          label: 'Voir le stock',
+        });
+      }
+    }
+    return actions.sort((a, b) => a.rank - b.rank).slice(0, 6);
+  }
 
-      <div class="card">
-        <div class="card-head"><h3>${icon('chart')} Rythme de votre commerce</h3></div>
-        <div class="card-pad">
-          <div class="grid-2">
-            <div>
-              <div class="nav-group" style="padding-left:0">Meilleurs jours</div>
-              ${data.rhythm.byDow.slice().sort((a, b2) => b2.total - a.total).map((d) => {
-    const max = Math.max(...data.rhythm.byDow.map((x) => x.total), 1);
-    return `<div class="bar-line">
-                  <div class="blabel" style="width:80px;text-transform:capitalize">${esc(d.name)}</div>
-                  <div class="bar-track"><div class="bar-fill" style="width:${Math.round((d.total / max) * 100)}%"></div></div>
-                  <div class="bval">${money(d.total)}</div>
-                </div>`;
-  }).join('')}
+  function tabSynthesis() {
+    const b = data.briefing;
+    const actions = priorityActions();
+    const rhythm = data.rhythm;
+    const todayVsYesterday = b.yesterdayRevenue > 0
+      ? Math.round(((b.todayRevenue - b.yesterdayRevenue) / b.yesterdayRevenue) * 100)
+      : null;
+    return `
+      <div class="stack">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h3>🧭 Priorités réunies</h3><div class="spacer"></div>
+              <span class="pill ${actions.some((a) => a.tone === 'danger') ? 'pill-danger' : 'pill-info'}">${actions.length} action(s)</span></div>
+            <div class="card-pad stack" style="gap:9px">
+              ${actions.length ? actions.map((action) => `
+                <div class="insight ${action.tone}"><span class="ii">${action.icon}</span>
+                  <div style="flex:1;min-width:0"><strong>${esc(action.title)}</strong><br/>${esc(action.detail)}
+                    <div style="margin-top:6px"><button type="button" class="btn btn-sm" data-ai-tab="${action.target}">${esc(action.label)} →</button></div>
+                  </div>
+                </div>`).join('')
+    : '<div class="insight success"><span class="ii">✅</span><div>Aucune priorité urgente détectée. Continuez à suivre vos ventes et vos stocks.</div></div>'}
             </div>
-            <div>
-              <div class="nav-group" style="padding-left:0">Heures de pointe</div>
-              <div id="hour-chart" style="height:120px"></div>
-              <div class="small muted" style="margin-top:10px">
-                Pic d'activité vers <strong>${data.rhythm.peakHour.hour}h</strong> ·
-                panier moyen ${money(data.rhythm.averageDailyRevenue / Math.max(1, data.rhythm.activeDays))} par jour actif
-              </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>📈 Activité & prévisions</h3></div>
+            <div class="card-pad stack" style="gap:12px">
+              <div class="row"><span class="stat-label">Ventes aujourd’hui</span><span class="spacer"></span><strong>${money(b.todayRevenue)}${todayVsYesterday !== null ? ` · ${todayVsYesterday >= 0 ? '+' : ''}${todayVsYesterday} % vs hier` : ''}</strong></div>
+              <div class="row"><span class="stat-label">Prévision · 7 jours</span><span class="spacer"></span><strong>${money(data.metrics.weekForecastRevenue)}</strong></div>
+              <div class="row"><span class="stat-label">Rythme de vente</span><span class="spacer"></span><strong>${money(rhythm.averageDailyRevenue)} / jour actif</strong></div>
+              <div class="row"><span class="stat-label">Meilleur jour</span><span class="spacer"></span><strong>${rhythm.bestDay?.name ? esc(rhythm.bestDay.name) : 'Données insuffisantes'}</strong></div>
+              <div class="row"><span class="stat-label">Heure de pointe</span><span class="spacer"></span><strong>${rhythm.peakHour?.hour !== undefined ? `${num(rhythm.peakHour.hour)} h` : '—'}</strong></div>
+              ${isOwner ? `<div class="insight info"><span class="ii">💳</span><div>Crédits clients à recouvrer : <strong>${money(b.due)}</strong></div></div>` : ''}
+              <div class="small muted">Estimations indicatives calculées à partir de l’historique de cette boutique.</div>
             </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>📝 Briefing du commerce</h3><div class="spacer"></div>
+            <button type="button" class="btn btn-sm" id="copy-briefing">Copier</button></div>
+          <div class="card-pad">
+            <div class="receipt" style="white-space:pre-wrap;font-size:.84rem;line-height:1.65">${esc(b.text)}</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>💬 Demandez à votre assistant IA</h3><div class="spacer"></div>
+            <button type="button" class="btn btn-sm btn-soft" data-ai-tab="ask">Ouvrir l’assistant →</button></div>
+          <div class="card-pad">
+            <div class="row" style="gap:8px;flex-wrap:nowrap">
+              <input class="input" id="ai-question-shortcut" aria-label="Question à l’assistant IA" placeholder="Ex. quels produits dois-je commander ?" style="flex:1;min-width:0" />
+              <button type="button" class="btn btn-primary" id="ai-ask-shortcut">${icon('search')} Demander</button>
+            </div>
+            <div class="small muted" style="margin-top:8px">Le moteur local relie stock, ventes et réapprovisionnement. Les réponses restent limitées à vos droits.</div>
           </div>
         </div>
       </div>`;
-  }
-
-  function hourBars(hours) {
-    const max = Math.max(...hours, 1);
-    return `<div class="chart" style="height:110px;gap:3px">
-      ${hours.map((v, h) => (v > 0 || (h >= 7 && h <= 21)
-    ? `<div class="chart-col" title="${h}h : ${money(v)}">
-          <div class="chart-bar ${v === max ? 'today' : ''}" style="height:${Math.max(3, Math.round((v / max) * 100))}%;max-width:18px"></div>
-          ${h % 3 === 0 ? `<div class="chart-label" style="font-size:.6rem">${h}h</div>` : '<div class="chart-label" style="font-size:.6rem">&nbsp;</div>'}
-        </div>` : '')).join('')}
-    </div>`;
   }
 
   function tabReorder() {

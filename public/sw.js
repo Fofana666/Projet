@@ -3,7 +3,7 @@
    Coquille de l'application hors ligne + démarrage rapide.
    Les appels /api/* ne sont JAMAIS mis en cache (données en direct).
    ================================================================= */
-const VERSION = 'gestistock-v1.9.1';
+const VERSION = 'gestistock-v1.9.2';
 const SHELL = [
   '/',
   '/index.html',

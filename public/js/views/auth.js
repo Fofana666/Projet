@@ -77,14 +77,14 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
           <h2 style="font-size:1.35rem;margin-bottom:4px">Qui êtes-vous ?</h2>
-          <p class="muted small" style="margin-bottom:16px">Choisissez votre nom, puis saisissez votre code PIN.</p>
+          <p class="muted small" style="margin-bottom:16px">Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.</p>
           <div class="user-pick" id="user-pick"></div>
           <div id="pin-zone" style="margin-top:18px"></div>
           <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
-          <div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
-            Comptes de démonstration : <strong>Awa</strong> (propriétaire) PIN <strong>1234</strong>,
-            <strong>Koffi</strong> (caissier) PIN <strong>1111</strong>
-          </div>
+          ${demoCredentials?.length ? `<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
+            Démonstration locale uniquement :
+            ${demoCredentials.map((u) => `<div><strong>${esc(u.name)}</strong> (${esc(u.role)}) · PIN <strong>${esc(u.pin)}</strong></div>`).join('')}
+          </div>` : ''}
         </div>
       </div>
     </div>`;
@@ -143,6 +143,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
           <button class="btn btn-ghost btn-sm" id="change-user">changer</button>
         </div>
         <div class="pin-display" id="pin-dots"></div>
+        <p class="small muted" style="text-align:center;margin:0 0 10px">Entrez les 4 à 8 chiffres, puis touchez <strong>OK</strong>.</p>
         <div class="keypad" id="keypad">
           ${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `<button data-k="${n}">${n}</button>`).join('')}
           <button class="fn" data-k="del">⌫</button>
@@ -163,22 +164,15 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             errorState = false;
             pin = '';
             updateDots();
+            msg.textContent = '';
           }
-          if (k === 'del') { pin = pin.slice(0, -1); updateDots(); return; }
+          if (k === 'del') { pin = pin.slice(0, -1); updateDots(); msg.textContent = ''; return; }
           if (k === 'ok') { submit(pin); return; }
-          if (pin.length < 8) { pin += k; updateDots(); scheduleAutoSubmit(); }
+          if (pin.length < 8) { pin += k; updateDots(); msg.textContent = ''; }
         });
       });
       document.addEventListener('keydown', keyHandler);
       updateDots();
-    }
-
-    /* Laisse le temps de saisir un 5e/6e chiffre avant d'envoyer */
-    let autoTimer = null;
-    function scheduleAutoSubmit() {
-      clearTimeout(autoTimer);
-      if (pin.length < 4) return;
-      autoTimer = setTimeout(() => { if (pin.length >= 4) submit(pin); }, 750);
     }
 
     function updateDots() {
@@ -200,13 +194,12 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
         if (errorState) { errorState = false; pin = ''; }
         if (pin.length < 8) pin += e.key;
         updateDots();
-        scheduleAutoSubmit();
+        msg.textContent = '';
       } else if (e.key === 'Backspace') {
         pin = pin.slice(0, -1);
-        clearTimeout(autoTimer);
         updateDots();
+        msg.textContent = '';
       } else if (e.key === 'Enter') {
-        clearTimeout(autoTimer);
         submit(pin);
       }
     }
@@ -234,7 +227,10 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     async function submit(pinOverride) {
       if (!app.selected || busy) return;
       const pinValue = typeof pinOverride === 'string' ? pinOverride : pin;
-      if (stage.step === 1 && pinValue.length < 4) return;
+      if (stage.step === 1 && pinValue.length < 4) {
+        msg.innerHTML = '<span style="color:var(--red-500);font-weight:600">Le PIN doit contenir au moins 4 chiffres.</span>';
+        return;
+      }
       busy = true;
       msg.innerHTML = '<span class="muted">Connexion…</span>';
       const body = { name: app.selected.name, pin: pinValue };

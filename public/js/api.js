@@ -3,16 +3,29 @@
    ================================================================= */
 import { storage } from './storage.js';
 import { normalizeActivity } from './activities.js';
+import { isSupportToken, supportPortal } from './support-access.js';
 
 const TOKEN_KEY = 'gestistock.token';
-
+const SUPPORT_TOKEN_KEY = 'gestistock.support.token';
 const STORE_KEY = 'gestistock.store';
 
+function portal() { return typeof location === 'undefined' ? '' : supportPortal(location); }
+function initialToken() {
+  const normal = storage.get(TOKEN_KEY) || '';
+  const support = storage.get(SUPPORT_TOKEN_KEY) || '';
+  if (isSupportToken(normal)) {
+    if (!support) storage.set(SUPPORT_TOKEN_KEY, normal);
+    storage.remove(TOKEN_KEY);
+    return portal() === 'developer' ? (support || normal) : '';
+  }
+  return portal() === 'developer' ? support : normal;
+}
+
 export const state = {
-  token: storage.get(TOKEN_KEY) || '',
+  token: initialToken(),
   user: null,
   stores: [],
-  store: storage.get(STORE_KEY) || '',   // boutique active
+  store: portal() === 'developer' ? '' : (storage.get(STORE_KEY) || ''),   // boutique active
   settings: {},
   roles: {},
   products: [],
@@ -27,15 +40,17 @@ export const state = {
 };
 
 export function setStore(id) {
+  if (portal() === 'developer') { state.store = ''; return; }
   state.store = id || '';
   if (id) storage.set(STORE_KEY, id);
   else storage.remove(STORE_KEY);
 }
 
 export function setToken(token) {
+  const key = portal() === 'developer' || isSupportToken(token || state.token) ? SUPPORT_TOKEN_KEY : TOKEN_KEY;
   state.token = token || '';
-  if (token) storage.set(TOKEN_KEY, token);
-  else storage.remove(TOKEN_KEY);
+  if (token) storage.set(key, token);
+  else storage.remove(key);
 }
 
 export class ApiError extends Error {
@@ -68,7 +83,7 @@ async function request(method, path, body, opts = {}) {
   const isJson = (res.headers.get('content-type') || '').includes('application/json');
   const data = isJson ? await res.json() : null;
   if (!res.ok) {
-    if (res.status === 401) onUnauthorized();
+    if (res.status === 401 && state.token && !['/api/auth/login', '/api/setup', '/api/support/redeem'].includes(path)) onUnauthorized();
     throw new ApiError(data?.error || `Erreur ${res.status}`, res.status, data);
   }
   return data;

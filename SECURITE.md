@@ -97,26 +97,12 @@ réordonner une ligne **casse la chaîne**.
 
 ## 5 bis. Accès développeur temporaire (support)
 
-L’écran **Espace développeur** est visible au propriétaire et, après invitation, au développeur.
-Il donne accès au dépôt source et à un diagnostic technique **en lecture seule** : version,
-stockage, état des sauvegardes, intégrité du journal et compteurs d’erreurs. Le diagnostic seul ne
-donne accès ni aux ventes, ni aux clients, ni aux paramètres sensibles, ni à la modification du
-commerce. Le lien source et les informations publiques (version, environnement d’exécution) sont
-également disponibles sur l’écran de connexion, sans invitation ; le diagnostic détaillé de
-l’instance reste protégé par le code du propriétaire.
+L’espace n’est affiché nulle part dans l’application normale : ni sur la connexion, ni dans les menus, ni dans les Paramètres. Il possède deux adresses séparées : **`/developpeur/autorisation`** pour le propriétaire et **`/developpeur`** pour le développeur. Les adresses seules ne donnent aucun droit ; les API du support exigent une authentification. Le dépôt source et le diagnostic technique **en lecture seule** (version, stockage, sauvegardes, intégrité du journal et compteurs d’erreurs) ne sont pas exposés publiquement par l’application. Le diagnostic seul ne donne accès ni aux ventes, ni aux clients, ni aux paramètres sensibles, ni à la modification du commerce.
 
-1. Le propriétaire ouvre **Espace développeur → Créer un code d’accès** et confirme avec son PIN.
-2. Choisissez **Diagnostic technique uniquement** (par défaut) ou **Instance : consulter les données
-   du commerce** si le problème le nécessite. Cette seconde option autorise uniquement la lecture
-   des produits, ventes et clients ; aucune modification ni aucun secret n’est accessible. Le code
-   est affiché une seule fois : il est valable **24 h**, utilisable **une fois**, puis ouvre une session
-   de **15, 30, 60 ou 120 minutes à partir de son utilisation**. Transmettez-le en privé au développeur.
-3. Le développeur ouvre l’adresse de cette instance et choisit **Accès développeur / support**
-   sur l’écran de connexion, puis saisit le code. Il n’a pas besoin du PIN du client.
-4. Le propriétaire peut révoquer le code ou fermer la session immédiatement depuis le même écran.
-   La création, l’utilisation, la révocation et les consultations du diagnostic ou des données
-   autorisées sont tracées dans le journal. Il n’existe aucun compte développeur permanent ni code
-   maître intégré.
+1. Le propriétaire ouvre **`/developpeur/autorisation`** sur l’instance et se connecte avec son compte. Il choisit **Créer un code d’accès** et confirme avec son PIN.
+2. Choisissez **Diagnostic technique uniquement** (par défaut) ou **Instance : consulter les données du commerce** si le problème le nécessite. Cette seconde option autorise uniquement la lecture des produits, ventes et clients ; aucune modification ni aucun secret n’est accessible. Le code est affiché une seule fois : il est valable **24 h**, utilisable **une fois**, puis ouvre une session de **15, 30, 60 ou 120 minutes à partir de son utilisation**. Transmettez-le en privé au développeur, séparément du lien.
+3. Le développeur ouvre **`/developpeur`** sur la même instance et saisit le code. Il n’a pas besoin du PIN du client. L’ancien lien `/?support=1` reste compatible, mais n’est pas annoncé dans l’application.
+4. Le propriétaire peut révoquer le code ou fermer la session immédiatement depuis son portail séparé. La création, l’utilisation, la révocation et les consultations du diagnostic ou des données autorisées sont tracées dans le journal. Il n’existe aucun compte développeur permanent ni code maître intégré.
 
 Le lien source par défaut est le dépôt du projet. Un hébergeur peut le remplacer avec
 `GESTISTOCK_SOURCE_URL` (URL HTTPS sans identifiants). Si le dépôt est privé, le développeur doit

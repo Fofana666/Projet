@@ -377,14 +377,6 @@ export async function renderSettings(root, ctx) {
       </div>
 
       <div class="card">
-        <div class="card-head"><h3>${icon('code')} Espace développeur</h3></div>
-        <div class="card-pad row" style="gap:10px;flex-wrap:wrap;align-items:center">
-          <div style="flex:1;min-width:220px" class="small muted">Code source, diagnostic technique et accès temporaire autorisé par le propriétaire.</div>
-          <button class="btn" id="open-developer">${icon('external')} Ouvrir l’espace développeur</button>
-        </div>
-      </div>
-
-      <div class="card">
         <div class="card-head"><h3>${icon('shield')} Sauvegardes & données</h3></div>
         <div class="card-pad">
           <div class="insight info" style="margin-bottom:14px">
@@ -458,8 +450,6 @@ export async function renderSettings(root, ctx) {
     root.querySelector('#shop-messages')?.addEventListener('click', () => ctx.navigate('notifications'));
     return;
   }
-
-  root.querySelector('#open-developer')?.addEventListener('click', () => ctx.navigate('developer'));
 
   root.querySelector('#shop-form').addEventListener('submit', async (e) => {
     e.preventDefault();

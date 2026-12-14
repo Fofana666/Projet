@@ -1,5 +1,6 @@
 import { api, state, setToken } from '../api.js';
 import { icon, esc, toast, fmtDate, money, openModal, confirmDialog } from '../ui.js';
+import { developerUrl, supportPortal } from '../support-access.js';
 
 const STATUS = {
   waiting: { label: 'En attente', className: 'pill-info' },
@@ -26,8 +27,14 @@ async function copyText(text) {
 }
 
 export async function renderDeveloper(root, ctx = {}) {
-  const isOwner = state.user?.role === 'owner';
-  const isSupport = state.user?.role === 'developer';
+  const portal = supportPortal(location);
+  const user = state.user;
+  const isOwner = portal === 'owner' && user?.role === 'owner';
+  const isSupport = portal === 'developer' && user?.role === 'developer';
+  if (!isOwner && !isSupport) {
+    root.innerHTML = '<div class="card card-pad"><div class="insight danger">Cet accès est réservé.</div></div>';
+    return;
+  }
   const demo = String(state.token || '').startsWith('demo-');
   let diagnostics = null;
   let invites = [];
@@ -46,7 +53,7 @@ export async function renderDeveloper(root, ctx = {}) {
       diagnostics = diag || null;
       invites = list?.invites || [];
     } catch (err) { error = err.message; }
-    if (active) paint();
+    if (active && state.user?.id === user.id && state.user?.role === user.role && supportPortal(location) === portal) paint();
   }
 
   function paint() {
@@ -56,13 +63,13 @@ export async function renderDeveloper(root, ctx = {}) {
           <div class="row" style="gap:12px;align-items:flex-start">
             <div class="avatar lg">${icon('code')}</div>
             <div style="flex:1;min-width:0">
-              <h2>Espace développeur</h2>
+              <h2>${isOwner ? 'Autorisation développeur' : 'Espace développeur'}</h2>
               <p class="soft small" style="margin-top:4px">Code source et diagnostic technique pour résoudre un problème sans partager les données du commerce.</p>
             </div>
-            <button class="btn btn-sm" id="developer-refresh">${icon('refresh')} Actualiser</button>
+            <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:flex-end">${isOwner ? '<a class="btn btn-sm" href="/">Retour à l’application</a>' : ''}<button class="btn btn-sm" id="developer-refresh">${icon('refresh')} Actualiser</button></div>
           </div>
           <div class="insight info" style="margin-top:14px"><span class="ii">🔒</span>
-            <div><strong>Accès en lecture seule.</strong> ${isSupport && state.user.supportScope === 'instance'
+            <div><strong>Accès en lecture seule.</strong> ${isSupport && user.supportScope === 'instance'
     ? 'Le propriétaire a autorisé la consultation des données du commerce. Aucun secret ni modification n’est accessible.'
     : 'Cet espace ne donne pas accès aux ventes, clients, codes, paramètres sensibles ou modifications du commerce.'}</div></div>
         </div>
@@ -72,10 +79,10 @@ export async function renderDeveloper(root, ctx = {}) {
         ${isSupport ? `<div class="card card-pad">
           <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
             <span class="pill pill-success">Session temporaire</span>
-            <div class="small muted" style="flex:1">Expire le <strong>${esc(fmtDate(state.user.supportExpiresAt))}</strong>. ${esc(scopeLabel(state.user.supportScope))}. L’accès se ferme automatiquement.</div>
+            <div class="small muted" style="flex:1">Expire le <strong>${esc(fmtDate(user.supportExpiresAt))}</strong>. ${esc(scopeLabel(user.supportScope))}. L’accès se ferme automatiquement.</div>
             <button class="btn btn-danger btn-sm" id="developer-logout">${icon('logout')} Fermer l’accès</button>
           </div>
-          ${state.user.supportScope === 'instance' ? '<button class="btn btn-primary" id="developer-instance" style="margin-top:10px">Consulter l’instance autorisée</button>' : ''}
+          ${user.supportScope === 'instance' ? '<button class="btn btn-primary" id="developer-instance" style="margin-top:10px">Consulter l’instance autorisée</button>' : ''}
         </div>` : ''}
 
         <div class="grid-2">
@@ -130,10 +137,10 @@ export async function renderDeveloper(root, ctx = {}) {
     root.querySelector('#developer-logout')?.addEventListener('click', () => closeSupport(true));
     root.querySelectorAll('[data-revoke]').forEach((button) => button.addEventListener('click', () => revoke(button.dataset.revoke)));
 
-    if (isSupport && state.user.supportExpiresAt && ctx.setTimer && !expiryScheduled) {
+    if (isSupport && user.supportExpiresAt && ctx.setTimer && !expiryScheduled) {
       expiryScheduled = true;
       ctx.setTimer(() => {
-        if (state.user?.supportExpiresAt && Date.now() >= new Date(state.user.supportExpiresAt).getTime()) closeSupport(false);
+        if (state.user?.id === user.id && user.supportExpiresAt && Date.now() >= new Date(user.supportExpiresAt).getTime()) closeSupport(false);
       }, 30000);
     }
   }
@@ -196,12 +203,12 @@ export async function renderDeveloper(root, ctx = {}) {
   }
 
   function showCode(code, invite) {
-    const link = new URL('/?support=1', location.origin).href;
+    const link = developerUrl(location.origin);
     const m = openModal({
       title: 'Code d’accès développeur', narrow: true,
       body: `<div class="insight warning" style="margin-bottom:12px"><span class="ii">⚠️</span><div>Ne partagez ce code qu’avec votre développeur. Il est valable 24 h et ne peut être utilisé qu’une fois.</div></div>
         <div class="developer-code" id="support-code">${esc(code)}</div>
-        <p class="small muted" style="margin-top:10px">Session : ${esc(durationLabel(invite.sessionMinutes))} · ${esc(scopeLabel(invite.scope))}. Le développeur choisit « Accès développeur » sur l’écran de connexion.</p>`,
+        <p class="small muted" style="margin-top:10px">Session : ${esc(durationLabel(invite.sessionMinutes))} · ${esc(scopeLabel(invite.scope))}. Transmettez séparément le lien privé et le code au développeur.</p>`,
       footer: '<button class="btn" id="support-copy-link">Copier le lien</button><button class="btn btn-primary" id="support-copy-code">Copier le code</button>',
     });
     m.overlay.querySelector('#support-copy-code').addEventListener('click', async () => {
@@ -228,6 +235,7 @@ export async function renderDeveloper(root, ctx = {}) {
   }
 
   async function closeSupport(callApi) {
+    if (state.user?.id !== user.id) return;
     if (callApi) { try { await api.post('/api/auth/logout'); } catch { /* session déjà expirée */ } }
     setToken('');
     state.user = null;
@@ -238,7 +246,8 @@ export async function renderDeveloper(root, ctx = {}) {
 }
 
 export async function renderSupportInstance(root, ctx = {}) {
-  if (state.user?.role !== 'developer' || state.user.supportScope !== 'instance') {
+  const user = state.user;
+  if (supportPortal(location) !== 'developer' || user?.role !== 'developer' || user.supportScope !== 'instance') {
     root.innerHTML = '<div class="card card-pad"><div class="insight danger">Le propriétaire n’a pas autorisé cet accès.</div></div>';
     return;
   }
@@ -259,7 +268,7 @@ export async function renderSupportInstance(root, ctx = {}) {
       data = await api.get(`/api/support/instance?${query}`);
       if (data?.store?.id) store = data.store.id;
     } catch (err) { error = err.message; }
-    if (active) paint();
+    if (active && state.user?.id === user.id && state.user?.role === user.role && supportPortal(location) === 'developer') paint();
   }
 
   function paint() {
@@ -297,9 +306,9 @@ export async function renderSupportInstance(root, ctx = {}) {
     return `<div class="card"><div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((row) => `<tr>${cells(row).map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
   }
 
-  if (ctx.setTimer && state.user.supportExpiresAt) {
+  if (ctx.setTimer && user.supportExpiresAt) {
     ctx.setTimer(() => {
-      if (state.user?.supportExpiresAt && Date.now() >= new Date(state.user.supportExpiresAt).getTime()) {
+      if (state.user?.id === user.id && user.supportExpiresAt && Date.now() >= new Date(user.supportExpiresAt).getTime()) {
         setToken(''); state.user = null; location.reload();
       }
     }, 30000);

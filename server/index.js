@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { APP_VERSION } from '../public/js/version.js';
 import { ACTIVITY_IDS, DEFAULT_ACTIVITY, isActivity, normalizeActivity } from '../public/js/activities.js';
+import { DEVELOPER_PATH, OWNER_SUPPORT_PATH, supportPortal } from '../public/js/support-access.js';
 import { mountPressing } from './pressing.js';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -181,7 +182,7 @@ function authOptional(req) {
 
 const SUPPORT_ROUTES = new Set([
   'GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/settings', 'GET /api/support/diagnostics',
-  'GET /api/support/instance',
+  'GET /api/support/instance', 'GET /api/support/source',
 ]);
 
 function requireAuth(req, res, next) {
@@ -376,7 +377,6 @@ app.get('/api/health', (req, res) => {
 app.get('/api/setup/status', wrap((req, res) => {
   const db = getDb();
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
-  const technical = publicSupportInfo();
   res.json({
     needsSetup: db.users.length === 0,
     needsPassword: !!(owner && owner.passwordHash && db.settings.passwordRequiredForOwner !== false),
@@ -385,8 +385,6 @@ app.get('/api/setup/status', wrap((req, res) => {
     activity: normalizeActivity(db.settings.activity),
     activities: ACTIVITY_IDS,
     version: 1,
-    sourceUrl: technical.sourceUrl,
-    technical,
   });
 }));
 
@@ -694,7 +692,7 @@ app.post('/api/auth/logout', requireAuth, wrap((req, res) => {
 /* ------------------------------------------------------------------ */
 /*  Support développeur : invitation temporaire, lecture seule         */
 /* ------------------------------------------------------------------ */
-app.get('/api/support/source', (req, res) => res.json(publicSupportInfo()));
+app.get('/api/support/source', requireAuth, requirePerm('support.view'), (req, res) => res.json(publicSupportInfo()));
 
 app.get('/api/support/invites', requireAuth, wrap((req, res) => {
   if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
@@ -3349,6 +3347,17 @@ app.use((req, res, next) => {
   res.set('X-Frame-Options', 'ALLOWALL');
   res.set('Content-Security-Policy', "frame-ancestors *");
   next();
+});
+
+/* Portails non annoncés dans l’application normale. L’authentification reste
+   assurée par le serveur ; ces pages ne sont ni mises en cache ni indexées. */
+app.get(['/', '/index.html', DEVELOPER_PATH, OWNER_SUPPORT_PATH, '/developer', '/developer/authorize'], (req, res, next) => {
+  const search = req.url.includes('?') ? req.url.slice(req.url.indexOf('?')) : '';
+  if (!supportPortal({ pathname: req.path, search })) return next();
+  res.set('Cache-Control', 'no-store');
+  res.set('X-Robots-Tag', 'noindex, nofollow');
+  res.set('Referrer-Policy', 'no-referrer');
+  res.sendFile(path.join(PUBLIC_DIR, 'index.html'), { maxAge: 0 });
 });
 
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true, setHeaders: (res, file) => {

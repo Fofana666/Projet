@@ -1,6 +1,7 @@
 import { api, state, setToken, setStore } from '../api.js';
 import { icon, toast, esc, initials, openModal } from '../ui.js';
 import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY } from '../activities.js';
+import { supportPortal } from '../support-access.js';
 
 const SIDE = `
   <div class="auth-side">
@@ -40,9 +41,9 @@ const SIDE = `
 export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) {
   const app = { users: [], selected: null, pin: '' };
   let needsSetup = false;
-  let sourceUrl = '';
-  let technical = null;
-  const supportOnly = !demoCredentials && new URLSearchParams(location.search).get('support') === '1';
+  const portal = !demoCredentials ? supportPortal(location) : '';
+  const supportOnly = portal === 'developer';
+  const ownerOnly = portal === 'owner';
 
   root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
 
@@ -54,8 +55,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       if (!demoCredentials) {
         const status = await api.get('/api/setup/status');
         needsSetup = status.needsSetup;
-        sourceUrl = status.sourceUrl || '';
-        technical = status.technical || null;
+        if (needsSetup && supportOnly) return renderSupportUnavailable();
         if (needsSetup) return renderSetup(status);
       }
       await renderLoginScreen();
@@ -72,6 +72,10 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     }
   }
 
+  function renderSupportUnavailable() {
+    root.innerHTML = `<div class="auth-wrap">${SIDE}<div class="auth-panel"><div class="auth-card"><h2>Accès développeur indisponible</h2><p class="muted small" style="margin:12px 0">Le propriétaire doit d’abord configurer l’application et autoriser votre accès.</p><a class="btn btn-ghost btn-block" href="/">Retour à l’application</a></div></div></div>`;
+  }
+
   /* ------------------------- Connexion ------------------------- */
   async function renderLoginScreen() {
     root.innerHTML = `<div class="auth-wrap">${SIDE}
@@ -82,15 +86,13 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div><div class="brand-name">GestiStock</div>
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
-          <h2 style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : 'Qui êtes-vous ?'}</h2>
-          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Saisissez le code fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
+          <h2 style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : ownerOnly ? 'Autorisation développeur' : 'Qui êtes-vous ?'}</h2>
+          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Saisissez le code fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.' : ownerOnly ? 'Connectez-vous avec le compte propriétaire pour créer ou révoquer une invitation.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
           <div class="user-pick" id="user-pick" ${supportOnly ? 'hidden' : ''}></div>
           <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
           <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
-          ${!demoCredentials ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Accès développeur / support</button>
-            ${sourceUrl ? `<a class="btn btn-ghost btn-block" href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:4px">${icon('external')} Code source du projet</a>` : ''}
-            ${technical ? `<div class="small muted" style="text-align:center;margin-top:4px">${esc(technical.app || 'GestiStock')} ${esc(technical.version || '')} · ${technical.runtime === 'cloudflare' ? 'Cloudflare Workers' : 'Node.js'} · informations publiques uniquement</div>` : ''}
-            ${supportOnly ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Connexion au compte du commerce</button>' : ''}` : ''}
+          ${supportOnly ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Saisir le code d’accès</button>` : ''}
+          ${portal ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Retour à l’application</button>' : ''}
           ${demoCredentials?.length ? `<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
             Démonstration locale uniquement :
             ${demoCredentials.map((u) => `<div><strong>${esc(u.name)}</strong> (${esc(u.role)}) · PIN <strong>${esc(u.pin)}</strong></div>`).join('')}
@@ -114,13 +116,13 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
           }));
         } else {
           const data = await api.get('/api/auth/users-public');
-          app.users = data.users || [];
+          app.users = (data.users || []).filter((user) => !ownerOnly || user.role === 'owner');
         }
       } catch {
         app.users = [];
       }
       if (!app.users.length) {
-        list.innerHTML = `<div class="insight warning">Aucun compte accessible. Rechargez la page.</div>`;
+        list.innerHTML = `<div class="insight warning">${ownerOnly ? 'Aucun compte propriétaire accessible.' : 'Aucun compte accessible. Rechargez la page.'}</div>`;
         return;
       }
       list.innerHTML = app.users.map((u) => `
@@ -219,6 +221,8 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     let stage = { step: 1, password: '', code2fa: '' };
 
     function finish(data) {
+      if (ownerOnly && data.user?.role !== 'owner') return resetToPin('Ce portail est réservé au propriétaire.');
+      if (supportOnly && data.user?.role !== 'developer') return;
       setToken(data.token);
       state.user = data.user;
       if (data.settings) state.settings = { ...state.settings, ...data.settings };
@@ -355,11 +359,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     }
 
     root.querySelector('#support-login')?.addEventListener('click', openSupportLogin);
-    root.querySelector('#support-normal')?.addEventListener('click', () => {
-      const url = new URL(location.href);
-      url.searchParams.delete('support');
-      location.href = url.href;
-    });
+    root.querySelector('#support-normal')?.addEventListener('click', () => { location.href = new URL('/', location.origin).href; });
     if (!supportOnly) await loadUsers();
     if (supportOnly) openSupportLogin();
   }

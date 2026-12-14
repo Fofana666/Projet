@@ -2,12 +2,23 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import {
+  createBackup as createD1Backup,
+  listBackups as listD1Backups,
+  loadBackup as loadD1Backup,
+  saveState as saveD1State,
+} from '../cloudflare/persistence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
 const DATA_DIR = process.env.GESTISTOCK_DATA_DIR || path.join(ROOT, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+
+const cloudflareRuntime = () => {
+  const runtime = globalThis.__GESTISTOCK_CLOUDFLARE_RUNTIME;
+  return runtime?.mode === 'cloudflare' ? runtime : null;
+};
 
 export const uid = (prefix = '') =>
   prefix + crypto.randomBytes(9).toString('base64url').replace(/[-_]/g, '');
@@ -93,8 +104,6 @@ export function defaultSettings() {
     autoBackupHours: 0,          // sauvegarde automatique (0 = désactivée)
     httpsEnabled: false,         // renseigné automatiquement si HTTPS détecté
     lastBackupAt: '',
-    // Divers
-    aiBriefingEnabled: true,     // briefing automatique du matin
     // Verrouillage employé (seul le propriétaire corrige le logiciel)
     employeeLock: true,
     requirePinForStockAdjust: true,
@@ -140,10 +149,32 @@ export function defaultDb() {
 let db = null;
 let writeTimer = null;
 let writing = false;
+let cloudflareDirty = false;
+let cloudflareWritePromise = null;
+
+const ARRAY_COLLECTIONS = [
+  'users', 'stores', 'categories', 'products', 'movements', 'sales', 'purchases',
+  'suppliers', 'clients', 'expenses', 'notifications', 'audit', 'sessions', 'grants',
+  'cashSessions', 'stockCounts', 'promotions', 'transfers',
+];
 
 function ensureDirs() {
+  if (cloudflareRuntime()) return;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
+}
+
+function normalizeDatabase(source) {
+  const defaults = defaultDb();
+  const input = source && typeof source === 'object' && !Array.isArray(source) ? source : {};
+  db = { ...defaults, ...input };
+  db.meta = { ...defaults.meta, ...(input.meta || {}) };
+  db.settings = { ...defaultSettings(), ...(input.settings || {}) };
+  for (const key of ARRAY_COLLECTIONS) {
+    if (!Array.isArray(db[key])) db[key] = [];
+  }
+  migrate(db);
+  return db;
 }
 
 /* Migration douce : mono-boutique -> multi-boutiques */
@@ -182,6 +213,20 @@ export function migrate(database) {
 }
 
 export function load() {
+  const runtime = cloudflareRuntime();
+  if (runtime) {
+    if (runtime.initialState == null) {
+      cloudflareDirty = true;
+      return normalizeDatabase(defaultDb());
+    }
+    try {
+      return normalizeDatabase(JSON.parse(String(runtime.initialState)));
+    } catch (err) {
+      // En cloud, ne jamais réinitialiser silencieusement une base illisible.
+      throw new Error(`État GestiStock D1 illisible; initialisation refusée : ${err.message}`);
+    }
+  }
+
   ensureDirs();
   if (!fs.existsSync(DB_FILE)) {
     db = defaultDb();
@@ -189,17 +234,7 @@ export function load() {
   }
 
   try {
-    const raw = fs.readFileSync(DB_FILE, 'utf8');
-    db = { ...defaultDb(), ...JSON.parse(raw) };
-    db.meta = { ...defaultDb().meta, ...db.meta };
-    db.settings = { ...defaultSettings(), ...db.settings };
-    for (const k of ['users', 'stores', 'categories', 'products', 'movements', 'sales',
-      'purchases', 'suppliers', 'clients', 'expenses', 'notifications', 'audit',
-      'sessions', 'grants', 'cashSessions', 'stockCounts', 'promotions', 'transfers']) {
-      if (!Array.isArray(db[k])) db[k] = [];
-    }
-    migrate(db);
-    return db;
+    return normalizeDatabase(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
   } catch (err) {
     console.error('⚠️  Base illisible, sauvegarde puis réinitialisation :', err.message);
     try {
@@ -217,6 +252,11 @@ export function getDb() {
 
 export function save({ immediate = false } = {}) {
   if (!db) return;
+  if (cloudflareRuntime()) {
+    cloudflareDirty = true;
+    if (immediate) return persistStore();
+    return cloudflareRuntime().schedulePersist?.();
+  }
   if (immediate) {
     flush();
     return;
@@ -226,6 +266,43 @@ export function save({ immediate = false } = {}) {
     writeTimer = null;
     flush();
   }, 120);
+}
+
+export async function persistStore() {
+  const runtime = cloudflareRuntime();
+  if (!runtime) {
+    flush();
+    return;
+  }
+  if (!db || !cloudflareDirty) {
+    if (cloudflareWritePromise) await cloudflareWritePromise;
+    return;
+  }
+  if (cloudflareWritePromise) {
+    await cloudflareWritePromise;
+    if (cloudflareDirty) return persistStore();
+    return;
+  }
+
+  cloudflareWritePromise = (async () => {
+    while (cloudflareDirty) {
+      const snapshot = JSON.stringify(db);
+      cloudflareDirty = false;
+      try {
+        await saveD1State(runtime.database, snapshot, nowISO());
+      } catch (err) {
+        cloudflareDirty = true;
+        throw err;
+      }
+    }
+  })();
+
+  try {
+    await cloudflareWritePromise;
+  } finally {
+    cloudflareWritePromise = null;
+  }
+  if (cloudflareDirty) await persistStore();
 }
 
 function flush() {
@@ -245,6 +322,20 @@ function flush() {
 }
 
 export function backupNow(label = 'auto') {
+  const runtime = cloudflareRuntime();
+  if (runtime) {
+    return (async () => {
+      await persistStore();
+      const safeLabel = String(label || 'auto').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 30) || 'auto';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const file = `db-${safeLabel}-${stamp}.json`;
+      await createD1Backup(runtime.database, {
+        file, label: safeLabel, json: JSON.stringify(getDb()), createdAt: nowISO(),
+      });
+      return file;
+    })();
+  }
+
   ensureDirs();
   flush();
   if (!fs.existsSync(DB_FILE)) return null;
@@ -255,6 +346,8 @@ export function backupNow(label = 'auto') {
 }
 
 export function listBackups() {
+  const runtime = cloudflareRuntime();
+  if (runtime) return listD1Backups(runtime.database);
   ensureDirs();
   return fs.readdirSync(BACKUP_DIR)
     .filter((f) => f.endsWith('.json'))
@@ -267,6 +360,29 @@ export function listBackups() {
 }
 
 export function restoreBackup(file) {
+  const runtime = cloudflareRuntime();
+  if (runtime) {
+    return (async () => {
+      const json = await loadD1Backup(runtime.database, file);
+      if (json == null) {
+        const err = new Error('Sauvegarde introuvable');
+        err.status = 404;
+        throw err;
+      }
+      let restored;
+      try {
+        restored = JSON.parse(json);
+      } catch {
+        throw new Error('Sauvegarde GestiStock illisible; restauration refusée.');
+      }
+      runtime.initialState = json;
+      normalizeDatabase(restored);
+      cloudflareDirty = true;
+      await persistStore();
+      return true;
+    })();
+  }
+
   const safe = path.basename(String(file || ''));
   const full = path.join(BACKUP_DIR, safe);
   if (!safe.endsWith('.json') || !fs.existsSync(full)) {
@@ -280,7 +396,7 @@ export function restoreBackup(file) {
 }
 
 export function dataDir() {
-  return DATA_DIR;
+  return cloudflareRuntime() ? 'Cloudflare D1' : DATA_DIR;
 }
 
 load();

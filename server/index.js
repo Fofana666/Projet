@@ -2991,20 +2991,20 @@ app.delete('/api/users/:id', requireAuth, requirePerm('users.manage'), wrap((req
 /* ------------------------------------------------------------------ */
 /*  Sauvegardes                                                        */
 /* ------------------------------------------------------------------ */
-app.get('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
-  res.json({ backups: listBackups(), dataDir: dataDir() });
+app.get('/api/backups', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  res.json({ backups: await listBackups(), dataDir: dataDir() });
 }));
 
-app.post('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+app.post('/api/backups', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
   const db = getDb();
-  const file = backupNow('manuel');
+  const file = await backupNow('manuel');
   db.settings.lastBackupAt = nowISO();
   save();
   audit({ action: 'backup_create', actor: req.user, label: 'Sauvegarde manuelle créée' });
   res.status(201).json({ ok: true, file: path.basename(file || ''), at: db.settings.lastBackupAt });
 }));
 
-app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
   /* Restaurer écrase toutes les données : code propriétaire obligatoire */
   const owner = getDb().users.find((u) => u.role === 'owner' && u.active !== false);
   const code = String(req.body?.ownerPin || '');
@@ -3012,7 +3012,7 @@ app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wr
   if (!isOwner && !verifyPin(code, owner?.pinHash)) {
     fail(403, 'Code du propriétaire requis pour restaurer une sauvegarde', { needsOwnerPin: true, action: 'backup_restore' });
   }
-  restoreBackup(req.body?.file);
+  await restoreBackup(req.body?.file);
   audit({ action: 'backup_restore', actor: req.user, label: `Restauration de ${req.body?.file}`, severity: 'warning' });
   res.json({ ok: true });
 }));
@@ -3210,7 +3210,7 @@ function startBriefingScheduler() {
 /* ------------------------------------------------------------------ */
 /*  Entretien automatique : sauvegardes, sessions, ménage du journal   */
 /* ------------------------------------------------------------------ */
-function securityHousekeeping() {
+async function securityHousekeeping() {
   const db = getDb();
   const s = db.settings;
   const now = Date.now();
@@ -3230,7 +3230,7 @@ function securityHousekeeping() {
     const last = s.lastBackupAt ? new Date(s.lastBackupAt).getTime() : 0;
     if (!last || now - last > hours * 3600000) {
       try {
-        backupNow('auto');
+        await backupNow('auto');
         s.lastBackupAt = nowISO();
         audit({ action: 'backup_create', actor: null, label: 'Sauvegarde automatique' });
       } catch (e) {
@@ -3258,10 +3258,19 @@ function securityHousekeeping() {
 
 function startHousekeeping() {
   const tick = () => {
-    try { securityHousekeeping(); } catch (e) { console.error('Entretien :', e.message); }
+    securityHousekeeping().catch((e) => console.error('Entretien :', e.message));
   };
   setTimeout(tick, 15 * 1000);
   setInterval(tick, 30 * 60 * 1000).unref?.();
+}
+
+export async function runCloudflareScheduledTasks() {
+  try {
+    await sendDailyBriefingIfDue();
+  } catch (e) {
+    console.error('Briefing planifié :', e.message);
+  }
+  await securityHousekeeping();
 }
 
 /* Nouveaux réglages / tables du pack commerce */
@@ -3294,12 +3303,31 @@ process.on('uncaughtException', (err) => {
   } catch { /* la journalisation ne doit pas faire tomber le serveur */ }
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
-  console.log(`   Données : ${dataDir()}`);
-  startBriefingScheduler();
-  startHousekeeping();
-});
+let serverStartPromise = null;
+
+export function startCloudflareServer() {
+  if (!serverStartPromise) {
+    serverStartPromise = new Promise((resolve, reject) => {
+      const server = app.listen(PORT, HOST, () => {
+        console.log('✅ GestiStock démarré dans le Durable Object Cloudflare');
+        resolve(server);
+      });
+      server.once('error', reject);
+    });
+  }
+  return serverStartPromise;
+}
+
+function startLocalServer() {
+  app.listen(PORT, HOST, () => {
+    console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
+    console.log(`   Données : ${dataDir()}`);
+    startBriefingScheduler();
+    startHousekeeping();
+  });
+}
+
+if (process.env.GESTISTOCK_RUNTIME !== 'cloudflare') startLocalServer();
 
 /* ------------------------------------------------------------------ */
 /*  Reçu public : page HTML autonome (aucun script, aucune donnée      */

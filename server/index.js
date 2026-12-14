@@ -35,6 +35,7 @@ import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { lookupPublicData, PublicDataError } from './public-data.js';
 import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './live.js';
 import { mountSupport } from './support.js';
+import { createTenantBoundary } from './tenant-boundary.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
@@ -63,6 +64,14 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+// En configuration mono-entreprise stricte, aucun endpoint API n'est exécuté
+// tant que le disque monté n'a pas confirmé son association à cette instance.
+app.use('/api', createTenantBoundary({
+  expectedTenantId: process.env.GESTISTOCK_TENANT_ID,
+  requireTenantId: process.env.GESTISTOCK_REQUIRE_TENANT_ID,
+  getDb,
+}));
 
 /* Le webhook WhatsApp est monté AVANT le parseur JSON : Meta signe le corps
    brut, il faut donc le conserver tel quel. */

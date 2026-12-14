@@ -35,7 +35,9 @@ Pour chaque nouvelle entreprise :
 3. Gardez `GESTISTOCK_DATA_DIR=/var/data` et créez un disque persistant propre à ce service. **Ne partagez jamais un disque entre entreprises.**
 4. Configurez le compte propriétaire de cette entreprise depuis l’écran de première installation.
 
-Au démarrage, l’application associe le fichier de données à `GESTISTOCK_TENANT_ID`; si un disque appartenant à une autre entreprise est monté par erreur, le démarrage est refusé au lieu d’exposer ses données.
+Au démarrage, l’application associe le fichier de données à `GESTISTOCK_TENANT_ID`. En mode strict, une barrière serveur revalide cette association sur **chaque requête `/api`**; si un disque appartenant à une autre entreprise est monté par erreur, toutes les lectures et écritures API sont refusées (HTTP 503) avant d’atteindre les routes métier.
+
+Cette isolation est volontairement **mono-entreprise par service/disque**. Le dépôt n’implémente pas un mode SaaS partagé avec `companyId` filtré dans chaque requête SQL/collection; ne regroupez pas plusieurs entreprises dans une même instance ou un même disque.
 
 Les demandes de support sont transmises au hub par le serveur, avec un jeton propre à l’installation. Le client peut ensuite consulter ses propres tickets et réponses. Les diagnostics sont limités à la version, la page (sans paramètres d’URL), le navigateur, la langue, le fuseau horaire et l’état réseau/service worker. Les PIN, mots de passe, jetons et clés API sont exclus ou masqués côté serveur. Aucun fichier, journal complet, donnée de caisse ou adresse IP n’est joint.
 

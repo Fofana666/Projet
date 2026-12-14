@@ -114,6 +114,15 @@ function emptyFor(clean) {
     .sort((a, b) => b.length - a.length)[0];
   if (near) return boot.users[demo.accountKey][near];
   if (pathOnly.startsWith('/api/users')) return boot.users.owner?.['/api/users'] || [];
+  if (pathOnly.startsWith('/api/public-data/')) {
+    const barcode = pathOnly.split('/').pop() || '';
+    return {
+      barcode,
+      generatedAt: new Date().toISOString(),
+      product: { available: false, found: false, error: 'Les sources publiques ne sont pas connectées dans la démo statique.' },
+      prices: { available: false, barcode, countryCode: '', total: 0, observations: [], error: 'La comparaison de prix est disponible sur la version serveur de GestiStock.' },
+    };
+  }
   if (pathOnly.startsWith('/api/sales/')) return { ok: true, demo: true };
   return [];
 }

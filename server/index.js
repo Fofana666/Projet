@@ -32,6 +32,7 @@ import {
   buildBriefing, answerQuestion, askGenerative, forecastDemand,
 } from './ai.js';
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
+import { lookupPublicData, PublicDataError } from './public-data.js';
 import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './live.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
@@ -956,6 +957,23 @@ app.delete('/api/categories/:id', requireAuth, requirePerm('products.manage'), w
 }));
 
 /* ------------------------------------------------------------------ */
+/*  Sources publiques gratuites (catalogue produit + prix observés)    */
+/* ------------------------------------------------------------------ */
+app.get('/api/public-data/:barcode', requireAuth, requirePerm('products.view'), wrap(async (req, res) => {
+  // Le proxy serveur évite d'exposer l'API tierce au navigateur, garde une
+  // liste d'hôtes fixe (pas de SSRF) et respecte les quotas publics par IP.
+  const limit = firewallHit('public-data:shared', { limit: 120, blockMs: 60_000 });
+  if (limit.blocked) fail(429, 'Trop de consultations des sources publiques. Réessayez dans une minute.');
+  const countryCode = String(req.query.country || '').trim();
+  try {
+    res.json(await lookupPublicData(req.params.barcode, { countryCode }));
+  } catch (error) {
+    if (error instanceof PublicDataError) fail(error.status, error.message);
+    throw error;
+  }
+}));
+
+/* ------------------------------------------------------------------ */
 /*  Produits                                                           */
 /* ------------------------------------------------------------------ */
 /** Accepte une URL http(s) ou une image en data URI (photo prise au téléphone, ≤ 3 Mo) */
@@ -1034,6 +1052,8 @@ app.post('/api/products', requireAuth, requirePerm('products.view'), wrap((req, 
     barcode: String(b.barcode || '').trim(),
     categoryId: b.categoryId || '',
     unit: String(b.unit || 'pièce').trim(),
+    brand: String(b.brand || '').trim().slice(0, 120),
+    packaging: String(b.packaging || '').trim().slice(0, 120),
     price,
     cost: Number(b.cost || 0),
     stock: Number(b.stock || 0),
@@ -1064,9 +1084,15 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((re
   if (!p) fail(404, 'Produit introuvable');
   const b = req.body || {};
   const authz = ownerAuthorization(req, { action: 'product_update', pin: b.ownerPin });
-  const snapshot = { name: p.name, price: p.price, cost: p.cost, stock: p.stock, unit: p.unit };
+  const snapshot = {
+    name: p.name, brand: p.brand || '', packaging: p.packaging || '',
+    price: p.price, cost: p.cost, stock: p.stock, unit: p.unit,
+  };
   for (const key of ['name', 'sku', 'barcode', 'categoryId', 'unit', 'supplierId']) {
     if (b[key] !== undefined) p[key] = String(b[key]);
+  }
+  for (const key of ['brand', 'packaging']) {
+    if (b[key] !== undefined) p[key] = String(b[key]).trim().slice(0, 120);
   }
   for (const key of ['price', 'cost']) {
     if (b[key] !== undefined) p[key] = Number(b[key]);
@@ -1094,7 +1120,10 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((re
     target: p.id,
     label: p.name,
     before: snapshot,
-    after: { name: p.name, price: p.price, cost: p.cost, stock: p.stock, unit: p.unit },
+    after: {
+      name: p.name, brand: p.brand || '', packaging: p.packaging || '',
+      price: p.price, cost: p.cost, stock: p.stock, unit: p.unit,
+    },
     ownerAuthorized: authz.byOwner || !!b.ownerPin,
     reason: b.reason || '',
   });

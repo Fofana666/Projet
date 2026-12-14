@@ -369,7 +369,7 @@ export function mountSupport(app, {
           ...input,
         },
       });
-      return res.status(201).json(result.ticket);
+      return res.status(201).json({ ticket: result.ticket });
     }
 
     const db = ensureTables();

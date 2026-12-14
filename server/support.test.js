@@ -192,3 +192,112 @@ test('support tickets stay scoped, can be tracked centrally, and never expose in
   const noToken = await fetch(`${base}/api/support/admin/tickets`);
   assert.equal(noToken.status, 401);
 });
+
+test('remote customer ticket creation preserves the public ticket response envelope', async () => {
+  const originalEnv = {
+    hubUrl: process.env.GESTISTOCK_SUPPORT_HUB_URL,
+    tenantToken: process.env.GESTISTOCK_SUPPORT_TENANT_TOKEN,
+    nodeEnv: process.env.NODE_ENV,
+  };
+  const restoreEnv = () => {
+    if (originalEnv.hubUrl === undefined) delete process.env.GESTISTOCK_SUPPORT_HUB_URL;
+    else process.env.GESTISTOCK_SUPPORT_HUB_URL = originalEnv.hubUrl;
+    if (originalEnv.tenantToken === undefined) delete process.env.GESTISTOCK_SUPPORT_TENANT_TOKEN;
+    else process.env.GESTISTOCK_SUPPORT_TENANT_TOKEN = originalEnv.tenantToken;
+    if (originalEnv.nodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = originalEnv.nodeEnv;
+  };
+  let hubServer;
+  let clientServer;
+  const close = (server) => server && new Promise((resolve) => server.close(resolve));
+
+  try {
+    process.env.NODE_ENV = 'test';
+    const hubApp = express();
+    hubApp.use(express.json());
+    const hubDb = {
+      meta: { tenantId: 'support-hub' },
+      settings: { businessName: 'GestiStock Support' },
+      supportTickets: [],
+      supportTenants: [],
+    };
+    let hubSequence = 0;
+    const hubUid = (prefix = '') => `${prefix}${++hubSequence}`;
+    const nowISO = () => new Date().toISOString();
+    const wrap = (handler) => (req, res, next) => {
+      try {
+        const result = handler(req, res, next);
+        if (result && typeof result.then === 'function') {
+          result.catch((error) => res.status(error.status || 500).json({ error: error.message || 'Erreur.' }));
+        }
+      } catch (error) {
+        res.status(error.status || 500).json({ error: error.message || 'Erreur.' });
+      }
+    };
+    const noAuth = (req, res, next) => next();
+    mountSupport(hubApp, {
+      requireAuth: noAuth, storesOf: () => [], currentStore: () => null,
+      getDb: () => hubDb, save: async () => {}, uid: hubUid, nowISO, wrap,
+      supportSecret: SUPPORT_SECRET,
+    });
+    hubServer = hubApp.listen(0, '127.0.0.1');
+    await once(hubServer, 'listening');
+    const hubUrl = `http://127.0.0.1:${hubServer.address().port}`;
+
+    const loginResponse = await fetch(`${hubUrl}/api/support/admin/session`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ secret: SUPPORT_SECRET }),
+    });
+    assert.equal(loginResponse.status, 200);
+    const { token: adminToken } = await loginResponse.json();
+    const tenantResponse = await fetch(`${hubUrl}/api/support/admin/tenants`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GestiStock-Support-Token': adminToken },
+      body: JSON.stringify({ name: 'Entreprise distante' }),
+    });
+    assert.equal(tenantResponse.status, 201);
+    const { tenant, token: tenantToken } = await tenantResponse.json();
+    process.env.GESTISTOCK_SUPPORT_HUB_URL = hubUrl;
+    process.env.GESTISTOCK_SUPPORT_TENANT_TOKEN = tenantToken;
+
+    const clientApp = express();
+    clientApp.use(express.json());
+    const user = { id: 'remote-user', name: 'Client distant', role: 'owner' };
+    const store = { id: 'remote-store', name: 'Boutique distante' };
+    const requireAuth = (req, res, next) => { req.user = user; next(); };
+    const clientDb = {
+      meta: { tenantId: tenant.id },
+      settings: { businessName: 'Entreprise distante' },
+      supportTickets: [],
+      supportTenants: [],
+    };
+    let clientSequence = 0;
+    mountSupport(clientApp, {
+      requireAuth, storesOf: () => [store], currentStore: () => store,
+      getDb: () => clientDb, save: async () => {},
+      uid: (prefix = '') => `${prefix}${++clientSequence}`, nowISO, wrap,
+      supportSecret: SUPPORT_SECRET,
+    });
+    clientServer = clientApp.listen(0, '127.0.0.1');
+    await once(clientServer, 'listening');
+    const response = await fetch(`http://127.0.0.1:${clientServer.address().port}/api/support/tickets`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer client', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'bug', subject: 'Problème de synchronisation',
+        description: 'Le signalement distant doit être transmis correctement.',
+        diagnostics: { page: '/settings', online: true },
+      }),
+    });
+    assert.equal(response.status, 201);
+    const result = await response.json();
+    assert.match(result.ticket.id, /^SUP-/);
+    assert.equal(result.ticket.subject, 'Problème de synchronisation');
+    assert.equal(clientDb.supportTickets.length, 0);
+    assert.equal(hubDb.supportTickets.length, 1);
+  } finally {
+    await close(clientServer);
+    await close(hubServer);
+    restoreEnv();
+  }
+});

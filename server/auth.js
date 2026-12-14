@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
+import { hashWorkerSecret, verifyWorkerSecret } from './worker-kdf.js';
 import { getDb, uid, nowISO, save } from './store.js';
+
+const cloudflareRuntime = () => {
+  const runtime = globalThis.__GESTISTOCK_CLOUDFLARE_RUNTIME;
+  return runtime?.mode === 'cloudflare' ? runtime : null;
+};
 
 /* ------------------------------------------------------------------ */
 /*  Mots de passe / PIN                                                */
@@ -20,6 +26,46 @@ export function verifyPin(pin, stored) {
   } catch {
     return false;
   }
+}
+
+export async function hashPinAsync(pin) {
+  const runtime = cloudflareRuntime();
+  if (!runtime) return hashPin(pin);
+  return hashWorkerSecret(String(pin), runtime.authPepper, 'pin');
+}
+
+function verifyLegacyPinAsync(pin, stored) {
+  try {
+    const [algo, salt, hash, extra] = String(stored || '').split(':');
+    if (algo !== 'scrypt' || !salt || !hash || extra !== undefined || !/^[0-9a-f]{64}$/i.test(hash)) {
+      return Promise.resolve(false);
+    }
+    const expected = Buffer.from(hash, 'hex');
+    return new Promise((resolve) => {
+      crypto.scrypt(String(pin), salt, 32, (error, derived) => {
+        if (error || !derived || derived.length !== expected.length) return resolve(false);
+        try {
+          resolve(crypto.timingSafeEqual(derived, expected));
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export async function verifyPinAsync(pin, stored) {
+  if (!stored) return false;
+  const runtime = cloudflareRuntime();
+  if (!runtime) return verifyPin(pin, stored);
+  if (String(stored).startsWith('pbkdf2-sha256-v1:')) {
+    return verifyWorkerSecret(String(pin), stored, runtime.authPepper, 'pin');
+  }
+  // Compatibility for legacy data; reset/migrate these hashes before relying
+  // on the Workers Free CPU limit in production.
+  return verifyLegacyPinAsync(pin, stored);
 }
 
 /* ------------------------------------------------------------------ */
@@ -148,14 +194,16 @@ function secretStrengthLite(pin) {
 /* ------------------------------------------------------------------ */
 /*  Création d'utilisateurs                                            */
 /* ------------------------------------------------------------------ */
-export function createUser({ name, pin, role = 'caissier', phone = '' }) {
+function prepareNewUser({ name, pin, role = 'caissier', phone = '' }) {
   const db = getDb();
-  if (!name || String(name).trim().length < 2) {
+  const cleanName = String(name || '').trim();
+  const cleanPin = String(pin || '');
+  if (cleanName.length < 2) {
     const e = new Error('Le nom est trop court');
     e.status = 400;
     throw e;
   }
-  if (!pin || String(pin).length < 4) {
+  if (cleanPin.length < 4) {
     const e = new Error('Le code PIN doit contenir au moins 4 chiffres');
     e.status = 400;
     throw e;
@@ -165,24 +213,50 @@ export function createUser({ name, pin, role = 'caissier', phone = '' }) {
     e.status = 400;
     throw e;
   }
-  if (db.users.some((u) => u.name.toLowerCase() === String(name).trim().toLowerCase())) {
+  if (db.users.some((u) => u.name.toLowerCase() === cleanName.toLowerCase())) {
     const e = new Error('Ce nom est déjà utilisé');
     e.status = 409;
     throw e;
   }
-  const user = {
+  return { db, cleanName, cleanPin, role, phone: String(phone || '').trim() };
+}
+
+function buildUserRecord({ cleanName, cleanPin, role, phone, pinHash }) {
+  return {
     id: uid('usr_'),
-    name: String(name).trim(),
-    phone: String(phone || '').trim(),
+    name: cleanName,
+    phone,
     role,
-    pinHash: hashPin(pin),
-    pinWeak: !secretStrengthLite(pin),
+    pinHash,
+    pinWeak: !secretStrengthLite(cleanPin),
     active: true,
     storeIds: [],
     activeStoreId: '',
     createdAt: nowISO(),
   };
+}
+
+function insertUser(db, user) {
+  // Re-check after asynchronous key derivation to avoid concurrent duplicates.
+  if (db.users.some((existing) => existing.name.toLowerCase() === user.name.toLowerCase())) {
+    const e = new Error('Ce nom est déjà utilisé');
+    e.status = 409;
+    throw e;
+  }
   db.users.push(user);
   save();
   return user;
+}
+
+export function createUser({ name, pin, role = 'caissier', phone = '' }) {
+  const data = prepareNewUser({ name, pin, role, phone });
+  const user = buildUserRecord({ ...data, pinHash: hashPin(data.cleanPin) });
+  return insertUser(data.db, user);
+}
+
+export async function createUserAsync({ name, pin, role = 'caissier', phone = '' }) {
+  const data = prepareNewUser({ name, pin, role, phone });
+  const pinHash = await hashPinAsync(data.cleanPin);
+  const user = buildUserRecord({ ...data, pinHash });
+  return insertUser(data.db, user);
 }

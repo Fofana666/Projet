@@ -11,12 +11,21 @@
     "test": "node --test",
     "reset-demo": "node server/seed.js --reset",
     "seed": "node server/seed.js",
-    "seed:empty": "node server/seed.js --empty"
+    "seed:empty": "node server/seed.js --empty",
+    "cf:dev": "wrangler dev --local",
+    "cf:d1:migrate:local": "wrangler d1 migrations apply gestistock-db --local",
+    "cf:deploy:dry-run": "wrangler deploy --dry-run"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
     "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "wrangler": "^4.173.1"
+  },
+  "overrides": {
+    "iconv-lite": "^0.7.3"
   }
 }

@@ -15,11 +15,11 @@ import {
   verifyWebhookSignature, handleWebhookEvent, GRAPH,
 } from './whatsapp.js';
 import {
-  hashPin, verifyPin, issueToken, readToken, can, createUser, publicUser, ROLES,
+  hashPinAsync, verifyPinAsync, issueToken, readToken, can, createUserAsync, publicUser, ROLES,
 } from './auth.js';
 import { audit, diffFields, AUDIT_LABELS, scrubAudit, sanitizeAuditEntry } from './audit.js';
 import {
-  hashSecret, verifySecret, secretStrength, newTotpSecret, totpUri, verifyTotp,
+  hashSecretAsync, verifySecretAsync, hashBackupCodeAsync, secretStrength, newTotpSecret, totpUri, verifyTotp,
   createSession, sessionValid, touchSession, sessionsOf, revokeSession, revokeAllSessions,
   createOwnerGrant, validOwnerGrant, clearOwnerGrants, securityState, securityPosture,
   clearFailures,
@@ -208,7 +208,7 @@ const cur0 = () => getDb().settings.currency || 'FCFA';
  * - Un employé doit fournir le code PIN du propriétaire : la correction
  *   est alors attribuée au propriétaire dans le journal d'audit.
  */
-function ownerAuthorization(req, { action, pin, always = false } = {}) {
+async function ownerAuthorization(req, { action, pin, always = false } = {}) {
   const db = getDb();
   const user = req.user;
   const locked = db.settings.employeeLock !== false || always;
@@ -242,7 +242,7 @@ function ownerAuthorization(req, { action, pin, always = false } = {}) {
       unlockMinutes: Number(db.settings.ownerUnlockMinutes || 10),
     });
   }
-  if (!verifyPin(code, owner.pinHash)) {
+  if (!await verifyPinAsync(code, owner.pinHash)) {
     audit({
       action: `${action}_denied`,
       actor: user,
@@ -354,7 +354,7 @@ app.get('/api/setup/status', wrap((req, res) => {
   });
 }));
 
-app.post('/api/setup', wrap((req, res) => {
+app.post('/api/setup', wrap(async (req, res) => {
   const db = getDb();
   if (db.users.length > 0) fail(400, 'L’application est déjà configurée');
   const { businessName, ownerName, pin, address, phone, currency,
@@ -383,7 +383,7 @@ app.post('/api/setup', wrap((req, res) => {
     const pw = secretStrength(ownerPassword, { minLength: 8, password: true });
     if (!pw.ok) fail(400, `Mot de passe refusé : ${pw.issues.join(', ')}`);
   }
-  const owner = createUser({
+  const owner = await createUserAsync({
     name: ownerName || 'Propriétaire',
     pin: pin || '1234',
     role: 'owner',
@@ -401,7 +401,7 @@ app.post('/api/setup', wrap((req, res) => {
   }];
   owner.pinWeak = !strength.ok ? true : strength.score < 2;
   if (ownerPassword) {
-    owner.passwordHash = hashSecret(ownerPassword);
+    owner.passwordHash = await hashSecretAsync(ownerPassword);
     owner.passwordSetAt = nowISO();
   }
   owner.storeIds = [db.stores[0].id];
@@ -451,7 +451,7 @@ app.get('/api/auth/users-public', wrap((req, res) => {
   });
 }));
 
-app.post('/api/auth/login', wrap((req, res) => {
+app.post('/api/auth/login', wrap(async (req, res) => {
   const db = getDb();
   const b = req.body || {};
   const name = String(b.name || '').trim();
@@ -494,7 +494,7 @@ app.post('/api/auth/login', wrap((req, res) => {
     save();
   }
 
-  if (!user || user.active === false || !verifyPin(pin, user.pinHash)) {
+  if (!user || user.active === false || !await verifyPinAsync(pin, user.pinHash)) {
     if (user) {
       user.failedLogins = Number(user.failedLogins || 0) + 1;
       const max = Number(db.settings.maxLoginAttempts || 6);
@@ -542,7 +542,7 @@ app.post('/api/auth/login', wrap((req, res) => {
         name: user.name,
       });
     }
-    if (!verifySecret(password, user.passwordHash)) {
+    if (!await verifySecretAsync(password, user.passwordHash)) {
       firewallHit(keyIp);
       firewallHit(keyUser, { limit: 8 });
       audit({
@@ -660,7 +660,7 @@ app.get('/api/security/2fa/setup', requireAuth, wrap((req, res) => {
   });
 }));
 
-app.post('/api/security/2fa/enable', requireAuth, wrap((req, res) => {
+app.post('/api/security/2fa/enable', requireAuth, wrap(async (req, res) => {
   if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
   const secret = req.user.totpPending;
   if (!secret) fail(400, 'Commencez par générer un secret');
@@ -672,8 +672,11 @@ app.post('/api/security/2fa/enable', requireAuth, wrap((req, res) => {
   req.user.totpEnabled = true;
   req.user.totpPending = '';
   // codes de secours à usage unique (si le téléphone est perdu)
-  const backup = Array.from({ length: 8 }, () => String(Math.floor(Math.random() * 1e8)).padStart(8, '0'));
-  req.user.backupCodes = backup.map((c) => hashSecret(c));
+  const backup = Array.from({ length: 8 }, () => {
+    const [random] = globalThis.crypto.getRandomValues(new Uint32Array(1));
+    return String(random % 100_000_000).padStart(8, '0');
+  });
+  req.user.backupCodes = await Promise.all(backup.map((codeValue) => hashBackupCodeAsync(codeValue)));
   save();
   audit({
     action: 'two_factor_enabled',
@@ -751,18 +754,18 @@ app.post('/api/security/sessions/revoke-all', requireAuth, wrap((req, res) => {
 /* ------------------------------------------------------------------ */
 /*  Mot de passe du propriétaire                                       */
 /* ------------------------------------------------------------------ */
-app.post('/api/security/password', requireAuth, wrap((req, res) => {
+app.post('/api/security/password', requireAuth, wrap(async (req, res) => {
   if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
   const current = String(req.body?.currentPassword || '');
   const next = String(req.body?.password || '');
-  if (req.user.passwordHash && !verifySecret(current, req.user.passwordHash)) {
+  if (req.user.passwordHash && !await verifySecretAsync(current, req.user.passwordHash)) {
     fail(400, 'Mot de passe actuel incorrect');
   }
   const strength = secretStrength(next, { minLength: 8, password: true });
   if (!strength.ok) {
     fail(400, `Mot de passe trop faible : ${strength.issues.join(', ')}`);
   }
-  req.user.passwordHash = hashSecret(next);
+  req.user.passwordHash = await hashSecretAsync(next);
   req.user.passwordSetAt = nowISO();
   req.user.tokenVersion = Number(req.user.tokenVersion || 0) + 1; // ferme les anciennes sessions
   save();
@@ -775,9 +778,9 @@ app.post('/api/security/password', requireAuth, wrap((req, res) => {
   res.json({ ok: true, strength });
 }));
 
-app.post('/api/security/password/remove', requireAuth, wrap((req, res) => {
+app.post('/api/security/password/remove', requireAuth, wrap(async (req, res) => {
   if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
-  if (!verifySecret(String(req.body?.currentPassword || ''), req.user.passwordHash)) {
+  if (!await verifySecretAsync(String(req.body?.currentPassword || ''), req.user.passwordHash)) {
     fail(400, 'Mot de passe incorrect');
   }
   req.user.passwordHash = '';
@@ -794,20 +797,20 @@ app.post('/api/security/password/remove', requireAuth, wrap((req, res) => {
 /* ------------------------------------------------------------------ */
 /*  Changement de code PIN (soi-même ou par le propriétaire)           */
 /* ------------------------------------------------------------------ */
-app.post('/api/security/pin', requireAuth, wrap((req, res) => {
+app.post('/api/security/pin', requireAuth, wrap(async (req, res) => {
   const targetId = String(req.body?.userId || req.user.id);
   const isSelf = targetId === req.user.id;
   if (!isSelf && req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
   const target = getDb().users.find((u) => u.id === targetId);
   if (!target) fail(404, 'Utilisateur introuvable');
-  if (isSelf && !verifyPin(String(req.body?.currentPin || ''), target.pinHash)) {
+  if (isSelf && !await verifyPinAsync(String(req.body?.currentPin || ''), target.pinHash)) {
     fail(400, 'Code PIN actuel incorrect');
   }
   const next = String(req.body?.pin || '');
   const min = Number(getDb().settings.minPinLength || 4);
   const strength = secretStrength(next, { minLength: min });
   if (!strength.ok) fail(400, `Code refusé : ${strength.issues.join(', ')}`);
-  target.pinHash = hashPin(next);
+  target.pinHash = await hashPinAsync(next);
   target.pinWeak = strength.score < 2;
   target.pinChangedAt = nowISO();
   if (isSelf) target.tokenVersion = Number(target.tokenVersion || 0) + 1;
@@ -825,7 +828,7 @@ app.post('/api/security/pin', requireAuth, wrap((req, res) => {
 /* ------------------------------------------------------------------ */
 /*  Déverrouillage propriétaire temporaire                             */
 /* ------------------------------------------------------------------ */
-app.post('/api/security/unlock', requireAuth, wrap((req, res) => {
+app.post('/api/security/unlock', requireAuth, wrap(async (req, res) => {
   if (req.user.role === 'owner') return res.json({ ok: true, owner: true });
   const owner = getDb().users.find((u) => u.role === 'owner' && u.active !== false);
   if (!owner) fail(400, 'Aucun propriétaire actif');
@@ -833,7 +836,7 @@ app.post('/api/security/unlock', requireAuth, wrap((req, res) => {
   const key = `unlock:${clientIp(req)}:${req.user.id}`;
   const fw = firewallCheck(key);
   if (fw.blocked) fail(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
-  if (!verifyPin(pin, owner.pinHash)) {
+  if (!await verifyPinAsync(pin, owner.pinHash)) {
     const hit = firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
     audit({
       action: `owner_unlock_denied`,
@@ -1036,9 +1039,9 @@ app.get('/api/products/lookup/:code', requireAuth, requirePerm('products.view'),
   res.json(productOut(p, req));
 }));
 
-app.post('/api/products', requireAuth, requirePerm('products.view'), wrap((req, res) => {
+app.post('/api/products', requireAuth, requirePerm('products.view'), wrap(async (req, res) => {
   const db = getDb();
-  ownerAuthorization(req, { action: 'product_create', pin: req.body?.ownerPin });
+  await ownerAuthorization(req, { action: 'product_create', pin: req.body?.ownerPin });
   const b = req.body || {};
   const name = String(b.name || '').trim();
   if (name.length < 2) fail(400, 'Le nom du produit est trop court');
@@ -1079,11 +1082,11 @@ app.post('/api/products', requireAuth, requirePerm('products.view'), wrap((req, 
   res.status(201).json(productOut(product, req));
 }));
 
-app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((req, res) => {
+app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(async (req, res) => {
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
   const b = req.body || {};
-  const authz = ownerAuthorization(req, { action: 'product_update', pin: b.ownerPin });
+  const authz = await ownerAuthorization(req, { action: 'product_update', pin: b.ownerPin });
   const snapshot = {
     name: p.name, brand: p.brand || '', packaging: p.packaging || '',
     price: p.price, cost: p.cost, stock: p.stock, unit: p.unit,
@@ -1171,11 +1174,11 @@ app.get('/api/public/product-image/:id.png', (req, res) => {
   return res.redirect(p.image);
 });
 
-app.delete('/api/products/:id', requireAuth, requirePerm('products.view'), wrap((req, res) => {
+app.delete('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(async (req, res) => {
   const db = getDb();
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
-  const authz = ownerAuthorization(req, { action: 'product_delete', pin: req.body?.ownerPin || req.query?.ownerPin });
+  const authz = await ownerAuthorization(req, { action: 'product_delete', pin: req.body?.ownerPin || req.query?.ownerPin });
   p.active = false;
   p.archivedAt = nowISO();
   save();
@@ -1191,11 +1194,11 @@ app.delete('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(
 }));
 
 /* Ajustement de stock / inventaire */
-app.post('/api/stock/adjust', requireAuth, requirePerm('stock.view'), wrap((req, res) => {
+app.post('/api/stock/adjust', requireAuth, requirePerm('stock.view'), wrap(async (req, res) => {
   const { productId, newQty, reason } = req.body || {};
   const p = productById(productId);
   if (!p) fail(404, 'Produit introuvable');
-  const authz = ownerAuthorization(req, {
+  const authz = await ownerAuthorization(req, {
     action: 'stock_adjust',
     pin: req.body?.ownerPin,
     always: !!getDb().settings.requirePinForStockAdjust,
@@ -1399,7 +1402,7 @@ function stockCheck(items) {
   }
 }
 
-app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res) => {
+app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req, res) => {
   const db = getDb();
   const b = req.body || {};
   /* Vente rejouée après une coupure réseau : on renvoie la vente déjà
@@ -1420,7 +1423,7 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap((req, res)
   if (discount > 0 && !can(req.user, 'sales.discount')) {
     const pct = subtotal ? (discount / subtotal) * 100 : 0;
     if (pct > maxPct && db.settings.requirePinForDiscount) {
-      if (!verifyPin(b.ownerPin || '', db.users.find((u) => u.role === 'owner')?.pinHash)) {
+      if (!await verifyPinAsync(b.ownerPin || '', db.users.find((u) => u.role === 'owner')?.pinHash)) {
         fail(403, `Remise supérieure à ${maxPct}% : code du propriétaire requis`);
       }
     }
@@ -1642,13 +1645,13 @@ app.get('/api/sales', requireAuth, wrap((req, res) => {
   res.json(items.slice(0, limit).map((s) => ({ ...s, ...saleTotals(s) })));
 }));
 
-app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
+app.post('/api/sales/:id/cancel', requireAuth, wrap(async (req, res) => {
   const db = getDb();
   const sale = db.sales.find((s) => s.id === req.params.id);
   if (!sale) fail(404, 'Vente introuvable');
   if (sale.cancelled) fail(400, 'Vente déjà annulée');
   /* Annulation = correction du logiciel : validation du propriétaire, tracée. */
-  const authz = ownerAuthorization(req, {
+  const authz = await ownerAuthorization(req, {
     action: 'sale_cancel',
     pin: req.body?.ownerPin,
     always: db.settings.requirePinForCancel !== false,
@@ -1710,11 +1713,11 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap((req, res) => {
 /* ------------------------------------------------------------------ */
 /*  Achats / réception marchandise                                     */
 /* ------------------------------------------------------------------ */
-app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap((req, res) => {
+app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(async (req, res) => {
   const db = getDb();
   const b = req.body || {};
   /* Réception de marchandise = modification du stock : validation du propriétaire */
-  const authz = ownerAuthorization(req, { action: 'stock_adjust', pin: b.ownerPin });
+  const authz = await ownerAuthorization(req, { action: 'stock_adjust', pin: b.ownerPin });
   const items = [];
   for (const raw of Array.isArray(b.items) ? b.items : []) {
     const p = productById(raw.productId);
@@ -1803,7 +1806,7 @@ app.get('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req,
   res.json(rows.slice(0, Math.min(Number(req.query.limit || 100), 500)));
 }));
 
-app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req, res) => {
+app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap(async (req, res) => {
   const db = getDb();
   const label = String(req.body?.label || '').trim();
   const amount = Number(req.body?.amount || 0);
@@ -1814,7 +1817,7 @@ app.post('/api/expenses', requireAuth, requirePerm('expenses.create'), wrap((req
   if (req.user.role !== 'owner') {
     const cap = Number(db.settings.maxExpenseEmployee || 0);
     if (db.settings.requirePinForExpense && cap > 0 && amount > cap) {
-      ownerAuthorization(req, { action: 'expense_create', pin: req.body?.ownerPin, always: true });
+      await ownerAuthorization(req, { action: 'expense_create', pin: req.body?.ownerPin, always: true });
     }
   }
   const expense = {
@@ -2804,11 +2807,11 @@ app.get('/api/security/state', requireAuth, wrap((req, res) => {
 }));
 
 /* Vérification du code propriétaire (utilisée par les écrans de correction) */
-app.post('/api/security/verify-owner', requireAuth, wrap((req, res) => {
+app.post('/api/security/verify-owner', requireAuth, wrap(async (req, res) => {
   const db = getDb();
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
   if (!owner) fail(400, 'Aucun propriétaire actif');
-  const ok = verifyPin(String(req.body?.pin || ''), owner.pinHash);
+  const ok = await verifyPinAsync(String(req.body?.pin || ''), owner.pinHash);
   audit({
     action: ok ? 'owner_pin_ok' : 'owner_pin_refused',
     actor: req.user,
@@ -2891,8 +2894,8 @@ app.get('/api/users', requireAuth, wrap((req, res) => {
   })));
 }));
 
-app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap((req, res) => {
-  const user = createUser({
+app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap(async (req, res) => {
+  const user = await createUserAsync({
     name: req.body?.name,
     pin: req.body?.pin,
     role: req.body?.role || 'caissier',
@@ -2928,7 +2931,7 @@ app.post('/api/users', requireAuth, requirePerm('users.manage'), wrap((req, res)
   res.status(201).json(publicUser(user));
 }));
 
-app.put('/api/users/:id', requireAuth, wrap((req, res) => {
+app.put('/api/users/:id', requireAuth, wrap(async (req, res) => {
   const db = getDb();
   const user = db.users.find((u) => u.id === req.params.id);
   if (!user) fail(404, 'Utilisateur introuvable');
@@ -2958,7 +2961,7 @@ app.put('/api/users/:id', requireAuth, wrap((req, res) => {
   }
   if (b.pin) {
     if (String(b.pin).length < 4) fail(400, 'Code PIN trop court');
-    user.pinHash = hashPin(b.pin);
+    user.pinHash = await hashPinAsync(b.pin);
   }
   if (b.active !== undefined && can(req.user, 'users.manage')) {
     if (user.id === req.user.id && b.active === false) fail(400, 'Impossible de vous désactiver');
@@ -2991,28 +2994,28 @@ app.delete('/api/users/:id', requireAuth, requirePerm('users.manage'), wrap((req
 /* ------------------------------------------------------------------ */
 /*  Sauvegardes                                                        */
 /* ------------------------------------------------------------------ */
-app.get('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
-  res.json({ backups: listBackups(), dataDir: dataDir() });
+app.get('/api/backups', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
+  res.json({ backups: await listBackups(), dataDir: dataDir() });
 }));
 
-app.post('/api/backups', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+app.post('/api/backups', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
   const db = getDb();
-  const file = backupNow('manuel');
+  const file = await backupNow('manuel');
   db.settings.lastBackupAt = nowISO();
   save();
   audit({ action: 'backup_create', actor: req.user, label: 'Sauvegarde manuelle créée' });
   res.status(201).json({ ok: true, file: path.basename(file || ''), at: db.settings.lastBackupAt });
 }));
 
-app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
+app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wrap(async (req, res) => {
   /* Restaurer écrase toutes les données : code propriétaire obligatoire */
   const owner = getDb().users.find((u) => u.role === 'owner' && u.active !== false);
   const code = String(req.body?.ownerPin || '');
   const isOwner = req.user.role === 'owner';
-  if (!isOwner && !verifyPin(code, owner?.pinHash)) {
+  if (!isOwner && !await verifyPinAsync(code, owner?.pinHash)) {
     fail(403, 'Code du propriétaire requis pour restaurer une sauvegarde', { needsOwnerPin: true, action: 'backup_restore' });
   }
-  restoreBackup(req.body?.file);
+  await restoreBackup(req.body?.file);
   audit({ action: 'backup_restore', actor: req.user, label: `Restauration de ${req.body?.file}`, severity: 'warning' });
   res.json({ ok: true });
 }));
@@ -3210,7 +3213,7 @@ function startBriefingScheduler() {
 /* ------------------------------------------------------------------ */
 /*  Entretien automatique : sauvegardes, sessions, ménage du journal   */
 /* ------------------------------------------------------------------ */
-function securityHousekeeping() {
+async function securityHousekeeping() {
   const db = getDb();
   const s = db.settings;
   const now = Date.now();
@@ -3230,7 +3233,7 @@ function securityHousekeeping() {
     const last = s.lastBackupAt ? new Date(s.lastBackupAt).getTime() : 0;
     if (!last || now - last > hours * 3600000) {
       try {
-        backupNow('auto');
+        await backupNow('auto');
         s.lastBackupAt = nowISO();
         audit({ action: 'backup_create', actor: null, label: 'Sauvegarde automatique' });
       } catch (e) {
@@ -3258,10 +3261,19 @@ function securityHousekeeping() {
 
 function startHousekeeping() {
   const tick = () => {
-    try { securityHousekeeping(); } catch (e) { console.error('Entretien :', e.message); }
+    securityHousekeeping().catch((e) => console.error('Entretien :', e.message));
   };
   setTimeout(tick, 15 * 1000);
   setInterval(tick, 30 * 60 * 1000).unref?.();
+}
+
+export async function runCloudflareScheduledTasks() {
+  try {
+    await sendDailyBriefingIfDue();
+  } catch (e) {
+    console.error('Briefing planifié :', e.message);
+  }
+  await securityHousekeeping();
 }
 
 /* Nouveaux réglages / tables du pack commerce */
@@ -3294,12 +3306,31 @@ process.on('uncaughtException', (err) => {
   } catch { /* la journalisation ne doit pas faire tomber le serveur */ }
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
-  console.log(`   Données : ${dataDir()}`);
-  startBriefingScheduler();
-  startHousekeeping();
-});
+let serverStartPromise = null;
+
+export function startCloudflareServer() {
+  if (!serverStartPromise) {
+    serverStartPromise = new Promise((resolve, reject) => {
+      const server = app.listen(PORT, HOST, () => {
+        console.log('✅ GestiStock démarré dans le Durable Object Cloudflare');
+        resolve(server);
+      });
+      server.once('error', reject);
+    });
+  }
+  return serverStartPromise;
+}
+
+function startLocalServer() {
+  app.listen(PORT, HOST, () => {
+    console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
+    console.log(`   Données : ${dataDir()}`);
+    startBriefingScheduler();
+    startHousekeeping();
+  });
+}
+
+if (process.env.GESTISTOCK_RUNTIME !== 'cloudflare') startLocalServer();
 
 /* ------------------------------------------------------------------ */
 /*  Reçu public : page HTML autonome (aucun script, aucune donnée      */

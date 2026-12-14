@@ -8,6 +8,7 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
+    "test": "node --test",
     "reset-demo": "node server/seed.js --reset",
     "seed": "node server/seed.js",
     "seed:empty": "node server/seed.js --empty"

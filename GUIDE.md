@@ -90,6 +90,13 @@ permet de retrouver la vente.
 3. **Paramètres → Équipe & accès → Ajouter** : créez le compte du caissier.
 4. **Paramètres → Alertes & notifications** : cochez ce que vous voulez recevoir.
 
+**Enrichir une fiche avec les sources gratuites :** dans **Produits & stock**, ouvrez
+« Nouveau produit » ou modifiez un article, saisissez son code-barres et appuyez sur **🌍**.
+GestiStock consulte les catalogues ouverts et les prix observés ; vous pouvez compléter les
+champs encore vides. Vérifiez toujours les relevés (date, lieu, monnaie) : ce ne sont pas des
+devis fournisseurs et rien n'ajuste le tarif ni le stock sans votre validation. Détails :
+[SOURCES-DONNEES.md](SOURCES-DONNEES.md).
+
 ## 5. Encaisser une vente (caissier)
 1. Onglet **Caisse**.
 2. Appuyez sur un produit (ou tapez son nom / scannez son code-barres).

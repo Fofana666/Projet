@@ -108,7 +108,9 @@ export async function renderProducts(root, ctx) {
     if (q) {
       list = list.filter((p) => p.name.toLowerCase().includes(q)
         || (p.sku || '').toLowerCase().includes(q)
-        || (p.barcode || '').includes(q));
+        || (p.barcode || '').includes(q)
+        || (p.brand || '').toLowerCase().includes(q)
+        || (p.packaging || '').toLowerCase().includes(q));
     }
     if (filter === 'low') list = list.filter((p) => p.active !== false && p.state !== 'ok');
     else if (filter === 'out') list = list.filter((p) => p.active !== false && p.state === 'out');
@@ -149,7 +151,7 @@ export async function renderProducts(root, ctx) {
     : `<div style="width:38px;height:38px;border-radius:9px;background:var(--bg-soft);display:grid;place-items:center;font-size:16px;flex:0 0 38px">📦</div>`}
                   <div style="min-width:0">
                     <div class="strong small truncate">${esc(p.name)} ${p.active === false ? '<span class="pill">archivé</span>' : ''}</div>
-                    <div class="muted" style="font-size:.71rem">${esc(p.sku || '')}${p.barcode ? ` · ${esc(p.barcode)}` : ''}</div>
+                    <div class="muted" style="font-size:.71rem">${esc([p.sku, p.barcode, p.brand, p.packaging].filter(Boolean).join(' · '))}</div>
                   </div>
                 </div>
               </td>
@@ -168,6 +170,7 @@ export async function renderProducts(root, ctx) {
                 ${canManage ? `
                 <button class="btn btn-ghost btn-sm" data-act="stock" title="Ajuster le stock">${icon('box')}</button>
                 <button class="btn btn-ghost btn-sm" data-act="edit" title="Modifier">${icon('edit')}</button>` : ''}
+                ${p.barcode ? '<button class="btn btn-ghost btn-sm" data-act="public" title="Données produit et prix publics gratuits" aria-label="Données publiques">🌍</button>' : ''}
                 <button class="btn btn-ghost btn-sm" data-act="history" title="Historique">${icon('clock')}</button>
               </td>
             </tr>`;
@@ -183,12 +186,164 @@ export async function renderProducts(root, ctx) {
         if (btn.dataset.act === 'edit') openProductForm(p);
         if (btn.dataset.act === 'stock') openStockAdjust(p);
         if (btn.dataset.act === 'history') openHistory(p);
+        if (btn.dataset.act === 'public') openPublicDataModal({ barcode: p.barcode, productName: p.name });
       });
     });
     table.querySelectorAll('[data-sort]').forEach((th) => th.addEventListener('click', () => {
       sort = th.dataset.sort;
       renderTable();
     }));
+  }
+
+  /* --------- Recherche dans les catalogues/prix publics gratuits -------- */
+  function openPublicDataModal({ barcode = '', productName = '', onApply = null } = {}) {
+    const m = openModal({
+      title: productName ? `Données publiques — ${productName}` : 'Sources publiques gratuites',
+      wide: true,
+      body: `
+        <div class="stack">
+          <div class="insight info"><span class="ii">🌍</span><div>
+            Consultation par code-barres des catalogues <strong>Open Food Facts, Open Beauty Facts,
+            Open Pet Food Facts et Open Products Facts</strong>, puis des relevés de prix communautaires
+            <strong>Open Prices</strong>. Aucun prix n'est importé dans votre caisse automatiquement.
+          </div></div>
+          <div class="form-grid">
+            <div class="field">
+              <label>Code-barres EAN / UPC</label>
+              <input class="input" id="public-barcode" inputmode="numeric" maxlength="20"
+                value="${esc(barcode)}" placeholder="Ex. 3017620422003" />
+            </div>
+            <div class="field">
+              <label>Pays des prix (code ISO à 2 lettres)</label>
+              <input class="input" id="public-country" maxlength="2" autocapitalize="characters"
+                value="${esc(state.settings.marketCountryCode || state.settings.ownerPhoneCountry || '')}" placeholder="CI, ES, FR…" />
+              <span class="help">Prérempli avec le pays du numéro propriétaire. Effacez pour consulter tous les pays.</span>
+            </div>
+          </div>
+          <div class="row" style="gap:9px;flex-wrap:wrap">
+            <button type="button" class="btn btn-primary" id="public-search">🔎 Rechercher dans les sources gratuites</button>
+            <span class="small muted" id="public-status" aria-live="polite"></span>
+          </div>
+          <div id="public-results"><div class="insight info"><span class="ii">ℹ️</span><div>
+            Saisissez ou scannez un code-barres, puis lancez la recherche. Les sources peuvent ne pas connaître
+            un produit ou ne pas avoir de relevé de prix dans votre pays.
+          </div></div></div>
+          <div class="small muted">Pour les produits bruts sans code-barres (riz en vrac, manioc…), consultez aussi les séries de marché
+            <a href="https://data.humdata.org/dataset/wfp-food-prices" target="_blank" rel="noopener noreferrer">WFP / HDX</a> ou
+            <a href="https://www.fao.org/giews/food-prices/home/en/" target="_blank" rel="noopener noreferrer">FAO / FPMA</a>.
+            Certaines données WFP sont historiques : vérifiez toujours la date. Ce ne sont pas des cotations fournisseurs par article.
+          </div>
+        </div>`,
+      footer: `<button class="btn" data-close>Fermer</button>
+        ${onApply ? '<button class="btn btn-primary" id="public-apply" disabled>Compléter les champs vides</button>' : ''}`,
+    });
+    const codeInput = m.overlay.querySelector('#public-barcode');
+    const countryInput = m.overlay.querySelector('#public-country');
+    const searchButton = m.overlay.querySelector('#public-search');
+    const status = m.overlay.querySelector('#public-status');
+    const results = m.overlay.querySelector('#public-results');
+    const applyButton = m.overlay.querySelector('#public-apply');
+    let latestProduct = null;
+
+    const renderResult = (data) => {
+      const product = data.product || {};
+      const prices = data.prices || {};
+      let productCard;
+      if (!product.available) {
+        productCard = `<div class="insight warning"><span class="ii">⚠️</span><div>${esc(product.error || 'Catalogue produit momentanément indisponible.')}</div></div>`;
+      } else if (!product.found) {
+        productCard = `<div class="insight warning"><span class="ii">🔎</span><div>Aucune fiche produit trouvée pour ce code dans les catalogues ouverts. Le code reste utilisable dans GestiStock.</div></div>`;
+      } else {
+        productCard = `<div class="card">
+          <div class="card-head"><h3>📦 ${esc(product.name || 'Fiche produit trouvée')}</h3>
+            <div class="spacer"></div><span class="pill pill-info">${esc(product.productTypeLabel || product.sourceName || 'Open Facts')}</span></div>
+          <div class="card-pad stack" style="gap:10px">
+            <div class="row" style="gap:12px;align-items:flex-start">
+              ${product.image ? `<img src="${esc(product.image)}" alt="" loading="lazy" style="width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--border)" />` : ''}
+              <div class="stack" style="gap:4px">
+                ${product.brand ? `<div><span class="muted">Marque :</span> <strong>${esc(product.brand)}</strong></div>` : ''}
+                ${product.packaging ? `<div><span class="muted">Format :</span> ${esc(product.packaging)}</div>` : ''}
+                ${product.categories?.length ? `<div><span class="muted">Catégories :</span> ${esc(product.categories.join(', '))}</div>` : ''}
+                ${(product.nutriScore || product.ecoScore) ? `<div class="small">${product.nutriScore ? `Nutri-Score : <strong>${esc(product.nutriScore)}</strong>` : ''}${product.nutriScore && product.ecoScore ? ' · ' : ''}${product.ecoScore ? `Éco-Score : <strong>${esc(product.ecoScore)}</strong>` : ''}</div>` : ''}
+                <a href="${esc(product.sourceUrl || 'https://world.openfoodfacts.org/')}" target="_blank" rel="noopener noreferrer" class="small">Voir la fiche source ↗</a>
+              </div>
+            </div>
+            ${product.ingredients ? `<details><summary class="small strong">Ingrédients publiés</summary><p class="small muted" style="margin-top:6px">${esc(product.ingredients)}</p></details>` : ''}
+            <div class="small muted">Les fiches sont contributives : vérifiez les informations. L’image reste une prévisualisation avec son lien source et n’est pas copiée dans votre fiche. Les prix de vente, coûts d’achat et stocks restent toujours à saisir par vous.</div>
+          </div>
+        </div>`;
+      }
+
+      let pricesCard;
+      if (!prices.available) {
+        pricesCard = `<div class="insight warning"><span class="ii">⚠️</span><div>${esc(prices.error || 'Les relevés de prix sont momentanément indisponibles.')}</div></div>`;
+      } else if (!prices.observations?.length) {
+        pricesCard = `<div class="insight info"><span class="ii">🏷️</span><div>Aucun prix public enregistré pour ce code${prices.countryCode ? ` en ${esc(prices.countryCode)}` : ''}. Cela ne signifie pas que le produit n'existe pas : les relevés dépendent des contributions et la couverture varie selon les pays.</div></div>`;
+      } else {
+        const rows = prices.observations.map((item) => {
+          const amount = Number(item.price).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+          const unit = item.pricePer === 'UNIT' ? 'par unité'
+            : item.pricePer === 'KILOGRAM' ? 'par kg'
+              : item.pricePer === 'LITER' ? 'par litre' : (item.pricePer || '—');
+          const place = [item.locationName, item.city, item.countryCode].filter(Boolean).join(' · ') || 'Lieu non précisé';
+          return `<tr>
+            <td class="strong">${amount} ${esc(item.currency || '')}${item.discounted ? ' <span class="pill">promo</span>' : ''}</td>
+            <td class="small">${esc(unit)}</td>
+            <td class="small">${esc(fmtDate(item.date, false))}</td>
+            <td class="small muted">${esc(place)}</td>
+          </tr>`;
+        }).join('');
+        pricesCard = `<div class="card">
+          <div class="card-head"><h3>🏷️ Prix observés par la communauté</h3><div class="spacer"></div><span class="pill">${num(prices.observations.length)} affiché(s) / ${num(prices.total || prices.observations.length)} relevé(s)</span></div>
+          <div class="table-wrap"><table><thead><tr><th>Prix observé</th><th>Base</th><th>Date</th><th>Magasin / lieu</th></tr></thead><tbody>${rows}</tbody></table></div>
+          <div class="card-pad small muted">Au maximum 20 relevés les plus récents sont affichés. Ce ne sont ni des prix fournisseurs ni une promesse de prix local. Comparez uniquement des relevés récents, dans la même monnaie et la même unité. <a href="https://prices.openfoodfacts.org/" target="_blank" rel="noopener noreferrer">Source Open Prices ↗</a></div>
+        </div>`;
+      }
+      results.innerHTML = `<div class="stack">${productCard}${pricesCard}</div>`;
+      latestProduct = product.available && product.found ? product : null;
+      if (applyButton) applyButton.disabled = !latestProduct;
+    };
+
+    async function searchPublicSources() {
+      const code = codeInput.value.trim();
+      const country = countryInput.value.trim();
+      if (!code) {
+        m.setError('Saisissez le code-barres du produit.');
+        codeInput.focus();
+        return;
+      }
+      searchButton.disabled = true;
+      searchButton.textContent = 'Recherche en cours…';
+      status.textContent = 'Consultation des catalogues et des prix publics…';
+      results.innerHTML = '<div class="center"><div class="spinner"></div></div>';
+      if (applyButton) applyButton.disabled = true;
+      latestProduct = null;
+      try {
+        const data = await api.get(`/api/public-data/${encodeURIComponent(code)}?country=${encodeURIComponent(country)}`);
+        renderResult(data);
+        status.textContent = `Résultats reçus · ${fmtDate(data.generatedAt)}`;
+      } catch (err) {
+        results.innerHTML = `<div class="insight danger"><span class="ii">⚠️</span><div>${esc(err.message)}</div></div>`;
+        status.textContent = '';
+      } finally {
+        searchButton.disabled = false;
+        searchButton.textContent = '🔎 Rechercher dans les sources gratuites';
+      }
+    }
+
+    searchButton.addEventListener('click', searchPublicSources);
+    codeInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') searchPublicSources();
+    });
+    countryInput.addEventListener('input', () => {
+      countryInput.value = countryInput.value.replace(/[^a-z]/gi, '').slice(0, 2).toUpperCase();
+    });
+    applyButton?.addEventListener('click', () => {
+      if (!latestProduct || !onApply) return;
+      onApply(latestProduct);
+      m.close();
+    });
+    if (barcode) setTimeout(() => searchPublicSources(), 80);
   }
 
   /* --------------------- Formulaire produit -------------------- */
@@ -223,6 +378,14 @@ export async function renderProducts(root, ctx) {
           <div class="field" style="grid-column:1/-1">
             <label>Nom du produit *</label>
             <input class="input" id="f-name" placeholder="Ex : Riz parfumé 5 kg" value="${esc(p?.name || '')}" />
+          </div>
+          <div class="field">
+            <label>Marque (facultatif)</label>
+            <input class="input" id="f-brand" maxlength="120" placeholder="Ex. marque commerciale" value="${esc(p?.brand || '')}" />
+          </div>
+          <div class="field">
+            <label>Conditionnement / format (facultatif)</label>
+            <input class="input" id="f-packaging" maxlength="120" placeholder="Ex. 500 g, 1,5 L, carton de 12" value="${esc(p?.packaging || '')}" />
           </div>
           <div class="field">
             <label>Catégorie</label>
@@ -264,7 +427,11 @@ export async function renderProducts(root, ctx) {
           </div>
           <div class="field">
             <label>Code-barres</label>
-            <input class="input" id="f-barcode" placeholder="Optionnel" value="${esc(p?.barcode || '')}" />
+            <div class="row" style="gap:6px;flex-wrap:nowrap">
+              <input class="input" id="f-barcode" inputmode="numeric" placeholder="Optionnel" value="${esc(p?.barcode || '')}" />
+              <button type="button" class="btn btn-sm" id="f-public-data" title="Chercher des informations gratuites">🌍</button>
+            </div>
+            <span class="help">Le bouton 🌍 consulte les catalogues ouverts et les prix observés par code-barres.</span>
           </div>
           <div class="field">
             <label>Référence / SKU</label>
@@ -334,11 +501,29 @@ export async function renderProducts(root, ctx) {
     costEl.addEventListener('input', updateMargin);
     updateMargin();
 
+    m.overlay.querySelector('#f-public-data').addEventListener('click', () => openPublicDataModal({
+      barcode: m.overlay.querySelector('#f-barcode').value,
+      productName: m.overlay.querySelector('#f-name').value,
+      onApply: (info) => {
+        const nameInput = m.overlay.querySelector('#f-name');
+        const brandInput = m.overlay.querySelector('#f-brand');
+        const packagingInput = m.overlay.querySelector('#f-packaging');
+        const barcodeInput = m.overlay.querySelector('#f-barcode');
+        if (!nameInput.value.trim() && info.name) nameInput.value = info.name;
+        if (!brandInput.value.trim() && info.brand) brandInput.value = info.brand;
+        if (!packagingInput.value.trim() && info.packaging) packagingInput.value = info.packaging;
+        if (!barcodeInput.value.trim() && info.barcode) barcodeInput.value = info.barcode;
+        toast('Champs vides complétés. Vérifiez-les avant d’enregistrer.', { type: 'success' });
+      },
+    }));
+
     m.overlay.querySelector('#f-save').addEventListener('click', async () => {
       const payload = {
         name: m.overlay.querySelector('#f-name').value.trim(),
         categoryId: m.overlay.querySelector('#f-cat').value,
         unit: m.overlay.querySelector('#f-unit').value,
+        brand: m.overlay.querySelector('#f-brand').value.trim(),
+        packaging: m.overlay.querySelector('#f-packaging').value.trim(),
         price: Number(priceEl.value) || 0,
         cost: Number(costEl.value) || 0,
         stock: Number(m.overlay.querySelector('#f-stock').value) || 0,
@@ -576,10 +761,10 @@ export async function renderProducts(root, ctx) {
   root.querySelector('#p-import')?.addEventListener('click', openImport);
   root.querySelector('#p-inventory')?.addEventListener('click', openInventory);
   root.querySelector('#p-export')?.addEventListener('click', () => {
-    const rows = [['Nom', 'SKU', 'Catégorie', 'Prix vente', 'Prix achat', 'Stock', 'Unité', 'Seuil', 'Valeur stock']];
+    const rows = [['Nom', 'Marque', 'Conditionnement', 'Code-barres', 'SKU', 'Catégorie', 'Prix vente', 'Prix achat', 'Stock', 'Unité', 'Seuil', 'Valeur stock']];
     for (const p of products.filter((x) => x.active !== false)) {
       const cat = state.categories.find((c) => c.id === p.categoryId);
-      rows.push([p.name, p.sku, cat?.name || '', p.price, p.cost, p.stock, p.unit || '',
+      rows.push([p.name, p.brand || '', p.packaging || '', p.barcode || '', p.sku, cat?.name || '', p.price, p.cost, p.stock, p.unit || '',
         p.alertThreshold, Math.max(0, p.stock) * Number(p.cost || 0)]);
     }
     downloadText(`stock-${new Date().toISOString().slice(0, 10)}.csv`, `\uFEFF${toCSV(rows)}`, 'text/csv;charset=utf-8');

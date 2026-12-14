@@ -32,6 +32,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 💬 **Alertes WhatsApp** | Numéro saisi **à l'installation**. Deux modes : lien `wa.me` (gratuit) ou **API WhatsApp Business (Cloud API)** pour un envoi 100 % automatique — voir [WHATSAPP.md](WHATSAPP.md). |
 | 🖼️ **Alertes détaillées** | Chaque alerte contient **date, heure, boutique, article, quantité, prix unitaire, stock restant ou RUPTURE**, le caissier et la **photo de l'article**. |
 | 📷 **Photo par article** | Prise au téléphone (compressée automatiquement) ou URL ; affichée en caisse et envoyée sur WhatsApp. |
+| 🌍 **Données publiques gratuites** | Recherche par code-barres dans Open Food Facts (et bases sœur beauté, animaux, autres produits) + prix observés Open Prices, filtrables par pays. Nom, marque et format peuvent compléter les champs vides ; aucun tarif ni stock n'est modifié automatiquement. Couverture variable, connexion Internet requise. Détails et licences : [SOURCES-DONNEES.md](SOURCES-DONNEES.md). |
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
 | 🚚 **Transferts inter-boutiques** | Brouillon → expédition → transit → réception. Le stock sort à l’expédition et entre seulement à la réception ; réception partielle, dommages et manquants restent suivis et audités. Réservé au propriétaire. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |

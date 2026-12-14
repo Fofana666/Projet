@@ -233,15 +233,12 @@ Détail complet : [SECURITE.md](SECURITE.md).
 
 ## 11 ter. Autoriser le développeur en cas de problème
 
-1. Le propriétaire ouvre **Espace développeur** (ou **Paramètres → Espace développeur**).
-2. Choisissez la durée, puis **Créer un code d’accès** et confirmez avec votre PIN propriétaire.
-3. Transmettez le code en privé au développeur : il est valable 24 h, à usage unique. Par défaut,
-   seul le diagnostic technique est accessible, jamais les ventes ou les clients. Si nécessaire,
-   choisissez explicitement **Instance : consulter les données du commerce** pour autoriser la
-   consultation en lecture seule des produits, ventes et clients ; aucune modification n’est permise.
-4. Le développeur ouvre l’adresse de votre boutique, choisit **Accès développeur / support** sur
-   l’écran de connexion, puis saisit le code. Chaque consultation est tracée et vous pouvez fermer
-   l’accès à tout moment. Le lien vers le code source et la version sont disponibles sans invitation.
+L’application normale ne contient aucun lien vers cet espace (connexion, menu et Paramètres compris).
+
+1. Le propriétaire ouvre séparément **`/developpeur/autorisation`** (à la suite de l’adresse de votre boutique), se connecte avec son compte, puis choisit **Créer un code d’accès** et confirme avec son PIN propriétaire.
+2. Choisissez la durée et le périmètre : par défaut, seul le diagnostic technique est accessible, jamais les ventes ou les clients. Si nécessaire, choisissez explicitement **Instance : consulter les données du commerce** pour autoriser la consultation en lecture seule des produits, ventes et clients ; aucune modification n’est permise.
+3. Transmettez en privé le code et le lien **`/developpeur`** au développeur (boutons séparés dans l’interface). Le code est valable 24 h et à usage unique ; il n’est jamais dans le lien.
+4. Le développeur ouvre ce lien séparé et saisit le code, sans le PIN du commerce. Chaque consultation est tracée et le propriétaire peut fermer l’accès à tout moment depuis `/developpeur/autorisation`. Le code source et le diagnostic ne sont accessibles qu’après authentification.
 
 ## 11 quater. Si un téléphone est perdu
 **Sécurité → Appareils** → « Déconnecter » sur l'appareil concerné : sa session est fermée

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { APP_VERSION } from '../public/js/version.js';
 
 const require = createRequire(import.meta.url);
 let JSDOM;
@@ -200,7 +201,7 @@ test('activity interfaces: simple manager checkout, pressing commands and owner 
   assert.deepEqual([...document.querySelectorAll('#shop-form [name="activity"]')].map((input) => input.value), ['commercant', 'boutique', 'pressing']);
   assert.equal(document.querySelector('#shop-form [name="activity"]:checked').value, 'boutique');
   assert.ok(document.querySelector('#check-updates'));
-  assert.match(document.querySelector('#view-root').textContent, /version 1\.12\.0/);
+  assert.ok(document.querySelector('#view-root').textContent.includes(`version ${APP_VERSION}`));
   document.querySelector('#shop-form [name="activity"][value="pressing"]').click();
   document.querySelector('#shop-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
   await until(() => document.querySelector('#press-new'), 'changement d’activité');

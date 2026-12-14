@@ -66,7 +66,7 @@ publiée est visible dans les paramètres et sur `/api/health`.
 |---|---|---|
 | `GESTISTOCK_DATA_DIR` | Où sont stockées les données (chemin du disque persistant) | `/var/data` |
 | `PUBLIC_URL` | Adresse publique, utile pour les **photos envoyées sur WhatsApp** | `https://gestistock.onrender.com` |
-| `GESTISTOCK_SOURCE_URL` | *Optionnel* : lien HTTPS vers le dépôt affiché dans l’espace développeur | `https://github.com/Fofana666/Projet` |
+| `GESTISTOCK_SOURCE_URL` | *Optionnel* : lien HTTPS vers le dépôt affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *Optionnel* : active l'assistant IA génératif (le moteur local marche sans) | `sk-…` |
 
 ### 4. Rendre les données persistantes (service existant ou nouveau)

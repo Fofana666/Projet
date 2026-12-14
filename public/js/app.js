@@ -6,6 +6,7 @@ import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } fro
 import { storage } from './storage.js';
 import { offline, startOfflineSync } from './offline.js';
 import { startAppUpdates } from './updates.js';
+import { supportPortal } from './support-access.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderLive } from './views/live.js';
@@ -88,11 +89,17 @@ function renderSalesView(root, ctx) {
   return renderSales(root, ctx);
 }
 
+function portal() { return supportPortal(location); }
+
 function allowed(viewKey) {
   const v = VIEWS[viewKey];
   if (!v) return false;
-  if (viewKey === 'support-instance') return state.user?.role === 'developer' && state.user.supportScope === 'instance';
-  if (state.user?.role === 'developer') return viewKey === 'developer';
+  if (viewKey === 'support-instance') return portal() === 'developer' && state.user?.role === 'developer' && state.user.supportScope === 'instance';
+  if (viewKey === 'developer') return (portal() === 'developer' && state.user?.role === 'developer')
+    || (portal() === 'owner' && state.user?.role === 'owner');
+  if (portal() === 'developer') return false;
+  if (portal() === 'owner') return false;
+  if (state.user?.role === 'developer') return false;
   if (viewKey === 'shop-home' && !isSimpleShop(state)) return false;
   if (viewKey === 'pressing' && currentActivity() !== 'pressing') return false;
   if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers'].includes(viewKey)) return false;
@@ -135,6 +142,7 @@ function visibleViews() {
 }
 
 function defaultView() {
+  if (portal() === 'developer' || portal() === 'owner') return 'developer';
   if (isSimpleShop(state)) return 'shop-home';
   if (currentActivity() === 'pressing' && allowed('pressing')) return 'pressing';
   if (currentActivity() === 'pressing' && allowed('pos')) return 'pos';
@@ -142,6 +150,7 @@ function defaultView() {
 }
 
 function mobileTabs() {
+  if (portal() === 'developer' || portal() === 'owner') return ['developer', 'support-instance'];
   if (isSimpleShop(state)) return SHOP_MOBILE_TABS;
   if (currentActivity() === 'pressing' && allowed('pressing')) return PRESSING_MOBILE_TABS;
   return MOBILE_TABS;
@@ -195,7 +204,7 @@ if (!window.__GESTISTOCK_DEMO__) setUnauthorizedHandler(() => {
 /* ------------------------------------------------------------------ */
 let netBanner = null;
 function renderNetBanner() {
-  if (state.user?.role === 'developer') { if (netBanner) netBanner.hidden = true; return; }
+  if (state.user?.role === 'developer' || portal()) { if (netBanner) netBanner.hidden = true; return; }
   const pending = offline.count();
   const online = navigator.onLine;
   if (!netBanner) {
@@ -220,24 +229,35 @@ function renderNetBanner() {
 window.addEventListener('online', renderNetBanner);
 window.addEventListener('offline', renderNetBanner);
 window.addEventListener('gestistock:offline', renderNetBanner);
-startOfflineSync((n) => {
+if (!portal()) startOfflineSync((n) => {
   toast(`${n} vente(s) hors connexion envoyée(s) au serveur`, { type: 'success', title: 'Synchronisé' });
   renderNetBanner();
   if (state.user && state.user.role !== 'developer') loadNotifications();
 });
 setTimeout(renderNetBanner, 400);
 
+function acceptsPortal(user) {
+  if (portal() === 'developer') return user?.role === 'developer';
+  if (portal() === 'owner') return user?.role === 'owner';
+  return user?.role !== 'developer';
+}
+
+function discardPortalToken(user) {
+  if (portal() === 'owner' || (!portal() && user?.role === 'developer')) state.token = '';
+  else setToken('');
+}
+
 async function boot() {
   if (!state.token) return renderAuth();
   if (app.querySelector('#boot-offline')) app.innerHTML = '<div class="center"><div class="spinner"></div></div>';
   try {
     const me = await api.get('/api/auth/me');
-    state.user = me.user;
-    if (new URLSearchParams(location.search).get('support') === '1' && state.user?.role !== 'developer') {
-      setToken('');
+    if (!acceptsPortal(me.user)) {
+      discardPortalToken(me.user);
       state.user = null;
       return renderAuth();
     }
+    state.user = me.user;
     state.stores = me.stores || [];
     if (state.user?.role === 'developer') setStore('');
     if (!state.store || !state.stores.some((st) => st.id === state.store)) {
@@ -261,9 +281,18 @@ function renderOfflineBoot(err) {
 window.addEventListener('online', () => { if (app.querySelector('#boot-offline')) boot(); });
 
 function renderAuth() {
+  if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
+  if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
+  nav.current = '';
+  stopLive();
   document.documentElement.removeAttribute('data-theme');
   renderLogin(app, { onDone: async () => {
     const me = await api.get('/api/auth/me');
+    if (!acceptsPortal(me.user)) {
+      discardPortalToken(me.user);
+      state.user = null;
+      return renderAuth();
+    }
     state.user = me.user;
     state.stores = me.stores || [];
     if (state.user?.role === 'developer') setStore('');
@@ -281,11 +310,18 @@ function renderAuth() {
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
 export function renderShell({ reset = false } = {}) {
+  if (!state.user || !acceptsPortal(state.user)) {
+    discardPortalToken(state.user);
+    state.user = null;
+    renderAuth();
+    return;
+  }
   const views = visibleViews();
   if (reset || !views.find(([k]) => k === nav.current)) nav.current = defaultView();
   const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
   const isOwner = state.user.role === 'owner';
   const isSupport = state.user.role === 'developer';
+  const privatePortal = !!portal();
   const simple = isSimpleShop(state);
   const activity = currentActivity();
   if (isSupport) setStore('');
@@ -335,18 +371,18 @@ export function renderShell({ reset = false } = {}) {
             <div class="sub" id="page-sub">${esc(todayLabel())}</div>
           </div>
           <div class="topbar-actions">
-            ${isOwner && state.store ? `<button class="btn btn-sm activity-switch-btn" id="activity-btn" title="Changer d’activité" aria-label="Changer d’activité"><span aria-hidden="true">${ACTIVITIES[activity].icon}</span><span class="hide-mobile">${esc(ACTIVITIES[activity].label)}</span></button>` : ''}
-            ${state.stores.length > 1 ? `
+            ${isOwner && !privatePortal && state.store ? `<button class="btn btn-sm activity-switch-btn" id="activity-btn" title="Changer d’activité" aria-label="Changer d’activité"><span aria-hidden="true">${ACTIVITIES[activity].icon}</span><span class="hide-mobile">${esc(ACTIVITIES[activity].label)}</span></button>` : ''}
+            ${!privatePortal && state.stores.length > 1 ? `
               <button class="btn btn-sm hide-mobile" id="store-btn" title="Changer de boutique" style="max-width:230px">
                 ${icon('home')}<span class="truncate">${esc(currentStoreName())}</span>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
               </button>` : ''}
-            ${!isSupport && allowed('live') ? `<button class="pill" id="live-pill" title="Voir la caisse en direct, où que vous soyez"
+            ${!isSupport && !privatePortal && allowed('live') ? `<button class="pill" id="live-pill" title="Voir la caisse en direct, où que vous soyez"
               style="border:0;cursor:pointer;font:inherit;background:var(--green-50,#ecfdf5);color:var(--green-700,#047857)">
               <span class="dot-live"></span> <span class="hide-mobile">Caisse en direct</span>
             </button>` : ''}
             <button class="btn btn-icon" id="theme-btn" title="Mode sombre / clair">${icon('moon')}</button>
-            ${!isSupport && !simple ? `<button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
+            ${!isSupport && !privatePortal && !simple ? `<button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
               ${icon('bell')}
               <span class="badge-count" data-notif-badge hidden style="position:absolute;top:-4px;right:-4px">0</span>
             </button>` : ''}
@@ -366,7 +402,7 @@ export function renderShell({ reset = false } = {}) {
         }).join('')}
         ${!mobileTabs().some((k) => allowed(k)) ? views.slice(0, 4).map(([k, v]) =>
           `<button data-view="${k}">${icon(v.icon)}<span>${esc(v.short)}</span></button>`).join('') : ''}
-        ${!simple ? `<button data-sheet="1">${icon('menu')}<span>Plus</span></button>` : ''}
+        ${!simple && !privatePortal ? `<button data-sheet="1">${icon('menu')}<span>Plus</span></button>` : ''}
       </nav>
     </div>`;
 
@@ -401,7 +437,7 @@ export function renderShell({ reset = false } = {}) {
     storage.set('gestistock.theme', next);
   });
 
-  if (!isSupport) startLive();
+  if (!isSupport && !privatePortal) startLive();
   else stopLive();
   renderNetBanner();
   navigate(nav.current);
@@ -535,6 +571,7 @@ function applyTheme(theme) {
 /*  Navigation                                                         */
 /* ------------------------------------------------------------------ */
 export function navigate(key, params = {}) {
+  if (!state.user || !acceptsPortal(state.user)) return renderShell();
   if (!VIEWS[key] || !allowed(key)) key = defaultView();
   nav.current = key;
   const view = viewFor(key);
@@ -642,7 +679,7 @@ function stopLive() {
 }
 
 async function refreshBadges() {
-  if (state.user?.role === 'developer') return;
+  if (state.user?.role === 'developer' || portal()) return;
   const badges = app.querySelectorAll('[data-notif-badge]');
   if (!badges.length) return;
   try {

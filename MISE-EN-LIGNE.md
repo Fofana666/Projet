@@ -44,7 +44,7 @@ Variables utiles (Render → *Environment*) :
 |---|---|---|
 | `GESTISTOCK_DATA_DIR` | dossier des données (disque) | `/var/data` |
 | `PUBLIC_URL` | adresse publique (liens de reçus WhatsApp) | `https://gestistock-xxxx.onrender.com` |
-| `GESTISTOCK_SOURCE_URL` | *option* : dépôt HTTPS affiché dans l’espace développeur | `https://github.com/Fofana666/Projet` |
+| `GESTISTOCK_SOURCE_URL` | *option* : dépôt HTTPS affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *option* : assistant IA génératif | `sk-…` |
 
 ---

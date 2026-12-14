@@ -2,12 +2,12 @@
    GestiStock — Service Worker
    Coquille hors ligne seulement ; jamais d'API, de reçu public ni de démo.
    ================================================================= */
-const VERSION = 'gestistock-v1.12.0';
+const VERSION = 'gestistock-v1.12.1';
 const CACHE_PREFIX = 'gestistock-v';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/manifest.webmanifest',
   '/js/app.js', '/js/api.js', '/js/ui.js', '/js/storage.js', '/js/activities.js',
-  '/js/version.js', '/js/updates.js', '/js/offline.js',
+  '/js/version.js', '/js/updates.js', '/js/offline.js', '/js/support-access.js',
   '/js/views/auth.js', '/js/views/dashboard.js', '/js/views/live.js', '/js/views/pos.js',
   '/js/views/products.js', '/js/views/sales.js', '/js/views/notifications.js',
   '/js/views/clients.js', '/js/views/purchases.js', '/js/views/transfers.js',
@@ -21,6 +21,11 @@ const SHELL = [
 function shellCache() { return caches.open(VERSION); }
 function match(cache, key) { return cache.match(key, { ignoreVary: true, ignoreSearch: true }); }
 function isShellNavigation(path) { return path === '/' || path === '/index.html'; }
+function isPrivateNavigation(url) {
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  return ['/developpeur', '/developpeur/autorisation', '/developer', '/developer/authorize'].includes(path)
+    || (isShellNavigation(path) && ['1', 'owner'].includes(url.searchParams.get('support')));
+}
 function isAppAsset(path) {
   return path === '/styles.css' || path === '/manifest.webmanifest' || path.startsWith('/js/') || path.startsWith('/icons/');
 }
@@ -54,13 +59,14 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname === '/api' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/r/') || url.pathname === '/sw.js') return;
 
   if (request.mode === 'navigate') {
-    if (!isShellNavigation(url.pathname)) return;
+    const privatePortal = isPrivateNavigation(url);
+    if (!isShellNavigation(url.pathname) && !privatePortal) return;
     event.respondWith((async () => {
       const cache = await shellCache();
       try {
         const response = await fetch(request, { cache: 'no-cache' });
         if (response.ok) {
-          await save(cache, '/index.html', response);
+          if (!privatePortal) await save(cache, '/index.html', response);
           return response;
         }
         return (await match(cache, '/index.html')) || (await match(cache, '/')) || response;

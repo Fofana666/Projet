@@ -27,6 +27,7 @@ import { renderStockCount } from './views/stockcount.js';
 import { renderPromotions } from './views/promotions.js';
 import { renderExpenses } from './views/expenses.js';
 import { renderAccounting } from './views/accounting.js';
+import { renderSupport } from './views/support.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
@@ -53,6 +54,7 @@ const VIEWS = {
   notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: '5 · Alertes & réglages' },
   security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: '5 · Alertes & réglages' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: '5 · Alertes & réglages' },
+  support: { label: 'Aide & support', short: 'Aide', icon: 'phone', perm: null, render: renderSupport, group: '5 · Alertes & réglages' },
 };
 
 const PERMS = {
@@ -468,6 +470,7 @@ function subtitleFor(key) {
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
     case 'security': return 'Journal des modifications et protection du logiciel';
     case 'settings': return 'Boutique, équipe et alertes';
+    case 'support': return 'Signalez un problème et suivez vos demandes';
     default: return todayLabel();
   }
 }

@@ -11,8 +11,9 @@ une **intelligence de gestion** (prévisions, réapprovisionnement, anomalies) q
 **seul le propriétaire** peut modifier le logiciel : chaque employé doit saisir son code,
 et tout est journalisé.
 
-Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
-données à installer : un petit serveur Node.js + un fichier de données local.
+Fonctionne sur **téléphone, tablette et ordinateur** en local, sans abonnement et sans base
+de données à installer : un serveur Node.js + un fichier local. L’hébergement cloud avec
+stockage persistant peut entraîner des frais; voir [DEPLOIEMENT.md](DEPLOIEMENT.md) et [SUPPORT.md](SUPPORT.md).
 
 > **Voir l'application en ligne :** GitHub n'héberge que le **code** — il ne peut pas exécuter
 > un serveur Node.js. Pour obtenir une adresse publique qui affiche réellement l'application,
@@ -119,6 +120,9 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 > 🌍 **Mettre l'application en ligne** (accessible en 4G, depuis n'importe où) :
 > suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) — Render en une quinzaine de minutes, ou un tunnel
 > Cloudflare depuis votre ordinateur. Le fichier `render.yaml` est déjà prêt.
+>
+> 🛟 **Support client et isolation multi-entreprise** : consultez [SUPPORT.md](SUPPORT.md).
+> Le modèle Render payant avec disque est opt-in; le blueprint gratuit ne conserve pas durablement les données.
 
 ### 📲 Installer sur téléphone et ordinateur
 

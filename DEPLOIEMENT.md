@@ -16,6 +16,10 @@ Deux chemins possibles :
 > et la compatibilité du plan. Avant d'ajouter un disque ou de changer `GESTISTOCK_DATA_DIR`,
 > téléchargez une sauvegarde depuis **Paramètres → Sauvegardes** : le nouveau chemin est un
 > dossier différent et ne récupérera pas automatiquement les données de l'ancien.
+>
+> 🛟 Pour le support client, le centre de tickets et le modèle isolé par entreprise, voir
+> [SUPPORT.md](SUPPORT.md). Les blueprints payants sont opt-in; ne les appliquez qu'après
+> avoir vérifié les frais Render et sauvegardé les données.
 
 ---
 

@@ -1,0 +1,34 @@
+# Modèle OPT-IN : une instance isolée par entreprise cliente.
+# Remplacer le nom du service par un nom unique avant de créer le Blueprint.
+# Ce modèle utilise Starter + disque persistant (offre payante) et ne modifie
+# pas le service Render défini par render.yaml.
+services:
+  - type: web
+    name: gestistock-client-template
+    runtime: node
+    plan: starter
+    region: frankfurt
+    branch: main
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: gestistock-client-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NODE_ENV
+        value: production
+      - key: GESTISTOCK_DATA_DIR
+        value: /var/data
+      - key: GESTISTOCK_TENANT_ID
+        sync: false
+      - key: GESTISTOCK_REQUIRE_TENANT_ID
+        value: "true"
+      - key: GESTISTOCK_SUPPORT_HUB_URL
+        sync: false
+      - key: GESTISTOCK_SUPPORT_TENANT_TOKEN
+        sync: false

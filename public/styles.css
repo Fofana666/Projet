@@ -746,3 +746,30 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
 }
 .net-banner.online { background: #0f766e; }
 @media (max-width: 720px) { .net-banner { bottom: 64px; } }
+
+/* ----------------------- Assistance / tickets -------------------- */
+.support-ticket-list { display: grid; gap: 9px; }
+.support-ticket-row {
+  width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
+  border: 1px solid var(--border, var(--line)); border-radius: 12px; padding: 12px 14px;
+  background: var(--surface, #fff); color: inherit; cursor: pointer;
+}
+.support-ticket-row:hover { border-color: var(--brand-400, #5eead4); background: var(--bg-soft, #f8fafc); }
+.support-ticket-main { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.support-ticket-main strong { overflow-wrap: anywhere; }
+.support-diagnostics-option {
+  display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--border, var(--line));
+  border-radius: 11px; padding: 12px; background: var(--bg-soft, #f8fafc); cursor: pointer;
+}
+.support-diagnostics-option input { margin-top: 3px; accent-color: var(--brand-600, #0f766e); }
+.support-diagnostics-option span { display: grid; gap: 3px; }
+.support-diagnostics-option small { color: var(--text-mute, #64748b); line-height: 1.45; }
+.support-message { border: 1px solid var(--border, var(--line)); border-radius: 11px; padding: 12px; background: var(--bg-soft, #f8fafc); }
+.support-message.from-support { border-color: #99f6e4; background: #f0fdfa; }
+.support-message p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.support-thread { display: grid; gap: 9px; max-height: 50vh; overflow: auto; }
+.support-empty { padding: 26px 12px; color: var(--text-mute, #64748b); text-align: center; }
+@media (max-width: 720px) {
+  .support-ticket-row { align-items: flex-start; flex-direction: column; }
+  .support-thread { max-height: 55vh; }
+}

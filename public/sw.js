@@ -3,7 +3,7 @@
    Coquille de l'application hors ligne + démarrage rapide.
    Les appels /api/* ne sont JAMAIS mis en cache (données en direct).
    ================================================================= */
-const VERSION = 'gestistock-v1.9.3';
+const VERSION = 'gestistock-v1.9.4';
 const SHELL = [
   '/',
   '/index.html',
@@ -27,6 +27,7 @@ const SHELL = [
   '/js/views/settings.js',
   '/js/views/ai.js',
   '/js/views/security.js',
+  '/js/views/support.js',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/js/offline.js',
@@ -62,6 +63,12 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   // Jamais de cache pour l'API ni pour le flux temps réel
   if (url.pathname.startsWith('/api/')) return;
+
+  // Le portail administrateur du support (page et ressources) ne doit jamais être mis en cache.
+  if (url.pathname.startsWith('/support-admin')) {
+    if (request.mode === 'navigate') event.respondWith(fetch(request));
+    return;
+  }
 
   // Navigation : réseau d'abord, sinon la coquille (fonctionne hors ligne)
   if (request.mode === 'navigate') {

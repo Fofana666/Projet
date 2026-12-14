@@ -34,6 +34,7 @@ import {
 import { addClient, notify, onlineCount, NOTIF_TYPES } from './events.js';
 import { lookupPublicData, PublicDataError } from './public-data.js';
 import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './live.js';
+import { mountSupport } from './support.js';
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
@@ -3025,6 +3026,10 @@ app.post('/api/backups/restore', requireAuth, requirePerm('settings.manage'), wr
 app.get('/api/export', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
   const db = getDb();
   const clean = JSON.parse(JSON.stringify(db));
+  // Le portail de support est une fonction plateforme : les tickets et jetons
+  // d’installation ne doivent pas être exportés avec les données de la boutique.
+  delete clean.supportTickets;
+  delete clean.supportTenants;
   const SECRET_FIELDS = ['pinHash', 'passwordHash', 'totpSecret', 'totpPending', 'backupCodes',
     'waToken', 'waAppSecret', 'twilioToken', 'aiApiKey', 'smsWebhookUrl'];
   clean.users = (clean.users || []).map((u) => {
@@ -3124,6 +3129,11 @@ mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore })
 
 /* Caisse en direct : ventes du jour, boutique par boutique */
 mountLive(app, { requireAuth, requirePerm, storesOf });
+/* Signalements clients et portail central de support (sans accès aux données métier) */
+mountSupport(app, {
+  requireAuth, storesOf, currentStore, getDb, save, uid, nowISO, wrap,
+  supportSecret: () => process.env.GESTISTOCK_SUPPORT_SECRET || '',
+});
 
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne
@@ -3140,12 +3150,24 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 /* L'application doit pouvoir tourner dans une iframe (aperçus en ligne) :
    on autorise l'intégration et on n'ajoute pas X-Frame-Options. */
 app.use((req, res, next) => {
-  res.set('X-Frame-Options', 'ALLOWALL');
-  res.set('Content-Security-Policy', "frame-ancestors *");
+  if (req.path === '/support-admin.html' || req.path.startsWith('/support-admin.')) {
+    res.set('X-Frame-Options', 'DENY');
+    res.set('Content-Security-Policy', "frame-ancestors 'none'");
+    res.set('Cache-Control', 'no-store');
+  } else {
+    res.set('X-Frame-Options', 'ALLOWALL');
+    res.set('Content-Security-Policy', 'frame-ancestors *');
+  }
   next();
 });
 
-app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true }));
+app.use(express.static(PUBLIC_DIR, {
+  maxAge: '1h',
+  etag: true,
+  setHeaders(res, filePath) {
+    if (path.basename(filePath).startsWith('support-admin')) res.setHeader('Cache-Control', 'no-store');
+  },
+}));
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next();
   res.sendFile(path.join(PUBLIC_DIR, 'index.html'));

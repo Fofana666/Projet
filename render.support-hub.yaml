@@ -1,0 +1,31 @@
+# Modèle OPT-IN pour le centre de support centralisé.
+# Ce fichier n'est pas le blueprint Render par défaut. Le choisir dans Render
+# crée un service payant Starter avec un disque persistant de 1 Go.
+services:
+  - type: web
+    name: gestistock-support-hub
+    runtime: node
+    plan: starter
+    region: frankfurt
+    branch: main
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: gestistock-support-data
+      mountPath: /var/data
+      sizeGB: 1
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: NODE_ENV
+        value: production
+      - key: GESTISTOCK_DATA_DIR
+        value: /var/data
+      - key: GESTISTOCK_TENANT_ID
+        value: gestistock-support-hub
+      - key: GESTISTOCK_REQUIRE_TENANT_ID
+        value: "true"
+      - key: GESTISTOCK_SUPPORT_SECRET
+        sync: false

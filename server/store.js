@@ -118,9 +118,40 @@ export function defaultSettings() {
   };
 }
 
+export function bindTenantId(meta = {}, configured = process.env.GESTISTOCK_TENANT_ID) {
+  const expected = String(configured || '').trim();
+  const requireTenant = String(process.env.GESTISTOCK_REQUIRE_TENANT_ID || '').toLowerCase() === 'true';
+  if (!expected) {
+    if (requireTenant) {
+      const error = new Error('GESTISTOCK_TENANT_ID doit être défini pour cette instance.');
+      error.code = 'TENANT_ID_REQUIRED';
+      throw error;
+    }
+    return meta;
+  }
+  if (!/^[A-Za-z0-9_-]{3,100}$/.test(expected)) {
+    const error = new Error('GESTISTOCK_TENANT_ID doit contenir entre 3 et 100 caractères alphanumériques.');
+    error.code = 'TENANT_ID_INVALID';
+    throw error;
+  }
+  const existing = String(meta.tenantId || '').trim();
+  if (existing && existing !== expected) {
+    const error = new Error('Le disque de données est associé à une autre entreprise. Démarrage refusé.');
+    error.code = 'TENANT_MISMATCH';
+    throw error;
+  }
+  return { ...meta, tenantId: expected };
+}
+
 export function defaultDb() {
   return {
-    meta: { version: 2, schema: 2, secret: crypto.randomBytes(32).toString('hex'), createdAt: nowISO() },
+    meta: {
+      version: 2,
+      schema: 2,
+      secret: crypto.randomBytes(32).toString('hex'),
+      tenantId: String(process.env.GESTISTOCK_TENANT_ID || '').trim(),
+      createdAt: nowISO(),
+    },
     stores: [],
     settings: defaultSettings(),
     users: [],
@@ -139,6 +170,8 @@ export function defaultDb() {
     stockCounts: [],  // inventaires physiques
     promotions: [],   // remises automatiques
     transfers: [],    // transferts de stock entre boutiques
+    supportTickets: [], // demandes d’aide centralisées (aucune donnée métier jointe)
+    supportTenants: [], // installations clientes autorisées au centre de support
     expenses: [],     // dépenses (créées ici pour éviter tout doublon)
   };
 }
@@ -155,7 +188,7 @@ let cloudflareWritePromise = null;
 const ARRAY_COLLECTIONS = [
   'users', 'stores', 'categories', 'products', 'movements', 'sales', 'purchases',
   'suppliers', 'clients', 'expenses', 'notifications', 'audit', 'sessions', 'grants',
-  'cashSessions', 'stockCounts', 'promotions', 'transfers',
+  'cashSessions', 'stockCounts', 'promotions', 'transfers', 'supportTickets', 'supportTenants',
 ];
 
 function ensureDirs() {
@@ -168,7 +201,7 @@ function normalizeDatabase(source) {
   const defaults = defaultDb();
   const input = source && typeof source === 'object' && !Array.isArray(source) ? source : {};
   db = { ...defaults, ...input };
-  db.meta = { ...defaults.meta, ...(input.meta || {}) };
+  db.meta = bindTenantId({ ...defaults.meta, ...(input.meta || {}) });
   db.settings = { ...defaultSettings(), ...(input.settings || {}) };
   for (const key of ARRAY_COLLECTIONS) {
     if (!Array.isArray(db[key])) db[key] = [];
@@ -230,12 +263,14 @@ export function load() {
   ensureDirs();
   if (!fs.existsSync(DB_FILE)) {
     db = defaultDb();
+    db.meta = bindTenantId(db.meta);
     return db;
   }
 
   try {
     return normalizeDatabase(JSON.parse(fs.readFileSync(DB_FILE, 'utf8')));
   } catch (err) {
+    if (['TENANT_ID_REQUIRED', 'TENANT_ID_INVALID', 'TENANT_MISMATCH'].includes(err.code)) throw err;
     console.error('⚠️  Base illisible, sauvegarde puis réinitialisation :', err.message);
     try {
       fs.copyFileSync(DB_FILE, `${DB_FILE}.corrupt-${Date.now()}`);

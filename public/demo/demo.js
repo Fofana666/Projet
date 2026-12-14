@@ -8,18 +8,21 @@
    Aucune modification n'est enregistrée : on visite, on ne casse rien.
    =================================================================== */
 import { state, setToken, setStore, setUnauthorizedHandler, ApiError } from '../js/api.js';
-import { toast, openModal } from '../js/ui.js';
+import { toast, openModal, esc } from '../js/ui.js';
+import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY, canMovePressingStatus, isActivity } from '../js/activities.js';
 import { renderLogin } from '../js/views/auth.js';
+import { APP_VERSION } from '../js/version.js';
 
 /* ------------------------------------------------------------------ */
 /*  1. Données enregistrées                                            */
 /* ------------------------------------------------------------------ */
 import { demoData as boot } from './api-data.js';
+window.__GESTISTOCK_DEMO__ = true;
 window.__gsCurrency = boot.accounts?.owner?.settings?.currency || 'FCFA';
 
 const ACCOUNTS = [
   { key: 'owner', label: 'Propriétaire', pin: '1234', hint: 'Tout voir : caisse en direct, marges, comptabilité' },
-  { key: 'gerant', label: 'Gérant', pin: '5555', hint: 'Encaisse et suit les ventes de sa boutique' },
+  { key: 'gerant', label: 'Gérant', pin: '5555', hint: 'Boutique simple : vendre, produits et ventes' },
   { key: 'caissier', label: 'Caissier', pin: '1111', hint: 'Encaissement et ventes du jour' },
   { key: 'magasinier', label: 'Magasinier', pin: '2222', hint: 'Stock, réception, inventaire' },
 ];
@@ -69,16 +72,17 @@ function findRecorded(roleKey, endpoint) {
 
 const demo = {
   accountKey: 'owner',
-  dayOffset: 0,          // 0 = jour de l'enregistrement ; -1 = veille
+  dayOffset: 0,          // 0 = aujourd’hui ; -1 = veille
+  activity: DEFAULT_ACTIVITY,
+  storeActivities: {},
 };
 
 /* Décale les dates d'une réponse (la démo reste toujours « aujourd'hui ») */
 function shiftDates(node) {
-  if (demo.dayOffset === 0) return node;
-  const now = Date.now();
-  const recorded = new Date(boot.generatedAt).getTime();
-  const delta = now - recorded + demo.dayOffset * 86400000;
-  const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v);
+  const now = new Date(); const recorded = new Date(boot.generatedAt);
+  const days = Math.round((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(recorded.getUTCFullYear(), recorded.getUTCMonth(), recorded.getUTCDate())) / 86400000) + demo.dayOffset;
+  const delta = days * 86400000;
+  const isDate = (v) => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}|$)/.test(v);
   const walk = (value) => {
     if (Array.isArray(value)) return value.map(walk);
     if (value && typeof value === 'object') {
@@ -86,7 +90,7 @@ function shiftDates(node) {
       for (const [k, v] of Object.entries(value)) out[k] = walk(v);
       return out;
     }
-    if (isDate(value)) return new Date(new Date(value).getTime() + delta).toISOString();
+    if (isDate(value)) { const shifted = new Date(new Date(value).getTime() + delta); return value.length === 10 ? shifted.toISOString().slice(0, 10) : shifted.toISOString(); }
     return value;
   };
   return walk(node);
@@ -101,6 +105,14 @@ const EMPTY = {
   '/api/loyalty/settings': { loyaltyEnabled: true, loyaltyPointPerAmount: 500, loyaltyPointValue: 5, loyaltyMinRedeem: 500 },
   '/api/security/sessions': [],
   '/api/security/audit-integrity': { ok: true, entries: 0 },
+  '/api/support/invites': { invites: [] },
+  '/api/support/instance': { section: 'overview', stores: [], store: null, totals: { products: 0, sales: 0, clients: 0 }, rows: [] },
+  '/api/support/diagnostics': {
+    app: 'GestiStock', version: APP_VERSION, runtime: 'demo', nodeVersion: '', storage: 'Démonstration statique',
+    dataDir: '—', sourceUrl: 'https://github.com/Fofana666/Projet', backups: { count: 0, lastAt: null, automaticHours: 0 },
+    audit: { integrity: true, checked: 0, serverErrors24h: 0, loginFailures24h: 0 },
+    firewall: { blocked: 0, watched: 0 }, session: null, demo: true,
+  },
 };
 
 function emptyFor(clean) {
@@ -127,9 +139,123 @@ function emptyFor(clean) {
   return [];
 }
 
+const demoServices = [
+  { id: 'demo-service-1', name: 'Lavage et repassage', price: 1500, kind: 'service', stock: 0, state: 'ok', active: true, unit: 'service' },
+  { id: 'demo-service-2', name: 'Repassage', price: 750, kind: 'service', stock: 0, state: 'ok', active: true, unit: 'service' },
+  { id: 'demo-service-3', name: 'Couverture', price: 3000, kind: 'service', stock: 0, state: 'ok', active: true, unit: 'service' },
+];
+const demoOrders = [];
+const demoSales = [];
+function currentDemoStore() { return state.store || boot.accounts[demo.accountKey]?.store || ''; }
+function demoActivity(storeId = currentDemoStore()) { return demo.storeActivities[storeId] || demo.activity; }
+function demoStore(store) {
+  const activity = demoActivity(store.id);
+  const original = boot.accounts.owner.stores?.find((item) => item.id === store.id)?.name;
+  const name = activity === 'pressing' ? String(store.name || '').replace(/^(Boutique|Dépôt|Commerce)/, 'Pressing') : activity === 'commercant' ? String(store.name || '').replace(/^(Boutique|Dépôt|Pressing)/, 'Commerce') : /^(Pressing|Commerce)/.test(String(store.name || '')) && original ? original : store.name;
+  return { ...store, name, activity };
+}
+function demoSettings() {
+  const base = boot.users[demo.accountKey]?.['/api/settings'] || {};
+  return { ...base, businessName: demo.activity === 'pressing' ? 'Pressing Awa' : demo.activity === 'commercant' ? 'Commerce Awa' : 'Boutique Awa', activity: demoActivity(), defaultActivity: demo.activity };
+}
+function demoMe() {
+  const base = boot.users[demo.accountKey]?.['/api/auth/me'] || {};
+  const user = { ...(base.user || {}), perms: [...(base.user?.perms || [])] };
+  if (user.role === 'gerant' && !user.perms.includes('pressing.manage')) user.perms.push('pressing.manage');
+  const stores = (base.stores || boot.accounts[demo.accountKey]?.stores || []).map(demoStore);
+  return { ...base, user, stores, activity: demoActivity(base.currentStore || stores[0]?.id) };
+}
+function demoStores() {
+  const base = boot.users.owner?.['/api/stores'] || { stores: boot.accounts.owner.stores, stats: [] };
+  const allowed = demo.accountKey === 'owner' ? null : (boot.users[demo.accountKey]?.['/api/auth/me']?.stores || []).map((store) => store.id);
+  return { ...base, stores: (base.stores || []).filter((store) => !allowed || allowed.includes(store.id)).map(demoStore), current: currentDemoStore() };
+}
+function seedOrders(storeId) {
+  if (demoOrders.some((order) => order.storeId === storeId)) return;
+  const now = new Date(); const due = new Date(now); due.setDate(due.getDate() + 1);
+  const date = due.toISOString().slice(0, 10);
+  const samples = [['Awa Koné', 'Lavage et repassage', 3, 4500, 'received'], ['Mariam Diaby', 'Couverture', 1, 3000, 'washing'], ['Yao Kouadio', 'Repassage', 4, 3000, 'ready']];
+  samples.forEach(([clientName, service, qty, price, status], i) => demoOrders.push({ id: `demo-order-${storeId}-${i}`, number: `PR-${String(i + 1).padStart(4, '0')}`, storeId, storeName: demoStores().stores.find((store) => store.id === storeId)?.name || '', clientName, clientPhone: i === 0 ? '07 00 00 00 00' : '', service, qty, price, status, dueDate: date, notes: '', createdAt: now.toISOString(), updatedAt: now.toISOString() }));
+}
+function activityButtons() {
+  return `<div class="demo-activities" aria-label="Choisir une activité">${ACTIVITY_IDS.map((id) => `<button type="button" data-activity="${id}" class="${demo.activity === id ? 'active' : ''}" aria-pressed="${demo.activity === id}"><span aria-hidden="true">${ACTIVITIES[id].icon}</span><strong>${esc(ACTIVITIES[id].label)}</strong></button>`).join('')}</div>`;
+}
+function bindActivities(root, after) {
+  root.querySelectorAll('[data-activity]').forEach((button) => button.addEventListener('click', () => {
+    demo.activity = button.dataset.activity; demo.storeActivities = {};
+    if (state.user) { state.settings = demoSettings(); state.stores = state.stores.map(demoStore); }
+    after?.();
+  }));
+}
+
 async function demoRequest(method, path, body) {
   await new Promise((r) => setTimeout(r, 90));   // petit délai, comme en vrai
   const clean = path.replace(/^https?:\/\/[^/]+/, '');
+  const route = clean.split('?')[0];
+  const query = new URLSearchParams(clean.split('?')[1] || '');
+  if (method === 'GET' && route === '/api/auth/me') return demoMe();
+  if (method === 'GET' && route === '/api/settings') return demoSettings();
+  if (method === 'GET' && route === '/api/stores') return demoStores();
+  if (method === 'GET' && route === '/api/pressing-orders') {
+    const storeId = currentDemoStore(); seedOrders(storeId);
+    return demoOrders.filter((order) => order.storeId === storeId && (!query.get('status') || order.status === query.get('status')));
+  }
+  if (method === 'GET' && route === '/api/products' && demoActivity() === 'pressing') return query.get('active') === '0' || query.get('state') || query.get('kind') === 'product' ? [] : demoServices.map((service) => ({ ...service }));
+  if (method === 'GET' && route === '/api/products' && query.get('kind') === 'service') return [];
+  if (method === 'GET' && route === '/api/products' && query.get('state') === 'low') {
+    const rows = findRecorded(demo.accountKey, '/api/products') || [];
+    return rows.filter((product) => product.state !== 'ok');
+  }
+  if (method === 'GET' && route === '/api/sales') {
+    const recorded = findRecorded(demo.accountKey, '/api/sales?limit=200') || [];
+    const recordedRows = shiftDates(recorded);
+    const rows = [...demoSales.filter((sale) => sale.storeId === currentDemoStore()), ...recordedRows.filter((sale) => !sale.storeId || sale.storeId === currentDemoStore())];
+    const from = query.get('from'); const to = query.get('to');
+    const today = query.get('today') === '1' ? new Date().toISOString().slice(0, 10) : '';
+    const cashier = query.get('cashierId');
+    return rows.filter((sale) => (!today || sale.createdAt.slice(0, 10) === today) && (!from || sale.createdAt >= from) && (!to || sale.createdAt <= to) && (!cashier || sale.cashierId === cashier)).slice(0, Number(query.get('limit') || 100));
+  }
+  if (method === 'PUT' && route === '/api/settings' && body?.activity) {
+    if (!isActivity(body.activity)) throw new ApiError('Activité inconnue.', 400);
+    demo.activity = body.activity; demo.storeActivities = {};
+    state.settings = demoSettings(); state.stores = state.stores.map(demoStore);
+    return demoSettings();
+  }
+  if (method === 'POST' && /^\/api\/stores\/[^/]+\/switch$/.test(route)) {
+    const id = route.split('/')[3]; const store = demoStores().stores.find((item) => item.id === id);
+    if (!store) throw new ApiError('Boutique introuvable.', 404);
+    setStore(id); return { ok: true, store };
+  }
+  if (method === 'PUT' && /^\/api\/stores\/[^/]+$/.test(route)) {
+    const id = route.split('/')[3]; const store = demoStores().stores.find((item) => item.id === id);
+    if (!store) throw new ApiError('Boutique introuvable.', 404);
+    if (body?.activity && isActivity(body.activity)) {
+      demo.storeActivities[id] = body.activity;
+      if (id === boot.accounts.owner.stores?.[0]?.id) demo.activity = body.activity;
+    }
+    return demoStore({ ...store, ...body });
+  }
+  if (method === 'POST' && route === '/api/pressing-orders') {
+    const storeId = currentDemoStore(); seedOrders(storeId);
+    if (String(body?.clientName || '').trim().length < 2 || String(body?.service || '').trim().length < 2) throw new ApiError('Indiquez le nom du client et le service.', 400);
+    const order = { ...body, id: `demo-order-${Date.now()}`, number: `PR-${String(demoOrders.filter((item) => item.storeId === storeId).length + 1).padStart(4, '0')}`, storeId, qty: Number(body.qty || 1), price: Number(body.price || 0), status: 'received', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    demoOrders.unshift(order); return order;
+  }
+  if (method === 'PATCH' && /^\/api\/pressing-orders\/[^/]+$/.test(route)) {
+    const order = demoOrders.find((item) => item.id === route.split('/')[3] && item.storeId === currentDemoStore());
+    if (!order) throw new ApiError('Commande introuvable.', 404);
+    if (body?.status && !canMovePressingStatus(order.status, body.status)) throw new ApiError('Changement impossible.', 400);
+    if (body?.status) order.status = body.status;
+    order.updatedAt = new Date().toISOString(); return order;
+  }
+  if (method === 'POST' && route === '/api/products' && body?.kind === 'service') {
+    const service = { ...body, id: `demo-service-${Date.now()}`, stock: 0, state: 'ok', active: true }; demoServices.push(service); return service;
+  }
+  if (method === 'PUT' && /^\/api\/products\/[^/]+$/.test(route) && body?.kind === 'service') {
+    const service = demoServices.find((item) => item.id === route.split('/')[3]);
+    if (!service) throw new ApiError('Service introuvable.', 404);
+    Object.assign(service, body); return service;
+  }
   if (method === 'GET') {
     const found = findRecorded(demo.accountKey, clean);
     if (found !== undefined) return shiftDates(found);
@@ -166,11 +292,13 @@ function demoCheckout(body) {
   const sale = {
     id: `demo-${Date.now()}`, storeId: state.store, storeName: state.stores.find((s) => s.id === state.store)?.name || '',
     number: `VT-DEMO${String(demoReceiptCounter).padStart(2, '0')}`,
-    items, subtotal, discount, tax: 0, total, paid, change: paid - total,
+    items, subtotal, discount, tax: 0, total, paid, change: Math.max(0, Number(body.cashReceived ?? paid) - total),
+    ...(body.cashReceived !== undefined ? { cashReceived: Number(body.cashReceived) } : {}),
     paymentMethod: body.paymentMethod || 'espèces', clientId: body.clientId || '',
     clientName: body.clientName || '', cashierId: state.user?.id || '', cashierName: state.user?.name || '',
     note: '', cancelled: false, createdAt: now.toISOString(), due: Math.max(0, total - paid),
   };
+  demoSales.unshift(sale);
   // la caisse en direct du propriétaire voit la vente arriver
   emitEvent('sale', { ...sale, at: sale.createdAt, payment: sale.paymentMethod, itemCount: items.reduce((a, i) => a + i.qty, 0) });
   return {
@@ -206,15 +334,16 @@ async function enterDemo(key) {
   setToken(`demo-${key}`);
   const table = boot.users[key] || {};
   const me = table['/api/auth/me'];
-  state.user = me?.user || { id: key, name: acc.name, role: acc.role, roleLabel: acc.roleLabel };
-  state.stores = me?.stores || acc.stores || [];
-  state.roles = me?.roles || {};
+  const adapted = demoMe();
+  state.user = adapted.user?.id ? adapted.user : (me?.user || { id: key, name: acc.name, role: acc.role, roleLabel: acc.roleLabel });
+  state.stores = adapted.stores || me?.stores || acc.stores || [];
+  state.roles = adapted.roles || me?.roles || {};
   state.online = true;
   setStore(me?.currentStore || acc.store || state.stores[0]?.id || '');
-  state.settings = table['/api/settings'] || { businessName: 'Ma Boutique', currency: 'FCFA' };
+  state.settings = demoSettings();
   window.__gsCurrency = state.settings.currency || 'FCFA';
   const { renderShell } = await import('../js/app.js');
-  renderShell();
+  renderShell({ reset: true });
   toast(`Bienvenue ${acc.name} — vous êtes en mode démonstration`, { type: 'info', title: 'Démo' });
   startDemoLive();
 }
@@ -225,7 +354,8 @@ function renderDemoLogin() {
     <div class="boot-splash demo-splash">
       <div class="boot-logo">📦</div>
       <div class="boot-title">GestiStock</div>
-      <div class="boot-sub">Démonstration en ligne — choisissez un profil</div>
+      <div class="boot-sub">Démonstration en ligne — choisissez une activité puis un profil</div>
+      ${activityButtons()}
       <div class="demo-cards">
         ${ACCOUNTS.map((a) => {
           const acc = accountByKey(a.key);
@@ -239,11 +369,12 @@ function renderDemoLogin() {
         }).join('')}
       </div>
       <div class="demo-note">
-        Lecture seule : vous pouvez tout parcourir, rien n'est enregistré.<br>
+        Lecture seule : les essais ne sont pas conservés après rechargement.<br>
         Les données sont celles d'une vraie boutique de démonstration (Cocody / Yopougon).
       </div>
       <button class="btn demo-real" id="demo-real">Écran de connexion réel</button>
     </div>`;
+  bindActivities(app, renderDemoLogin);
   app.querySelectorAll('[data-account]').forEach((btn) => {
     btn.addEventListener('click', () => enterDemo(btn.dataset.account));
   });
@@ -297,14 +428,14 @@ function mountBanner() {
   bar.id = 'demo-banner';
   bar.innerHTML = `
     <span class="demo-badge">DÉMO</span>
-    <span class="demo-banner-text">Données de démonstration · lecture seule</span>
+    <span class="demo-banner-text">Données de démonstration · essais non conservés</span>
     <button id="demo-switch">Changer de profil</button>`;
   document.body.appendChild(bar);
   bar.querySelector('#demo-switch').addEventListener('click', () => {
     const m = openModal({
       title: 'Changer de profil',
       narrow: true,
-      body: `<div class="stack" style="gap:8px">${ACCOUNTS.map((a) => {
+      body: `<p class="help" style="margin-bottom:8px">Activité de démonstration</p>${activityButtons()}<div class="stack" style="gap:8px;margin-top:12px">${ACCOUNTS.map((a) => {
         const acc = accountByKey(a.key);
         const active = a.key === demo.accountKey;
         return `<button class="btn ${active ? 'btn-primary' : ''}" data-switch="${a.key}" style="justify-content:flex-start;text-align:left">
@@ -313,6 +444,7 @@ function mountBanner() {
       }).join('')}
       <p class="help" style="margin-top:6px">Chaque profil ouvre les mêmes écrans que dans la vraie application, avec ses droits.</p></div>`,
     });
+    bindActivities(m.overlay, async () => { m.close(); if (state.user) { const { renderShell } = await import('../js/app.js'); renderShell({ reset: true }); } else renderDemoLogin(); });
     m.overlay.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => {
       m.close();
       enterDemo(b.dataset.switch);

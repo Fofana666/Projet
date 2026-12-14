@@ -14,9 +14,11 @@ et tout est journalisé.
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
 
-> **Voir l'application en ligne :** GitHub n'héberge que le **code** — il ne peut pas exécuter
-> un serveur Node.js. Pour obtenir une adresse publique qui affiche réellement l'application,
-> suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) (Render : ~10 minutes, `render.yaml` est déjà prêt).
+> **Lien public de démonstration :** <https://fofana666.github.io/Projet/> — GitHub Pages
+> publie la démo statique depuis `main` (dossier racine). Lien direct :
+> <https://fofana666.github.io/Projet/public/demo/>. Aucune donnée réelle n’est enregistrée.
+> Pour utiliser la vraie application avec des comptes et des données conservées, il faut un
+> serveur Node.js : voir [DEPLOIEMENT.md](DEPLOIEMENT.md) (Render, `render.yaml` prêt).
 > En local : `npm install` puis `npm start` → <http://localhost:3000>.
 
 ---
@@ -38,6 +40,7 @@ données à installer : un petit serveur Node.js + un fichier de données local.
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
 | 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
+| 🛠️ **Espace développeur** | Le propriétaire peut autoriser un diagnostic technique temporaire et en lecture seule, avec un code à usage unique. Le code source est accessible sans invitation ; les ventes et clients ne sont consultables qu’avec une autorisation explicite distincte, en lecture seule. L’accès est révocable et tracé — voir [SECURITE.md](SECURITE.md), section 5 bis. |
 | 💼 **Fonctions pro** | **Caisse du jour** avec écart justifié, **finance & marges**, **fidélité** (points et paliers), **inventaire** avec écarts, **promotions automatiques**, **reçu client par WhatsApp**, **dépenses classées**, **import Excel**, **ventes hors connexion**, **comptabilité SYSCOHADA avec factures pro**, **multi-devises**. Détail : [FONCTIONS.md](FONCTIONS.md). |
 | 🛡️ **Sécurité « propriétaire seul »** | Les employés ne peuvent **rien modifier** (produit, stock, annulation, grosse dépense) sans le **code du propriétaire**, avec possibilité de **déverrouillage temporaire** tracé. |
 | 📲 **Installation mobile + ordinateur** | Application installable (PWA) sur Android, iPhone et PC/Mac, avec icône, démarrage plein écran et raccourcis Caisse / Alertes / IA. |
@@ -68,6 +71,18 @@ Chaque message contient : date et heure, boutique, caissier, **article**, **quan
 **prix unitaire**, **stock restant ou rupture**, total et mode de paiement.
 - **Filtres utiles** : montant minimum, heures calmes (ex. 22 h → 7 h), types d'événements.
 - **Journal d'envoi** : chaque alerte est archivée (envoyée / prête / échec) et peut être renvoyée.
+
+### Profils d’activité
+
+- **Commerçant** : interface générale avec les outils de gestion habituels.
+- **Boutique** : le gérant voit trois actions principales, **Vendre**, **Mes produits** et **Ventes**, avec de grands boutons et des libellés simples. Les paiements courants sont **Espèces** et **Mobile Money** ; les options avancées restent repliées.
+- **Pressing** : commandes de linge, suivi **À laver → En lavage → Prêt → Remis**, services et tarifs, clients et paiement en caisse. Les services n’ont pas de stock.
+
+Le propriétaire choisit l’activité à l’installation, puis peut la modifier via le bouton d’activité en haut ou via le bouton d’activité en haut ou dans **Paramètres → Ma boutique**. Chaque boutique peut avoir sa propre activité ; les droits et les données restent isolés par boutique. Les comptes existants sans activité utilisent **Boutique** par défaut.
+
+Les applications déjà installées reçoivent automatiquement les mises à jour à la prochaine
+ouverture avec Internet, sans réinstallation ni suppression des données. Une vérification
+manuelle est disponible dans **Paramètres → Vérifier les mises à jour**.
 
 ### Multi-boutiques
 - Boutiques et dépôts séparés : stock, ventes, clients, dépenses, notifications.
@@ -118,7 +133,8 @@ Un employé voit l'écran IA en version réduite (ruptures, quantités à ranger
 
 > 🌍 **Mettre l'application en ligne** (accessible en 4G, depuis n'importe où) :
 > suivez [DEPLOIEMENT.md](DEPLOIEMENT.md) — Render en une quinzaine de minutes, ou un tunnel
-> Cloudflare depuis votre ordinateur. Le fichier `render.yaml` est déjà prêt.
+> Cloudflare depuis votre ordinateur. Le Blueprint `render.yaml` prévoit le plan payant Starter
+> et un disque persistant de 1 Go monté sur `/var/data` ; vérifiez les tarifs avant de l'appliquer.
 
 ### 📲 Installer sur téléphone et ordinateur
 

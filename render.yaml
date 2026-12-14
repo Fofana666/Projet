@@ -1,29 +1,29 @@
-# Configuration Render — déploiement en un clic de GestiStock
+# Configuration Render — déploiement de GestiStock avec stockage persistant
 # https://render.com/docs/blueprint-spec
 services:
   - type: web
     name: gestistock
     runtime: node
-    plan: free
+    # Le disque persistant nécessite un plan payant. Vérifiez le tarif dans Render.
+    plan: starter
     region: frankfurt
     branch: main
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /api/health
     autoDeploy: true
+    disk:
+      name: gestistock-data
+      mountPath: /var/data
+      sizeGB: 1
     envVars:
       - key: NODE_VERSION
-        value: 20
+        value: '20'
       - key: NODE_ENV
         value: production
-      # Données : par défaut dans le projet (conservées tant que le service
-      # tourne). Pour une boutique qui ouvre tous les jours :
-      #   - passer le service en Starter (7 $/mois)
-      #   - ajouter un disque monté sur /var/data
-      #   - remplacer la valeur ci-dessous par /var/data
-      # Voir MISE-EN-LIGNE.md (section A, étape 5).
+      # Le dossier doit correspondre au disque ; ne pas le remplacer par un chemin du projet.
       - key: GESTISTOCK_DATA_DIR
-        value: /opt/render/project/src/data
+        value: /var/data
       # À renseigner dans Render → Environment (facultatif mais recommandé) :
       #   PUBLIC_URL = https://<votre-service>.onrender.com
       #   OPENAI_API_KEY = sk-...   (assistant IA génératif)

@@ -29,6 +29,9 @@ export const AUDIT_LABELS = {
   user_delete: 'Suppression de compte',
   store_create: 'Création de boutique',
   store_update: 'Modification de boutique',
+  store_activity_update: 'Changement d’activité',
+  pressing_order_create: 'Commande de pressing créée',
+  pressing_order_update: 'Commande de pressing modifiée',
   client_create: 'Création de client',
   client_pay: 'Règlement client',
   backup_create: 'Sauvegarde',
@@ -43,6 +46,12 @@ export const AUDIT_LABELS = {
   owner_unlock_denied: 'Déverrouillage refusé',
   login_failed_named: 'Échec de connexion',
   login_failed: 'Échec de connexion',
+  support_invite_created: 'Invitation développeur créée',
+  support_invite_used: 'Accès développeur activé',
+  support_invite_revoked: 'Accès développeur révoqué',
+  support_session_ended: 'Session développeur fermée',
+  support_diagnostics: 'Diagnostic technique consulté',
+  support_instance_view: 'Données de l’instance consultées',
 };
 
 /**

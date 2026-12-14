@@ -7,6 +7,7 @@ import {
 
 export async function renderProducts(root, ctx) {
   const canManage = ['owner', 'magasinier', 'gerant'].includes(state.user.role) && state.user.role !== 'caissier';
+  const simpleBack = ctx.params?.advanced && state.user.role === 'gerant';
   let products = [];
   let filter = 'all';
   let search = '';
@@ -29,6 +30,7 @@ export async function renderProducts(root, ctx) {
 
   root.innerHTML = `
     <div class="stack">
+      ${simpleBack ? `<button class="btn" id="product-simple-back">← Retour à la liste simple</button>` : ''}
       ${state.stores.length > 1 ? `<div class="insight info"><span class="ii">🏪</span>
         <div>Stock de la boutique <strong>${esc(state.stores.find((st) => st.id === state.store)?.name || '')}</strong>.
         Changez de boutique en haut de l'écran.</div></div>` : ''}
@@ -94,6 +96,7 @@ export async function renderProducts(root, ctx) {
     </div>`;
 
   const table = root.querySelector('#p-table');
+  root.querySelector('#product-simple-back')?.addEventListener('click', () => ctx.navigate('products'));
 
   async function refreshProducts() {
     const actifs = await api.get('/api/products');

@@ -1,5 +1,6 @@
 import { api, state, setToken, setStore } from '../api.js';
-import { icon, toast, esc, initials } from '../ui.js';
+import { icon, toast, esc, initials, openModal } from '../ui.js';
+import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY } from '../activities.js';
 
 const SIDE = `
   <div class="auth-side">
@@ -39,6 +40,9 @@ const SIDE = `
 export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) {
   const app = { users: [], selected: null, pin: '' };
   let needsSetup = false;
+  let sourceUrl = '';
+  let technical = null;
+  const supportOnly = !demoCredentials && new URLSearchParams(location.search).get('support') === '1';
 
   root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
 
@@ -50,6 +54,8 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       if (!demoCredentials) {
         const status = await api.get('/api/setup/status');
         needsSetup = status.needsSetup;
+        sourceUrl = status.sourceUrl || '';
+        technical = status.technical || null;
         if (needsSetup) return renderSetup(status);
       }
       await renderLoginScreen();
@@ -76,11 +82,15 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div><div class="brand-name">GestiStock</div>
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
-          <h2 style="font-size:1.35rem;margin-bottom:4px">Qui êtes-vous ?</h2>
-          <p class="muted small" style="margin-bottom:16px">Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.</p>
-          <div class="user-pick" id="user-pick"></div>
-          <div id="pin-zone" style="margin-top:18px"></div>
+          <h2 style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : 'Qui êtes-vous ?'}</h2>
+          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Saisissez le code fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
+          <div class="user-pick" id="user-pick" ${supportOnly ? 'hidden' : ''}></div>
+          <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
           <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
+          ${!demoCredentials ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Accès développeur / support</button>
+            ${sourceUrl ? `<a class="btn btn-ghost btn-block" href="${esc(sourceUrl)}" target="_blank" rel="noopener noreferrer" style="margin-top:4px">${icon('external')} Code source du projet</a>` : ''}
+            ${technical ? `<div class="small muted" style="text-align:center;margin-top:4px">${esc(technical.app || 'GestiStock')} ${esc(technical.version || '')} · ${technical.runtime === 'cloudflare' ? 'Cloudflare Workers' : 'Node.js'} · informations publiques uniquement</div>` : ''}
+            ${supportOnly ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Connexion au compte du commerce</button>' : ''}` : ''}
           ${demoCredentials?.length ? `<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
             Démonstration locale uniquement :
             ${demoCredentials.map((u) => `<div><strong>${esc(u.name)}</strong> (${esc(u.role)}) · PIN <strong>${esc(u.pin)}</strong></div>`).join('')}
@@ -189,7 +199,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     }
 
     function keyHandler(e) {
-      if (!app.selected) return;
+      if (!app.selected || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (/^[0-9]$/.test(e.key)) {
         if (errorState) { errorState = false; pin = ''; }
         if (pin.length < 8) pin += e.key;
@@ -211,9 +221,38 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     function finish(data) {
       setToken(data.token);
       state.user = data.user;
+      if (data.settings) state.settings = { ...state.settings, ...data.settings };
+      if (data.user?.role === 'developer') {
+        setStore('');
+        state.products = []; state.clients = []; state.notifications = []; state.unread = 0;
+      }
       document.removeEventListener('keydown', keyHandler);
       toast(`Bienvenue ${data.user.name} !`, { type: 'success' });
       onDone();
+    }
+
+    function openSupportLogin() {
+      const m = openModal({
+        title: 'Accès développeur / support', narrow: true,
+        body: `<div class="insight info" style="margin-bottom:12px"><span class="ii">🔒</span><div>Saisissez le code à usage unique fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.</div></div>
+          <div class="field"><label>Code d’accès développeur</label><input class="input mono" id="support-code-input" type="text" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gs_…" /></div>`,
+        footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="support-code-submit">Ouvrir le diagnostic</button>',
+      });
+      const input = m.overlay.querySelector('#support-code-input');
+      const button = m.overlay.querySelector('#support-code-submit');
+      const submit = async () => {
+        const code = input.value.trim();
+        if (!code) return m.setError('Saisissez le code fourni par le propriétaire.');
+        button.disabled = true;
+        try {
+          const data = await api.post('/api/support/redeem', { code });
+          m.close();
+          finish(data);
+        } catch (err) { m.setError(err.message); button.disabled = false; }
+      };
+      button.addEventListener('click', submit);
+      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+      input.focus();
     }
 
     function resetToPin(message) {
@@ -315,7 +354,14 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       if (isCode) input.addEventListener('input', () => { if (input.value.length === 6) go(); });
     }
 
-    await loadUsers();
+    root.querySelector('#support-login')?.addEventListener('click', openSupportLogin);
+    root.querySelector('#support-normal')?.addEventListener('click', () => {
+      const url = new URL(location.href);
+      url.searchParams.delete('support');
+      location.href = url.href;
+    });
+    if (!supportOnly) await loadUsers();
+    if (supportOnly) openSupportLogin();
   }
 
   /* ------------------------- Configuration --------------------- */
@@ -327,6 +373,18 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
           <h2 style="font-size:1.4rem;margin-bottom:4px">Créons votre commerce</h2>
           <p class="muted small" style="margin-bottom:18px">Ces informations apparaissent sur vos reçus. Vous pourrez les modifier plus tard.</p>
           <form id="setup-form">
+            <fieldset class="activity-fieldset">
+              <legend>Quelle est votre activité ?</legend>
+              <div class="activity-options">
+                ${ACTIVITY_IDS.map((id) => { const activity = ACTIVITIES[id]; return `
+                  <label class="activity-option">
+                    <input type="radio" name="activity" value="${id}" ${(status.activity || DEFAULT_ACTIVITY) === id ? 'checked' : ''} required />
+                    <span class="activity-icon" aria-hidden="true">${activity.icon}</span>
+                    <span><strong>${esc(activity.label)}</strong><small>${esc(activity.description)}</small></span>
+                  </label>`; }).join('')}
+              </div>
+              <p class="help">Vous pourrez changer plus tard dans les paramètres.</p>
+            </fieldset>
             <div class="field">
               <label>Nom de la boutique / du commerce</label>
               <input class="input" name="businessName" required placeholder="Ex : Boutique Awa" value="${esc(status.businessName || '')}" />
@@ -432,6 +490,8 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
         const data = await api.post('/api/setup', Object.fromEntries(fd.entries()));
         setToken(data.token);
         state.user = data.user;
+        if (data.settings) state.settings = { ...state.settings, ...data.settings };
+        if (data.stores) state.stores = data.stores;
         if (data.store?.id) setStore(data.store.id);
         toast('Votre commerce est prêt ! Vous recevrez vos alertes sur ce numéro.', {
           type: 'success', title: 'Bienvenue',

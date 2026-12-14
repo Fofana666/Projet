@@ -3,10 +3,15 @@ import {
   icon, money, num, esc, toast, openModal, confirmDialog, emptyState,
   fmtDate, initials, timeAgo,
 } from '../ui.js';
+import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY, activityOf, isSimpleShop } from '../activities.js';
+import { APP_VERSION } from '../version.js';
+import { checkForAppUpdate } from '../updates.js';
 
 export async function renderSettings(root, ctx) {
   const isOwner = state.user.role === 'owner';
   const cur = () => state.settings.currency || 'FCFA';
+  const simple = isSimpleShop(state);
+  const activity = activityOf(state.settings, state.stores, state.store);
 
   root.innerHTML = `<div class="center"><div class="spinner"></div></div>`;
 
@@ -29,7 +34,7 @@ export async function renderSettings(root, ctx) {
           <div class="avatar lg">${esc(initials(state.user.name))}</div>
           <div style="flex:1;min-width:0">
             <div style="font-size:1.1rem;font-weight:750">${esc(state.user.name)}</div>
-            <div class="small muted">${esc(roleLabel(state.user.role))} · ${esc(state.settings.businessName || '')}</div>
+            <div class="small muted">${esc(roleLabel(state.user.role))} · ${esc(state.settings.businessName || '')} · ${ACTIVITIES[activity].icon} ${esc(ACTIVITIES[activity].label)}</div>
           </div>
           <button class="btn btn-sm" id="switch-user">${icon('logout')} Changer de compte</button>
         </div>
@@ -40,6 +45,18 @@ export async function renderSettings(root, ctx) {
         <div class="card-head"><h3>${icon('home')} Ma boutique</h3></div>
         <div class="card-pad">
           <form id="shop-form" class="form-grid">
+            <fieldset class="activity-fieldset" style="grid-column:1/-1">
+              <legend>Activité principale du commerce</legend>
+              <div class="activity-options">
+                ${ACTIVITY_IDS.map((id) => { const item = ACTIVITIES[id]; return `
+                  <label class="activity-option">
+                    <input type="radio" name="activity" value="${id}" ${(state.settings.defaultActivity || state.settings.activity || DEFAULT_ACTIVITY) === id ? 'checked' : ''} required />
+                    <span class="activity-icon" aria-hidden="true">${item.icon}</span>
+                    <span><strong>${esc(item.label)}</strong><small>${esc(item.description)}</small></span>
+                  </label>`; }).join('')}
+              </div>
+              <p class="help">Change aussi l’interface de la boutique principale. Chaque autre boutique peut choisir sa propre activité ci-dessous.</p>
+            </fieldset>
             <div class="field"><label>Nom du commerce</label>
               <input class="input" name="businessName" value="${esc(state.settings.businessName || '')}" /></div>
             <div class="field"><label>Propriétaire</label>
@@ -360,6 +377,14 @@ export async function renderSettings(root, ctx) {
       </div>
 
       <div class="card">
+        <div class="card-head"><h3>${icon('code')} Espace développeur</h3></div>
+        <div class="card-pad row" style="gap:10px;flex-wrap:wrap;align-items:center">
+          <div style="flex:1;min-width:220px" class="small muted">Code source, diagnostic technique et accès temporaire autorisé par le propriétaire.</div>
+          <button class="btn" id="open-developer">${icon('external')} Ouvrir l’espace développeur</button>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="card-head"><h3>${icon('shield')} Sauvegardes & données</h3></div>
         <div class="card-pad">
           <div class="insight info" style="margin-bottom:14px">
@@ -383,11 +408,12 @@ export async function renderSettings(root, ctx) {
       <div class="card">
         <div class="card-head"><h3>${icon('shield')} Mon compte</h3></div>
         <div class="card-pad">
-          <p class="soft small" style="margin-bottom:12px">
-            Vous êtes connecté(e) en tant que <strong>${esc(roleLabel(state.user.role))}</strong>.
-            Seul le propriétaire peut modifier les paramètres de la boutique.
+          <p class="soft ${simple ? '' : 'small'}" style="margin-bottom:12px">
+            ${simple ? 'Vous pouvez vendre et voir les produits et les ventes. Pour changer un prix ou une quantité, demandez au propriétaire.'
+    : `Vous êtes connecté(e) en tant que <strong>${esc(roleLabel(state.user.role))}</strong>. Seul le propriétaire peut modifier les paramètres de la boutique.`}
           </p>
-          <button class="btn" id="change-pin">${icon('shield')} Changer mon code PIN</button>
+          <button class="btn ${simple ? 'btn-primary btn-lg' : ''}" id="change-pin">${icon('shield')} ${simple ? 'Changer mon code' : 'Changer mon code PIN'}</button>
+          ${simple ? `<button class="btn btn-lg" id="shop-messages" style="margin-left:8px">${icon('bell')} Messages</button>` : ''}
         </div>
       </div>`}
 
@@ -396,12 +422,21 @@ export async function renderSettings(root, ctx) {
           <div class="brand-logo" style="width:32px;height:32px;font-size:16px">📦</div>
           <div class="brand-name" style="font-size:.95rem">GestiStock</div>
         </div>
-        <p class="small muted">Gestion de stock & caisse avec notifications en direct · version 1.0</p>
+        <p class="small muted">Gestion de stock & caisse avec notifications en direct · version ${esc(APP_VERSION)}</p>
         <p class="small muted" style="margin-top:4px">Fait pour les commerçants qui veulent garder l'œil sur tout.</p>
+        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Vérifier les mises à jour</button><p class="small muted" style="margin-top:6px">Les mises à jour sont automatiques ; aucune réinstallation nécessaire.</p>` : ''}
       </div>
     </div>`;
 
   /* ---------------------- Actions ------------------------- */
+  root.querySelector('#check-updates')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget; button.disabled = true;
+    try {
+      const result = await checkForAppUpdate();
+      const messages = { available: 'Une mise à jour est disponible : utilisez le bouton « Mettre à jour ».', checked: 'Vérification effectuée. Si une mise à jour est disponible, elle s’installera automatiquement.', offline: 'Aucune connexion : réessayez lorsque le réseau revient.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
+      toast(messages[result] || messages.unavailable, { type: ['offline', 'unavailable'].includes(result) ? 'warning' : 'info', duration: 6500 });
+    } finally { button.disabled = false; }
+  });
   root.querySelector('#switch-user').addEventListener('click', async () => {
     if (['caissier', 'gerant', 'magasinier'].includes(state.user.role)) {
       setToken('');
@@ -420,18 +455,27 @@ export async function renderSettings(root, ctx) {
 
   if (!isOwner) {
     root.querySelector('#change-pin')?.addEventListener('click', () => openPinChange(state.user));
+    root.querySelector('#shop-messages')?.addEventListener('click', () => ctx.navigate('notifications'));
     return;
   }
+
+  root.querySelector('#open-developer')?.addEventListener('click', () => ctx.navigate('developer'));
 
   root.querySelector('#shop-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = Object.fromEntries(new FormData(e.target).entries());
     fd.taxRate = Number(fd.taxRate) || 0;
     try {
-      state.settings = await api.put('/api/settings', fd);
+      const previous = activity;
+      const response = await api.put('/api/settings', fd);
+      state.settings = { ...state.settings, ...response };
       window.__gsCurrency = state.settings.currency;
-      toast('Informations de la boutique enregistrées', { type: 'success' });
-      ctx.setSub('Boutique, équipe et alertes');
+      const stores = await api.get('/api/stores').catch(() => null);
+      if (stores) state.stores = stores.stores.map((store) => ({ id: store.id, name: store.name, address: store.address, activity: store.activity }));
+      toast(previous !== activityOf(state.settings, state.stores, state.store)
+        ? `Interface ${ACTIVITIES[activityOf(state.settings, state.stores, state.store)].label} activée` : 'Informations du commerce enregistrées', { type: 'success' });
+      if (typeof ctx.refreshActivity === 'function') ctx.refreshActivity({ reset: previous !== activityOf(state.settings, state.stores, state.store) });
+      else ctx.setSub('Boutique, équipe et alertes');
     } catch (err) { toast(err.message, { type: 'danger' }); }
   });
 
@@ -724,7 +768,7 @@ export async function renderSettings(root, ctx) {
     if (!box) return;
     try {
       const { stores, current } = await api.get('/api/stores');
-      state.stores = stores.map((st) => ({ id: st.id, name: st.name, address: st.address }));
+      state.stores = stores.map((st) => ({ id: st.id, name: st.name, address: st.address, activity: st.activity }));
       box.innerHTML = `
         <table>
           <thead><tr><th>Boutique</th><th class="hide-mobile">Responsable</th>
@@ -732,7 +776,7 @@ export async function renderSettings(root, ctx) {
           <tbody>${stores.map((st) => `<tr>
             <td>
               <div class="strong small">${esc(st.name)} ${st.id === current ? '<span class="pill pill-success">active</span>' : ''}</div>
-              <div class="muted" style="font-size:.71rem">${esc(st.address || '')}</div>
+              <div class="muted" style="font-size:.71rem">${esc(st.address || '')}${st.activity ? ` · ${ACTIVITIES[st.activity]?.icon || ''} ${esc(ACTIVITIES[st.activity]?.label || '')}` : ''}</div>
             </td>
             <td class="small hide-mobile">${esc(st.manager || '—')}</td>
             <td class="num small">${num(st.products || 0)}</td>
@@ -750,7 +794,7 @@ export async function renderSettings(root, ctx) {
           await switchStore(b.dataset.switch);
           const { renderShell } = await import('../app.js');
           document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
-          renderShell();
+          renderShell({ reset: true });
           toast('Boutique changée', { type: 'info' });
         } catch (err) { toast(err.message, { type: 'danger' }); }
       }));
@@ -770,6 +814,8 @@ export async function renderSettings(root, ctx) {
       body: `
         <div class="field"><label>Nom de la boutique *</label>
           <input class="input" id="st-name" value="${esc(store?.name || '')}" placeholder="Ex : Boutique Yopougon" /></div>
+        <div class="field"><label>Activité</label>
+          <select class="select" id="st-activity">${ACTIVITY_IDS.map((id) => `<option value="${id}" ${(store?.activity || state.settings.defaultActivity || state.settings.activity || DEFAULT_ACTIVITY) === id ? 'selected' : ''}>${ACTIVITIES[id].icon} ${esc(ACTIVITIES[id].label)}</option>`).join('')}</select></div>
         <div class="field"><label>Adresse</label>
           <input class="input" id="st-address" value="${esc(store?.address || '')}" /></div>
         <div class="field"><label>Téléphone</label>
@@ -790,14 +836,20 @@ export async function renderSettings(root, ctx) {
         address: m2.overlay.querySelector('#st-address').value.trim(),
         phone: m2.overlay.querySelector('#st-phone').value.trim(),
         manager: m2.overlay.querySelector('#st-manager').value.trim(),
+        activity: m2.overlay.querySelector('#st-activity').value,
       };
       if (isEdit) payload.active = m2.overlay.querySelector('#st-active').value === '1';
       if (!payload.name) return m2.setError('Le nom est obligatoire');
       try {
+        const previous = store?.activity;
         if (isEdit) await api.put(`/api/stores/${store.id}`, payload);
         else await api.post('/api/stores', payload);
         m2.close();
-        loadStores();
+        await loadStores();
+        if (isEdit && store.id === state.store) {
+          await loadSettings();
+          if (typeof ctx.refreshActivity === 'function') ctx.refreshActivity({ reset: previous !== payload.activity });
+        }
         toast(isEdit ? 'Boutique modifiée' : 'Boutique créée', { type: 'success' });
       } catch (err) { m2.setError(err.message); }
     });
@@ -1073,5 +1125,5 @@ function localNumber(phone, country = 'CI') {
 }
 
 function roleLabel(role) {
-  return { owner: 'Propriétaire', caissier: 'Caissier', magasinier: 'Magasinier' }[role] || role;
+  return { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[role] || role;
 }

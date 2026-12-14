@@ -2,6 +2,7 @@
    Client API + état partagé
    ================================================================= */
 import { storage } from './storage.js';
+import { normalizeActivity } from './activities.js';
 
 const TOKEN_KEY = 'gestistock.token';
 
@@ -77,7 +78,8 @@ export const api = {
   get: (path, opts) => request('GET', path, undefined, opts),
   post: (path, body, opts) => request('POST', path, body ?? {}, opts),
   put: (path, body, opts) => request('PUT', path, body ?? {}, opts),
-  del: (path, opts) => request('DELETE', path, undefined, opts),
+  patch: (path, body, opts) => request('PATCH', path, body ?? {}, opts),
+  del: (path, opts) => request('DELETE', path, opts?.body, opts),
 };
 
 /* ------------------------------------------------------------------ */
@@ -85,7 +87,8 @@ export const api = {
 /* ------------------------------------------------------------------ */
 export async function loadSettings() {
   try {
-    state.settings = await api.get('/api/settings');
+    const data = await api.get('/api/settings');
+    state.settings = { ...data, activity: normalizeActivity(data?.activity) };
   } catch { /* le caissier a des droits limités */ }
   return state.settings;
 }
@@ -140,12 +143,16 @@ export async function loadNotifications() {
 
 /* Bascule vers une autre boutique puis recharge les référentiels */
 export async function switchStore(id) {
-  await api.post(`/api/stores/${encodeURIComponent(id)}/switch`);
+  const data = await api.post(`/api/stores/${encodeURIComponent(id)}/switch`);
   setStore(id);
+  if (data?.store) {
+    state.stores = state.stores.map((store) => store.id === id ? { ...store, ...data.store } : store);
+  }
   state.products = [];
   state.categories = [];
   state.clients = [];
   state.notifications = [];
+  await loadSettings();
 }
 
 /* Abonnement temps réel */

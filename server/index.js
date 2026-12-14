@@ -1,5 +1,8 @@
 import express from 'express';
 import path from 'node:path';
+import { APP_VERSION } from '../public/js/version.js';
+import { ACTIVITY_IDS, DEFAULT_ACTIVITY, isActivity, normalizeActivity } from '../public/js/activities.js';
+import { mountPressing } from './pressing.js';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
@@ -18,6 +21,11 @@ import {
   hashPinAsync, verifyPinAsync, issueToken, readToken, can, createUserAsync, publicUser, ROLES,
 } from './auth.js';
 import { audit, diffFields, AUDIT_LABELS, scrubAudit, sanitizeAuditEntry } from './audit.js';
+import {
+  buildSupportDiagnostics, buildSupportInstance, createSupportInvite, endSupportSession, findWaitingSupportInvite,
+  getSupportInvite, listSupportInvites, publicSupportInfo, publicSupportInvite, redeemSupportInvite,
+  revokeSupportInvite, supportSessionActive, supportUser,
+} from './support.js';
 import {
   hashSecretAsync, verifySecretAsync, hashBackupCodeAsync, secretStrength, newTotpSecret, totpUri, verifyTotp,
   createSession, sessionValid, touchSession, sessionsOf, revokeSession, revokeAllSessions,
@@ -39,7 +47,7 @@ import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
-  computeStockValue, alertProducts, sameDay, startOfDay, thresholdOf,
+  sameDay, startOfDay, thresholdOf,
 } from './logic.js';
 
 const app = express();
@@ -156,7 +164,10 @@ function authOptional(req) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : (req.query.token || '');
   const data = readToken(token);
   if (!data) return null;
-  const user = getDb().users.find((u) => u.id === data.sub);
+  const supportInvite = data.kind === 'support' ? supportSessionActive(data.inviteId, data.sid) : null;
+  const user = data.kind === 'support'
+    ? (supportInvite ? supportUser(supportInvite) : null)
+    : getDb().users.find((u) => u.id === data.sub);
   if (!user || user.active === false) return null;
   // une session révoquée ou expirée ferme l'accès, même avec un jeton valide
   if (data.sid) {
@@ -168,9 +179,17 @@ function authOptional(req) {
   return user;
 }
 
+const SUPPORT_ROUTES = new Set([
+  'GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/settings', 'GET /api/support/diagnostics',
+  'GET /api/support/instance',
+]);
+
 function requireAuth(req, res, next) {
   const user = authOptional(req);
   if (!user) return res.status(401).json({ error: 'Session expirée, reconnectez-vous' });
+  if (user.role === 'developer' && !SUPPORT_ROUTES.has(`${req.method} ${req.path}`)) {
+    return res.status(403).json({ error: 'Accès support limité aux fonctions autorisées en lecture seule' });
+  }
   req.user = user;
   next();
 }
@@ -269,10 +288,11 @@ function storesOf(user) {
 
 /** Boutique courante de l'utilisateur (déjà validée) */
 function currentStore(user) {
+  if (user?.role === 'developer') return null;
   const db = getDb();
   const allowed = storesOf(user);
   const wanted = user.activeStoreId || db.meta.currentStoreId;
-  return allowed.find((s) => s.id === wanted) || allowed[0] || db.stores[0] || null;
+  return allowed.find((s) => s.id === wanted) || allowed[0] || null;
 }
 
 /** Vérifie qu'une boutique est accessible, sinon 403 */
@@ -291,8 +311,8 @@ function assertStore(user, storeId) {
  *  - sinon la boutique courante de l'utilisateur
  */
 function scopeOf(req) {
-  const wanted = req.query?.store || req.body?.storeId || '';
-  const store = wanted ? assertStore(req.user, wanted) : currentStore(req.user);
+  const wanted = req.query?.store || req.body?.storeId || req.headers['x-store-id'] || '';
+  const store = wanted ? assertStore(req.user, String(wanted)) : currentStore(req.user);
   req.store = store;
   return { id: store?.id || '', name: store?.name || '' };
 }
@@ -309,12 +329,23 @@ function writeStore(req) {
   return currentStore(req.user);
 }
 
-const mainStoreOut = (st) => ({ id: st.id, name: st.name });
+const mainStoreOut = (st) => ({ id: st.id, name: st.name, activity: normalizeActivity(st.activity, getDb().settings.activity) });
+
+function effectiveActivity(store) {
+  return normalizeActivity(store?.activity, normalizeActivity(getDb().settings.activity));
+}
+
+function requestedActivity(value, fallback = DEFAULT_ACTIVITY) {
+  if (value === undefined) return normalizeActivity(fallback);
+  if (!isActivity(value)) fail(400, 'Activité inconnue : choisissez Commerçant, Boutique ou Pressing.');
+  return value;
+}
 
 function storeOut(s, extra = {}) {
   const db = getDb();
   return {
     ...s,
+    activity: effectiveActivity(s),
     ...extra,
     sales: db.sales.filter((x) => x.storeId === s.id && !x.cancelled).length,
     products: db.products.filter((x) => x.storeId === s.id && x.active !== false).length,
@@ -339,18 +370,23 @@ function throttle(key) {
 /*  Santé & configuration initiale                                     */
 /* ------------------------------------------------------------------ */
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, app: 'GestiStock', time: nowISO(), online: onlineCount() });
+  res.json({ ok: true, app: 'GestiStock', version: APP_VERSION, time: nowISO(), online: onlineCount() });
 });
 
 app.get('/api/setup/status', wrap((req, res) => {
   const db = getDb();
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
+  const technical = publicSupportInfo();
   res.json({
     needsSetup: db.users.length === 0,
     needsPassword: !!(owner && owner.passwordHash && db.settings.passwordRequiredForOwner !== false),
     businessName: db.settings.businessName,
     currency: db.settings.currency,
+    activity: normalizeActivity(db.settings.activity),
+    activities: ACTIVITY_IDS,
     version: 1,
+    sourceUrl: technical.sourceUrl,
+    technical,
   });
 }));
 
@@ -360,6 +396,7 @@ app.post('/api/setup', wrap(async (req, res) => {
   const { businessName, ownerName, pin, address, phone, currency,
     ownerPhone, ownerPhoneCountry, alertsChannel } = req.body || {};
   const settings = db.settings;
+  const activity = requestedActivity(req.body?.activity, settings.activity);
   if (businessName) settings.businessName = String(businessName).trim();
   if (address) settings.address = String(address).trim();
   if (phone) settings.phone = String(phone).trim();
@@ -390,12 +427,14 @@ app.post('/api/setup', wrap(async (req, res) => {
     phone,
   });
   db.settings.ownerName = owner.name;
+  db.settings.activity = activity;
   db.stores = [{
     id: uid('str_'),
     name: settings.businessName,
     address: settings.address,
     phone: settings.phone,
     manager: owner.name,
+    activity,
     active: true,
     createdAt: nowISO(),
   }];
@@ -408,12 +447,10 @@ app.post('/api/setup', wrap(async (req, res) => {
   owner.activeStoreId = db.stores[0].id;
   db.meta.currentStoreId = db.stores[0].id;
   db.meta.schema = 2;
-  db.categories = [
-    { id: uid('cat_'), name: 'Alimentation', color: '#f59e0b', createdAt: nowISO() },
-    { id: uid('cat_'), name: 'Boissons', color: '#3b82f6', createdAt: nowISO() },
-    { id: uid('cat_'), name: 'Hygiène', color: '#10b981', createdAt: nowISO() },
-    { id: uid('cat_'), name: 'Divers', color: '#8b5cf6', createdAt: nowISO() },
-  ];
+  db.categories = (activity === 'pressing'
+    ? [['Vêtements', '#0d9488'], ['Maison', '#3b82f6'], ['Autres services', '#8b5cf6']]
+    : [['Alimentation', '#f59e0b'], ['Boissons', '#3b82f6'], ['Hygiène', '#10b981'], ['Divers', '#8b5cf6']])
+    .map(([name, color]) => ({ id: uid('cat_'), name, color, createdAt: nowISO() }));
   save({ immediate: true });
   notify({
     type: 'info',
@@ -429,8 +466,9 @@ app.post('/api/setup', wrap(async (req, res) => {
   res.status(201).json({
     token,
     user: publicUser(owner),
-    store: { id: db.stores[0].id, name: db.stores[0].name },
+    store: mainStoreOut(db.stores[0]),
     stores: [mainStoreOut(db.stores[0])],
+    settings: { businessName: settings.businessName, currency: settings.currency, activity },
   });
 }));
 
@@ -441,7 +479,7 @@ app.get('/api/auth/users-public', wrap((req, res) => {
   if (!db.users.length) return res.json({ users: [] });
   res.json({
     users: db.users
-      .filter((u) => u.active !== false)
+      .filter((u) => u.active !== false && u.role !== 'developer')
       .map((u) => ({
         id: u.id,
         name: u.name,
@@ -494,7 +532,7 @@ app.post('/api/auth/login', wrap(async (req, res) => {
     save();
   }
 
-  if (!user || user.active === false || !await verifyPinAsync(pin, user.pinHash)) {
+  if (!user || user.active === false || user.role === 'developer' || !await verifyPinAsync(pin, user.pinHash)) {
     if (user) {
       user.failedLogins = Number(user.failedLogins || 0) + 1;
       const max = Number(db.settings.maxLoginAttempts || 6);
@@ -620,18 +658,21 @@ app.post('/api/auth/login', wrap(async (req, res) => {
     token: issueToken(user, Math.max(1, Number(db.settings.sessionHours || 12)) / 24, { sessionId: session.id }),
     session: { id: session.id, device: deviceLabel(clientAgent(req)), expiresAt: session.expiresAt },
     user: publicUser(user),
-    store: st ? { id: st.id, name: st.name } : null,
-    stores: allowedStores.map((x) => ({ id: x.id, name: x.name })),
-    settings: { businessName: db.settings.businessName, currency: db.settings.currency },
+    store: st ? mainStoreOut(st) : null,
+    stores: allowedStores.map(mainStoreOut),
+    settings: { businessName: db.settings.businessName, currency: db.settings.currency, activity: effectiveActivity(st) },
   });
 }));
 
 app.get('/api/auth/me', requireAuth, wrap((req, res) => {
+  const perms = [...(ROLES[req.user.role]?.perms || [])];
+  if (can(req.user, 'support.instance')) perms.push('support.instance');
   res.json({
-    user: { ...publicUser(req.user), perms: ROLES[req.user.role]?.perms || [] },
-    stores: storesOf(req.user).map((st) => ({ id: st.id, name: st.name, address: st.address || '' })),
+    user: { ...publicUser(req.user), perms },
+    stores: storesOf(req.user).map((st) => ({ ...mainStoreOut(st), address: st.address || '' })),
     currentStore: currentStore(req.user)?.id || '',
-    roles: Object.fromEntries(Object.entries(ROLES).map(([k, v]) => [k, {
+    activity: req.user.role === 'developer' ? null : effectiveActivity(currentStore(req.user)),
+    roles: Object.fromEntries(Object.entries(ROLES).filter(([, v]) => !v.internal).map(([k, v]) => [k, {
       label: v.label, description: v.description,
     }])),
   });
@@ -640,9 +681,119 @@ app.get('/api/auth/me', requireAuth, wrap((req, res) => {
 app.post('/api/auth/logout', requireAuth, wrap((req, res) => {
   const sid = req.tokenData?.sid;
   if (sid) revokeSession(sid, req.user.id);
-  audit({ action: 'logout', actor: req.user, label: `${req.user.name} s’est déconnecté(e)` });
+  if (req.user.role === 'developer') {
+    endSupportSession(req.user.supportInviteId, sid);
+    audit({ action: 'support_session_ended', actor: req.user, target: req.user.supportInviteId,
+      label: 'Session développeur fermée' });
+  } else {
+    audit({ action: 'logout', actor: req.user, label: `${req.user.name} s’est déconnecté(e)` });
+  }
   res.json({ ok: true });
 }));
+
+/* ------------------------------------------------------------------ */
+/*  Support développeur : invitation temporaire, lecture seule         */
+/* ------------------------------------------------------------------ */
+app.get('/api/support/source', (req, res) => res.json(publicSupportInfo()));
+
+app.get('/api/support/invites', requireAuth, wrap((req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  res.json({ invites: listSupportInvites() });
+}));
+
+app.post('/api/support/invites', requireAuth, wrap(async (req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const key = `support-owner:${req.user.id}:${clientIp(req)}`;
+  const fw = firewallCheck(key);
+  if (fw.blocked) fail(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+  if (!await verifyPinAsync(String(req.body?.pin || ''), req.user.pinHash)) {
+    firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
+    fail(403, 'Code propriétaire incorrect');
+  }
+  firewallReset(key);
+  const { invite, code } = createSupportInvite({ ownerId: req.user.id, minutes: req.body?.minutes ?? 60, scope: req.body?.scope ?? 'diagnostic' });
+  audit({ action: 'support_invite_created', actor: req.user, target: invite.id,
+    label: 'Invitation développeur créée', after: { sessionMinutes: invite.sessionMinutes, scope: invite.scope } });
+  await save({ immediate: true });
+  res.status(201).json({ code, invite: publicSupportInvite(invite) });
+}));
+
+app.delete('/api/support/invites/:id', requireAuth, wrap(async (req, res) => {
+  if (req.user.role !== 'owner') fail(403, 'Réservé au propriétaire');
+  const invite = getSupportInvite(req.params.id);
+  if (!invite) fail(404, 'Invitation introuvable');
+  const alreadyRevoked = !!invite.revokedAt;
+  revokeSupportInvite(invite.id);
+  if (invite.sessionId) revokeSession(invite.sessionId, `dev_${invite.id}`);
+  if (!alreadyRevoked) audit({ action: 'support_invite_revoked', actor: req.user, target: invite.id,
+    label: 'Accès développeur révoqué', severity: 'warning' });
+  await save({ immediate: true });
+  res.json({ ok: true, invite: publicSupportInvite(invite) });
+}));
+
+app.post('/api/support/redeem', wrap(async (req, res) => {
+  const key = `support-redeem:${clientIp(req)}`;
+  const fw = firewallCheck(key);
+  if (fw.blocked) fail(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+  const code = String(req.body?.code || '').trim();
+  const invite = findWaitingSupportInvite(code);
+  if (!invite) {
+    firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
+    fail(400, 'Code invalide, expiré ou déjà utilisé.');
+  }
+  const user = supportUser(invite);
+  const session = createSession(user, { ip: clientIp(req), agent: clientAgent(req), hours: invite.sessionMinutes / 60 });
+  const redeemed = redeemSupportInvite(code, session.id);
+  if (!redeemed) {
+    revokeSession(session.id, user.id);
+    firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
+    fail(400, 'Code invalide, expiré ou déjà utilisé.');
+  }
+  firewallReset(key);
+  session.expiresAt = redeemed.sessionExpiresAt;
+  const activeUser = supportUser(redeemed);
+  const token = issueToken(activeUser, 0, {
+    sessionId: session.id, kind: 'support', inviteId: redeemed.id, expiresAt: redeemed.sessionExpiresAt,
+  });
+  audit({ action: 'support_invite_used', actor: activeUser, target: redeemed.id,
+    label: 'Accès développeur activé', after: { sessionMinutes: redeemed.sessionMinutes, scope: redeemed.scope || 'diagnostic' } });
+  await save({ immediate: true });
+  const perms = [...ROLES.developer.perms];
+  if (can(activeUser, 'support.instance')) perms.push('support.instance');
+  res.json({
+    token,
+    user: { ...publicUser(activeUser), perms },
+    stores: [],
+    settings: { businessName: getDb().settings.businessName, currency: getDb().settings.currency },
+  });
+}));
+
+app.get('/api/support/diagnostics', requireAuth, requirePerm('support.view'), wrap(async (req, res) => {
+  const db = getDb();
+  const backups = await listBackups();
+  const diagnostics = buildSupportDiagnostics({
+    db, dataDir: dataDir(), backups, auditIntegrity: verifyAuditChain(), firewall: firewallStatus(),
+  });
+  if (req.user.role === 'developer') {
+    audit({ action: 'support_diagnostics', actor: req.user, target: req.user.supportInviteId,
+      label: 'Diagnostic technique consulté' });
+    await save({ immediate: true });
+  }
+  res.json({
+    ...diagnostics,
+    session: req.user.role === 'developer' ? { expiresAt: req.user.supportExpiresAt, scope: req.user.supportScope || 'diagnostic', readOnly: true } : null,
+  });
+}));
+
+app.get('/api/support/instance', requireAuth, requirePerm('support.instance'), wrap(async (req, res) => {
+  const section = String(req.query.section || 'overview');
+  const data = buildSupportInstance({ db: getDb(), section, storeId: String(req.query.store || ''), limit: req.query.limit });
+  audit({ action: 'support_instance_view', actor: req.user, target: req.user.supportInviteId,
+    storeId: data.store?.id || '', label: 'Données de l’instance consultées en lecture seule', after: { section } });
+  await save({ immediate: true });
+  res.json(data);
+}));
+app.all('/api/support/instance', requireAuth, (req, res) => res.status(405).json({ error: 'Consultation uniquement' }));
 
 /* ------------------------------------------------------------------ */
 /*  Double authentification (2FA) — mise en place par le propriétaire  */
@@ -899,6 +1050,7 @@ app.get('/api/security/audit-integrity', requireAuth, requirePerm('settings.mana
 app.get('/api/events', (req, res) => {
   const user = authOptional(req);
   if (!user) return res.status(401).json({ error: 'Non autorisé' });
+  if (user.role === 'developer') return res.status(403).json({ error: 'Le flux métier est indisponible en mode support' });
   const sid = req.tokenData?.sid;
   if (!sid || !sessionValid(sid, user)) {
     return res.status(401).json({ error: 'Session expirée, reconnectez-vous' });
@@ -1011,6 +1163,7 @@ app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, r
   const q = String(req.query.q || '').trim().toLowerCase();
   const category = req.query.category || '';
   const state = req.query.state || '';
+  const kind = req.query.kind || '';
   const scope = scopeOf(req);
   let items = db.products
     .filter((p) => (p.storeId || scope.id) === scope.id)
@@ -1024,6 +1177,8 @@ app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, r
       (p.barcode || '').includes(q));
   }
   if (category) items = items.filter((p) => p.categoryId === category);
+  if (kind === 'service') items = items.filter((p) => p.kind === 'service');
+  if (kind === 'product') items = items.filter((p) => p.kind !== 'service');
   if (state === 'low') items = items.filter((p) => p.state !== 'ok');
   if (state === 'out') items = items.filter((p) => p.state === 'out');
   items.sort((a, b) => a.name.localeCompare(b.name, 'fr'));
@@ -1032,8 +1187,9 @@ app.get('/api/products', requireAuth, requirePerm('products.view'), wrap((req, r
 
 app.get('/api/products/lookup/:code', requireAuth, requirePerm('products.view'), wrap((req, res) => {
   const code = String(req.params.code || '').trim();
+  const scope = scopeOf(req);
   const p = getDb().products.find(
-    (x) => x.barcode === code || x.sku?.toLowerCase() === code.toLowerCase(),
+    (x) => (x.storeId || scope.id) === scope.id && (x.barcode === code || x.sku?.toLowerCase() === code.toLowerCase()),
   );
   if (!p) fail(404, 'Produit inconnu');
   res.json(productOut(p, req));
@@ -1047,6 +1203,7 @@ app.post('/api/products', requireAuth, requirePerm('products.view'), wrap(async 
   if (name.length < 2) fail(400, 'Le nom du produit est trop court');
   const price = Number(b.price || 0);
   if (!(price >= 0)) fail(400, 'Prix de vente invalide');
+  const kind = b.kind === 'service' ? 'service' : 'product';
   const product = {
     id: uid('prd_'),
     name,
@@ -1059,7 +1216,8 @@ app.post('/api/products', requireAuth, requirePerm('products.view'), wrap(async 
     packaging: String(b.packaging || '').trim().slice(0, 120),
     price,
     cost: Number(b.cost || 0),
-    stock: Number(b.stock || 0),
+    kind,
+    stock: kind === 'service' ? 0 : Number(b.stock || 0),
     alertThreshold: b.alertThreshold === '' || b.alertThreshold == null
       ? null : Number(b.alertThreshold),
     supplierId: b.supplierId || '',
@@ -1085,6 +1243,7 @@ app.post('/api/products', requireAuth, requirePerm('products.view'), wrap(async 
 app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(async (req, res) => {
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
+  if (p.storeId) assertStore(req.user, p.storeId);
   const b = req.body || {};
   const authz = await ownerAuthorization(req, { action: 'product_update', pin: b.ownerPin });
   const snapshot = {
@@ -1106,7 +1265,9 @@ app.put('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(asy
   }
   if (b.image !== undefined) p.image = normalizeImage(b.image);
   if (b.active !== undefined) p.active = !!b.active;
-  if (b.stock !== undefined && Number(b.stock) !== Number(p.stock)) {
+  if (b.kind === 'service' || b.kind === 'product') p.kind = b.kind;
+  if (p.kind === 'service') p.stock = 0;
+  if (p.kind !== 'service' && b.stock !== undefined && Number(b.stock) !== Number(p.stock)) {
     setStock({
       productId: p.id,
       newQty: Number(b.stock),
@@ -1147,6 +1308,7 @@ function publicImageUrl(req, product) {
 app.post('/api/products/:id/photo', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
+  if (p.storeId) assertStore(req.user, p.storeId);
   p.image = normalizeImage(req.body?.image);
   p.updatedAt = nowISO();
   save();
@@ -1156,6 +1318,7 @@ app.post('/api/products/:id/photo', requireAuth, requirePerm('products.manage'),
 app.delete('/api/products/:id/photo', requireAuth, requirePerm('products.manage'), wrap((req, res) => {
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
+  if (p.storeId) assertStore(req.user, p.storeId);
   p.image = '';
   save();
   res.json({ ok: true });
@@ -1178,6 +1341,7 @@ app.delete('/api/products/:id', requireAuth, requirePerm('products.view'), wrap(
   const db = getDb();
   const p = productById(req.params.id);
   if (!p) fail(404, 'Produit introuvable');
+  if (p.storeId) assertStore(req.user, p.storeId);
   const authz = await ownerAuthorization(req, { action: 'product_delete', pin: req.body?.ownerPin || req.query?.ownerPin });
   p.active = false;
   p.archivedAt = nowISO();
@@ -1198,6 +1362,8 @@ app.post('/api/stock/adjust', requireAuth, requirePerm('stock.view'), wrap(async
   const { productId, newQty, reason } = req.body || {};
   const p = productById(productId);
   if (!p) fail(404, 'Produit introuvable');
+  if (p.storeId) assertStore(req.user, p.storeId);
+  if (p.kind === 'service') fail(400, 'Un service n’a pas de stock à ajuster.');
   const authz = await ownerAuthorization(req, {
     action: 'stock_adjust',
     pin: req.body?.ownerPin,
@@ -1354,13 +1520,13 @@ app.post('/api/clients/:id/pay', requireAuth, requirePerm('clients.manage'), wra
 /* ------------------------------------------------------------------ */
 /*  Ventes (caisse)                                                    */
 /* ------------------------------------------------------------------ */
-function buildSaleItems(rawItems) {
+function buildSaleItems(rawItems, storeId = '') {
   const db = getDb();
   if (!Array.isArray(rawItems) || rawItems.length === 0) fail(400, 'Le panier est vide');
   const items = [];
   for (const raw of rawItems) {
     const p = productById(raw.productId);
-    if (!p || p.active === false) fail(400, `Produit introuvable : ${raw.name || raw.productId}`);
+    if (!p || p.active === false || (storeId && p.storeId && p.storeId !== storeId)) fail(400, `Produit introuvable : ${raw.name || raw.productId}`);
     const qty = Number(raw.qty);
     if (!(qty > 0)) fail(400, `Quantité invalide pour ${p.name}`);
     const listed = raw.price !== undefined ? Number(raw.price) : Number(p.price || 0);
@@ -1380,6 +1546,7 @@ function buildSaleItems(rawItems) {
       qty,
       price,
       cost: Number(p.cost || 0),
+      kind: p.kind || 'product',
       promoLabel,
       saved: promoLabel ? Math.round((listed - price) * qty) : 0,
       lineTotal: Math.round(qty * price),
@@ -1393,7 +1560,7 @@ function stockCheck(items) {
   if (db.settings.allowNegativeStock) return;
   for (const it of items) {
     const p = productById(it.productId);
-    if (!p) continue;
+    if (!p || p.kind === 'service') continue;
     if (Number(p.stock || 0) < it.qty) {
       fail(409, `Stock insuffisant pour « ${p.name} » (disponible : ${p.stock})`, {
         productId: p.id, available: Number(p.stock || 0), requested: it.qty,
@@ -1411,10 +1578,13 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
   if (idem) {
     const existing = db.sales.find((s) => s.idempotencyKey === idem);
     if (existing) {
+      if (existing.storeId) assertStore(req.user, existing.storeId);
       return res.status(200).json({ sale: { ...existing, ...saleTotals(existing) }, replay: true });
     }
   }
-  const items = buildSaleItems(b.items);
+  const store = writeStore(req);
+  if (!store) fail(403, 'Aucune boutique autorisée.');
+  const items = buildSaleItems(b.items, store.id);
   stockCheck(items);
   const subtotal = items.reduce((s, it) => s + it.lineTotal, 0);
   let discount = Number(b.discount || 0);
@@ -1443,7 +1613,8 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
   if ((paymentMethod === 'crédit' || paid < total) && !clientId) {
     fail(400, 'Sélectionnez un client pour une vente à crédit');
   }
-  const store = writeStore(req);
+  const cashReceived = paymentMethod === 'espèces' && b.cashReceived !== undefined
+    ? Math.max(0, Math.min(Number(b.cashReceived) || 0, 100000000)) : null;
   const seq = db.sales.filter((x) => x.storeId === store?.id).length + 1;
   const sale = {
     id: uid('sal_'),
@@ -1456,7 +1627,8 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
     tax,
     total,
     paid,
-    change: Math.max(0, paid - total),
+    change: Math.max(0, (cashReceived ?? paid) - total),
+    ...(cashReceived !== null ? { cashReceived } : {}),
     paymentMethod,
     clientId,
     clientName: db.clients.find((c) => c.id === clientId)?.name || '',
@@ -1481,7 +1653,7 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
       client.points = Number(client.points || 0) - redeemPoints;
       sale.total = Math.max(0, sale.total - value);
       sale.paid = Math.min(sale.paid, sale.total);
-      sale.change = Math.max(0, sale.paid - sale.total);
+      sale.change = Math.max(0, (cashReceived ?? sale.paid) - sale.total);
     }
     const earned = Math.floor(Math.max(0, sale.total) / Math.max(1, Number(db.settings.loyaltyPointPerAmount || 1000)));
     client.points = Number(client.points || 0) + earned;
@@ -1505,6 +1677,7 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
     severity: 'info',
   });
   for (const it of items) {
+    if (it.kind === 'service') continue;
     addMovement({
       productId: it.productId,
       type: 'out',
@@ -1543,7 +1716,7 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
       price: it.price,
       lineTotal: it.lineTotal,
       stock,
-      note: stock <= 0 ? 'Réapprovisionnement urgent' : undefined,
+      note: p?.kind === 'service' ? undefined : stock <= 0 ? 'Réapprovisionnement urgent' : undefined,
     };
   });
 
@@ -1632,7 +1805,7 @@ app.get('/api/sales', requireAuth, wrap((req, res) => {
   }
   const scope = scopeOf(req);
   let items = db.sales.filter((s) => (s.storeId || scope.id) === scope.id);
-  if (!can(req.user, 'reports.view')) {
+  if (!can(req.user, 'reports.view') && !can(req.user, 'reports.store')) {
     // Un caissier voit la caisse du jour (caisse partagée) + ses propres ventes passées.
     items = items.filter((s) => sameDay(s.createdAt, new Date()) || s.cashierId === req.user.id);
   }
@@ -1649,6 +1822,7 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap(async (req, res) => {
   const db = getDb();
   const sale = db.sales.find((s) => s.id === req.params.id);
   if (!sale) fail(404, 'Vente introuvable');
+  if (sale.storeId) assertStore(req.user, sale.storeId);
   if (sale.cancelled) fail(400, 'Vente déjà annulée');
   /* Annulation = correction du logiciel : validation du propriétaire, tracée. */
   const authz = await ownerAuthorization(req, {
@@ -1661,6 +1835,7 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap(async (req, res) => {
   sale.cancelledBy = req.user.name;
   sale.cancelReason = String(req.body?.reason || '');
   for (const it of sale.items) {
+    if (it.kind === 'service') continue;
     addMovement({
       productId: it.productId,
       type: 'in',
@@ -1962,7 +2137,8 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
     return { id: p.id, name: p.name, sold, revenue: sold * Number(p.price || 0) };
   }).sort((a, b) => b.sold - a.sold).slice(0, 5);
 
-  const alerts = alertProducts();
+  const alerts = productsAll.filter((product) => product.active !== false && product.kind !== 'service' && stockState(product) !== 'ok')
+    .map((product) => ({ ...product, state: stockState(product) }));
   res.json({
     business: {
       name: db.settings.businessName,
@@ -1981,9 +2157,9 @@ app.get('/api/stats/dashboard', requireAuth, wrap((req, res) => {
     yesterday: { revenue: sum(yesterday), count: yesterday.length },
     month: { revenue: revenue30, margin: margin30, sales: salesOne.length },
     stock: {
-      products: productsAll.filter((p) => p.active !== false).length,
-      units: productsAll.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0),
-      value: productsAll.reduce((s, p) => s + Math.max(0, Number(p.stock || 0)) * Number(p.cost || 0), 0),
+      products: productsAll.filter((p) => p.active !== false && p.kind !== 'service').length,
+      units: productsAll.filter((p) => p.kind !== 'service').reduce((s, p) => s + Math.max(0, Number(p.stock || 0)), 0),
+      value: productsAll.filter((p) => p.kind !== 'service').reduce((s, p) => s + Math.max(0, Number(p.stock || 0)) * Number(p.cost || 0), 0),
       alerts: alerts.length,
     },
     creditDue,
@@ -2066,7 +2242,8 @@ app.get('/api/sales/by-cashier', requireAuth, wrap((req, res) => {
 app.get('/api/sales/:id', requireAuth, wrap((req, res) => {
   const sale = getDb().sales.find((s) => s.id === req.params.id);
   if (!sale) fail(404, 'Vente introuvable');
-  if (!can(req.user, 'reports.view') && sale.cashierId !== req.user.id) {
+  if (sale.storeId) assertStore(req.user, sale.storeId);
+  if (!can(req.user, 'reports.view') && !can(req.user, 'reports.store') && sale.cashierId !== req.user.id) {
     fail(403, 'Accès non autorisé');
   }
   res.json({ ...sale, ...saleTotals(sale) });
@@ -2229,6 +2406,7 @@ app.post('/api/stores', requireAuth, requirePerm('stores.manage'), wrap((req, re
     address: String(req.body?.address || '').trim(),
     phone: String(req.body?.phone || '').trim(),
     manager: String(req.body?.manager || '').trim(),
+    activity: requestedActivity(req.body?.activity, db.settings.activity),
     active: true,
     createdAt: nowISO(),
   };
@@ -2249,6 +2427,7 @@ app.put('/api/stores/:id', requireAuth, requirePerm('stores.manage'), wrap((req,
   const db = getDb();
   const store = db.stores.find((x) => x.id === req.params.id);
   if (!store) fail(404, 'Boutique introuvable');
+  const activity = req.body?.activity === undefined ? undefined : requestedActivity(req.body.activity);
   for (const k of ['name', 'address', 'phone', 'manager']) {
     if (req.body?.[k] !== undefined) store[k] = String(req.body[k]).trim();
   }
@@ -2258,6 +2437,13 @@ app.put('/api/stores/:id', requireAuth, requirePerm('stores.manage'), wrap((req,
     }
     store.active = !!req.body.active;
   }
+  if (activity) {
+    const before = effectiveActivity(store);
+    store.activity = activity;
+    if (db.stores[0]?.id === store.id) db.settings.activity = activity;
+    if (before !== activity) audit({ action: 'store_activity_update', actor: req.user, storeId: store.id,
+      target: store.id, label: `Activité de ${store.name}`, before: { activity: before }, after: { activity } });
+  }
   save();
   res.json(storeOut(store));
 }));
@@ -2266,7 +2452,7 @@ app.post('/api/stores/:id/switch', requireAuth, wrap((req, res) => {
   const store = assertStore(req.user, req.params.id);
   req.user.activeStoreId = store.id;
   save();
-  res.json({ ok: true, store: { id: store.id, name: store.name } });
+  res.json({ ok: true, store: mainStoreOut(store) });
 }));
 
 app.delete('/api/stores/:id', requireAuth, requirePerm('stores.manage'), wrap((req, res) => {
@@ -2771,7 +2957,7 @@ app.get('/api/audit', requireAuth, requirePerm('settings.manage'), wrap((req, re
   const scope = scopeOf(req);
   const limit = Math.min(Number(req.query.limit || 200), 1000);
   const actions = String(req.query.actions || '').split(',').filter(Boolean);
-  let rows = db.audit.filter((a) => !scope.id || !a.storeId || a.storeId === scope.id);
+  let rows = db.audit.filter((a) => !scope.id || !a.storeId || a.storeId === scope.id || String(a.action || '').startsWith('support_'));
   if (actions.length) rows = rows.filter((a) => actions.includes(a.action));
   if (req.query.actor) rows = rows.filter((a) => a.actorId === req.query.actor);
   res.json({
@@ -2827,21 +3013,34 @@ app.post('/api/security/verify-owner', requireAuth, wrap(async (req, res) => {
 /* ------------------------------------------------------------------ */
 app.get('/api/settings', requireAuth, wrap((req, res) => {
   const db = getDb();
-  if (can(req.user, 'settings.manage')) return res.json(db.settings);
+  if (req.user.role === 'developer') return res.json({ businessName: db.settings.businessName, currency: db.settings.currency });
+  const scope = scopeOf(req);
+  const activity = effectiveActivity(db.stores.find((store) => store.id === scope.id));
+  if (can(req.user, 'settings.manage')) return res.json({ ...db.settings, activity, defaultActivity: normalizeActivity(db.settings.activity) });
   res.json({
     businessName: db.settings.businessName,
     currency: db.settings.currency,
+    activity,
     address: db.settings.address,
     phone: db.settings.phone,
     receiptFooter: db.settings.receiptFooter,
     autoPrintReceipt: db.settings.autoPrintReceipt,
+    taxRate: db.settings.taxRate,
+    allowNegativeStock: db.settings.allowNegativeStock,
+    maxDiscountPercent: db.settings.maxDiscountPercent,
+    requirePinForDiscount: db.settings.requirePinForDiscount,
+    requirePinForCancel: db.settings.requirePinForCancel,
+    thermalEnabled: db.settings.thermalEnabled,
+    thermalWidth: db.settings.thermalWidth,
+    autoPrintThermal: db.settings.autoPrintThermal,
   });
 }));
 
 app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
   const db = getDb();
   const allowed = Object.keys(defaultSettings());
-  const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency };
+  const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency, activity: normalizeActivity(db.settings.activity) };
+  const activity = req.body?.activity === undefined ? undefined : requestedActivity(req.body.activity);
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
     'dailyReportHour', 'aiCoverageDays', 'aiSafetyDays', 'aiBriefingHour', 'aiBriefingEnabled',
     'maxExpenseEmployee',
@@ -2864,10 +3063,14 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   }
   for (const key of allowed) {
     if (req.body?.[key] === undefined || key === 'createdAt') continue;
-    if (key === 'ownerPhone' || key === 'ownerPhoneCountry') continue;
+    if (key === 'ownerPhone' || key === 'ownerPhoneCountry' || key === 'activity') continue;
     if (numeric.includes(key)) db.settings[key] = Number(req.body[key]) || 0;
     else if (bools.includes(key)) db.settings[key] = !!req.body[key];
     else db.settings[key] = String(req.body[key]).slice(0, 400);
+  }
+  if (activity) {
+    db.settings.activity = activity;
+    if (db.stores[0]) db.stores[0].activity = activity;
   }
   save({ immediate: true });
   audit({
@@ -2878,13 +3081,14 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     after: Object.fromEntries(Object.keys(req.body || {}).slice(0, 12).map((k) => [k, db.settings[k]])),
     reason: req.body?.reason || '',
   });
-  res.json(db.settings);
+  const scope = scopeOf(req);
+  res.json({ ...db.settings, activity: effectiveActivity(db.stores.find((store) => store.id === scope.id)), defaultActivity: normalizeActivity(db.settings.activity) });
 }));
 
 app.get('/api/users', requireAuth, wrap((req, res) => {
   if (!can(req.user, 'users.manage')) fail(403, 'Accès non autorisé');
   const db = getDb();
-  res.json(db.users.map((u) => ({
+  res.json(db.users.filter((u) => u.role !== 'developer').map((u) => ({
     ...publicUser(u),
     lastLoginAt: u.lastLoginAt || null,
     createdAt: u.createdAt,
@@ -2944,7 +3148,7 @@ app.put('/api/users/:id', requireAuth, wrap(async (req, res) => {
     user.name = String(b.name).trim();
   }
   if (b.role && can(req.user, 'users.manage')) {
-    if (!ROLES[b.role]) fail(400, 'Rôle inconnu');
+    if (!ROLES[b.role] || b.role === 'developer') fail(400, 'Rôle invalide : le développeur utilise une invitation temporaire');
     if (user.role === 'owner' && b.role !== 'owner') {
       const owners = db.users.filter((u) => u.role === 'owner' && u.active !== false);
       if (owners.length <= 1) fail(400, 'Il doit rester au moins un propriétaire');
@@ -3035,6 +3239,7 @@ app.get('/api/export', requireAuth, requirePerm('settings.manage'), wrap((req, r
   delete clean.meta?.secret;
   clean.sessions = [];
   clean.grants = [];
+  delete clean.supportInvites;
   for (const f of ['waToken', 'waAppSecret', 'twilioToken', 'aiApiKey', 'smsWebhookUrl']) {
     if (clean.settings && clean.settings[f]) clean.settings[f] = '••••••';
   }
@@ -3051,7 +3256,7 @@ app.get('/api/export', requireAuth, requirePerm('settings.manage'), wrap((req, r
 app.get('/manifest.webmanifest', (req, res) => {
   const db = getDb();
   const name = db.settings.businessName || 'GestiStock';
-  res.type('application/manifest+json').send(JSON.stringify({
+  res.set('Cache-Control', 'no-cache').type('application/manifest+json').send(JSON.stringify({
     name: `${name} — GestiStock`,
     short_name: 'GestiStock',
     description: 'Gestion de stock, caisse et alertes en direct pour votre commerce.',
@@ -3077,7 +3282,7 @@ app.get('/manifest.webmanifest', (req, res) => {
 });
 
 app.get('/sw.js', (req, res) => {
-  res.type('application/javascript').sendFile(path.join(PUBLIC_DIR, 'sw.js'));
+  res.set('Cache-Control', 'no-cache').type('application/javascript').sendFile(path.join(PUBLIC_DIR, 'sw.js'), { maxAge: 0 });
 });
 
 /* Icônes d'installation : vraies images PNG (obligatoires pour installer
@@ -3117,6 +3322,7 @@ function fallbackIcon(name) {
 /* Pack commerce : fidélité, sessions de caisse, inventaires, promotions,
    dépenses, reçus publics, statistiques avancées. */
 mountCommerce(app, { requireAuth, requirePerm, writeStore, scopeOf, inStore });
+mountPressing(app, { requireAuth, requirePerm, scopeOf, writeStore });
 /* Transferts de stock suivis entre boutiques (owner only) */
 mountTransfers(app, { requireAuth, requirePerm });
 /* Comptabilité SYSCOHADA, factures, multi-devises */
@@ -3145,10 +3351,12 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true }));
+app.use(express.static(PUBLIC_DIR, { maxAge: '1h', etag: true, setHeaders: (res, file) => {
+  if (/\.(html|js|css|webmanifest)$/.test(file)) res.setHeader('Cache-Control', 'no-cache');
+} }));
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) return next();
-  res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  res.set('Cache-Control', 'no-cache').sendFile(path.join(PUBLIC_DIR, 'index.html'), { maxAge: 0 });
 });
 
 /* 404 API */

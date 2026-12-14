@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { hashWorkerSecret, verifyWorkerSecret } from './worker-kdf.js';
 import { getDb, uid, nowISO, save } from './store.js';
+import { supportSessionActive } from './support.js';
 
 const cloudflareRuntime = () => {
   const runtime = globalThis.__GESTISTOCK_CLOUDFLARE_RUNTIME;
@@ -80,13 +81,16 @@ function sign(payload) {
 }
 
 export function issueToken(user, days = 30, extra = {}) {
+  const expiresAt = extra.expiresAt ? new Date(extra.expiresAt).getTime() : Date.now() + days * 86400000;
   const payload = b64({
     sub: user.id,
     role: user.role,
     name: user.name,
     tv: Number(user.tokenVersion || 0),   // révocation globale des jetons
     sid: extra.sessionId || '',            // session suivie (appareils)
-    exp: Date.now() + days * 86400000,
+    exp: expiresAt,
+    ...(extra.kind ? { kind: extra.kind } : {}),
+    ...(extra.inviteId ? { inviteId: extra.inviteId } : {}),
   });
   return `${payload}.${sign(payload)}`;
 }
@@ -100,6 +104,11 @@ export function readToken(token) {
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     const data = unb64(payload);
     if (!data.exp || data.exp < Date.now()) return null;
+    if (data.kind === 'support') {
+      if (data.role !== 'developer' || !data.inviteId || !data.sid) return null;
+      return supportSessionActive(data.inviteId, data.sid) ? data : null;
+    }
+    if (data.kind || data.role === 'developer') return null;
     // le jeton doit correspondre à la version de sécurité du compte
     const user = getDb().users.find((u) => u.id === data.sub);
     if (!user || user.active === false) return null;
@@ -136,7 +145,7 @@ export const ROLES = {
     perms: [
       'pos.use', 'sales.create', 'sales.view.own',
       'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
-      'reports.daily', 'reports.store',
+      'reports.daily', 'reports.store', 'pressing.manage',
     ],
   },
   magasinier: {
@@ -147,12 +156,19 @@ export const ROLES = {
       'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own',
     ],
   },
+  developer: {
+    label: 'Développeur (support)',
+    description: 'Accès temporaire en lecture seule autorisé par le propriétaire',
+    perms: ['support.view'],
+    internal: true,
+  },
 };
 
 export function can(user, perm) {
   if (!user) return false;
   const role = ROLES[user.role];
   if (!role) return false;
+  if (perm === 'support.instance') return user.role === 'developer' && user.supportScope === 'instance';
   if (role.perms.includes('*')) return true;
   return role.perms.includes(perm);
 }
@@ -162,6 +178,7 @@ export function publicUser(u) {
   return {
     id: u.id, name: u.name, role: u.role, phone: u.phone || '',
     active: u.active !== false, isOwner: u.role === 'owner',
+    ...(u.support ? { support: true, supportExpiresAt: u.supportExpiresAt || null, supportScope: u.supportScope || 'diagnostic' } : {}),
   };
 }
 
@@ -208,8 +225,8 @@ function prepareNewUser({ name, pin, role = 'caissier', phone = '' }) {
     e.status = 400;
     throw e;
   }
-  if (!ROLES[role]) {
-    const e = new Error('Rôle inconnu');
+  if (!ROLES[role] || role === 'developer') {
+    const e = new Error(role === 'developer' ? 'Le développeur utilise uniquement une invitation temporaire' : 'Rôle inconnu');
     e.status = 400;
     throw e;
   }

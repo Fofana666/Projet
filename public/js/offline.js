@@ -6,11 +6,13 @@
    boutique retrouve le réseau. Chaque vente porte une clé unique :
    même si elle est renvoyée 3 fois, elle n'est comptée qu'une fois.
    ================================================================= */
-import { api } from './api.js';
+import { api, state } from './api.js';
 
 const QUEUE_KEY = 'gestistock.offline_sales';
 const CACHE_PRODUCTS = 'gestistock.cache_products';
 const CACHE_CLIENTS = 'gestistock.cache_clients';
+const scopeKey = (key) => state.store ? `${key}:${state.store}` : '';
+const belongsToUser = (entry) => (!entry.storeId || entry.storeId === state.store) && (!entry.userId || entry.userId === state.user?.id);
 
 function read(key, fallback) {
   try {
@@ -31,7 +33,7 @@ export const offline = {
   },
 
   list() { return read(QUEUE_KEY, []); },
-  count() { return this.list().length; },
+  count() { return state.user ? this.list().filter(belongsToUser).length : 0; },
 
   /** Mémorise la vente localement (retourne son reçu local). */
   enqueue(payload) {
@@ -39,20 +41,22 @@ export const offline = {
     const key = payload.idempotencyKey;
     const sale = {
       id: `local_${key}`,
+      storeId: state.store || '',
       number: `HORS-LIGNE-${queue.length + 1}`,
       items: payload.items.map((i) => ({ ...i, lineTotal: Math.round(i.qty * i.price) })),
       subtotal: Math.round(payload.items.reduce((s, i) => s + i.qty * i.price, 0)),
       discount: Number(payload.discount || 0),
       total: payload.total,
       paid: payload.paid,
-      change: Math.max(0, Number(payload.paid || 0) - payload.total),
+      change: Math.max(0, Number(payload.cashReceived ?? payload.paid ?? 0) - payload.total),
+      ...(payload.cashReceived !== undefined ? { cashReceived: payload.cashReceived } : {}),
       paymentMethod: payload.paymentMethod,
       clientName: payload.clientName || '',
       cashierName: payload.cashierName || '',
       createdAt: new Date().toISOString(),
       pending: true,
     };
-    queue.push({ ...payload, queuedAt: sale.createdAt, local: sale });
+    queue.push({ ...payload, storeId: state.store || '', userId: state.user?.id || '', queuedAt: sale.createdAt, local: sale });
     write(QUEUE_KEY, queue);
     window.dispatchEvent(new CustomEvent('gestistock:offline'));
     return sale;
@@ -60,18 +64,20 @@ export const offline = {
 
   /** Envoie les ventes en attente. Retourne le nombre synchronisé. */
   async flush() {
-    if (!navigator.onLine) return 0;
+    if (state.user?.role === 'developer' || !navigator.onLine) return 0;
     const queue = this.list();
     if (!queue.length) return 0;
     const remaining = [];
     let sent = 0;
     for (const entry of queue) {
+      if (!belongsToUser(entry)) { remaining.push(entry); continue; }
       try {
         await api.post('/api/sales', {
           items: entry.items,
           discount: entry.discount,
           paymentMethod: entry.paymentMethod,
           paid: entry.paid,
+          cashReceived: entry.cashReceived,
           clientId: entry.clientId,
           redeemPoints: entry.redeemPoints,
           idempotencyKey: entry.idempotencyKey,
@@ -96,13 +102,13 @@ export const offline = {
 
   /** Garde une copie du catalogue pour vendre sans réseau. */
   cacheCatalog(products, clients) {
-    if (Array.isArray(products)) write(CACHE_PRODUCTS, products);
-    if (Array.isArray(clients)) write(CACHE_CLIENTS, clients);
+    if (Array.isArray(products) && scopeKey(CACHE_PRODUCTS)) write(scopeKey(CACHE_PRODUCTS), products);
+    if (Array.isArray(clients) && scopeKey(CACHE_CLIENTS)) write(scopeKey(CACHE_CLIENTS), clients);
   },
-  cachedProducts() { return read(CACHE_PRODUCTS, []); },
-  cachedClients() { return read(CACHE_CLIENTS, []); },
+  cachedProducts() { return scopeKey(CACHE_PRODUCTS) ? read(scopeKey(CACHE_PRODUCTS), []) : []; },
+  cachedClients() { return scopeKey(CACHE_CLIENTS) ? read(scopeKey(CACHE_CLIENTS), []) : []; },
 
-  clear() { write(QUEUE_KEY, []); },
+  clear() { write(QUEUE_KEY, state.user ? this.list().filter((entry) => !belongsToUser(entry)) : []); },
 };
 
 /* Synchronisation automatique : au retour du réseau, au démarrage, et
@@ -110,6 +116,7 @@ export const offline = {
 let timer = null;
 export function startOfflineSync(onSynced) {
   const run = async () => {
+    if (!state.user || state.user.role === 'developer') return;
     const n = await offline.flush();
     if (n && onSynced) onSynced(n);
   };

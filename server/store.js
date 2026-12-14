@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_ACTIVITY, normalizeActivity } from '../public/js/activities.js';
 import {
   createBackup as createD1Backup,
   listBackups as listD1Backups,
@@ -31,6 +32,7 @@ export const nowISO = () => new Date().toISOString();
 export function defaultSettings() {
   return {
     businessName: 'Ma Boutique',
+    activity: DEFAULT_ACTIVITY,
     ownerName: 'Propriétaire',
     address: 'Abidjan, Côte d’Ivoire',
     phone: '',
@@ -135,11 +137,13 @@ export function defaultDb() {
     audit: [],
     sessions: [],     // appareils connectés (révocables)
     grants: [],       // déverrouillages propriétaire temporaires
+    supportInvites: [], // invitations développeur à usage unique (hachage uniquement)
     cashSessions: [], // sessions de caisse (ouverture / clôture / écart)
     stockCounts: [],  // inventaires physiques
     promotions: [],   // remises automatiques
     transfers: [],    // transferts de stock entre boutiques
     expenses: [],     // dépenses (créées ici pour éviter tout doublon)
+    pressingOrders: [], // commandes de linge, isolées par boutique
   };
 }
 
@@ -155,7 +159,7 @@ let cloudflareWritePromise = null;
 const ARRAY_COLLECTIONS = [
   'users', 'stores', 'categories', 'products', 'movements', 'sales', 'purchases',
   'suppliers', 'clients', 'expenses', 'notifications', 'audit', 'sessions', 'grants',
-  'cashSessions', 'stockCounts', 'promotions', 'transfers',
+  'supportInvites', 'cashSessions', 'stockCounts', 'promotions', 'transfers', 'pressingOrders',
 ];
 
 function ensureDirs() {
@@ -181,6 +185,8 @@ function normalizeDatabase(source) {
 export function migrate(database) {
   const db2 = database;
   db2.meta = db2.meta || {};
+  db2.settings = db2.settings || {};
+  db2.settings.activity = normalizeActivity(db2.settings.activity);
   if (!Array.isArray(db2.stores)) db2.stores = [];
 
   if (db2.stores.length === 0) {
@@ -190,12 +196,17 @@ export function migrate(database) {
       address: db2.settings?.address || '',
       phone: db2.settings?.phone || '',
       manager: db2.settings?.ownerName || '',
+      activity: db2.settings.activity,
       active: true,
       createdAt: db2.meta.createdAt || nowISO(),
     };
     db2.stores.push(firstStore);
   }
   const mainId = db2.stores[0].id;
+  for (const store of db2.stores) {
+    if (!store.activity) store.activity = db2.settings.activity;
+    else store.activity = normalizeActivity(store.activity, db2.settings.activity);
+  }
 
   // Rattache les données existantes à la boutique principale
   for (const key of ['products', 'sales', 'purchases', 'movements', 'expenses', 'clients', 'notifications']) {

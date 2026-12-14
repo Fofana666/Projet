@@ -5,6 +5,26 @@ import { loadState } from './persistence.js';
 const NODE_HTTP_PORT = 3000;
 const APP_INSTANCE_NAME = 'gestistock-singleton-v1';
 const SCHEDULE_INTERVAL_MS = 30 * 60 * 1000;
+const AUTH_PEPPER_KEY = 'gestistock-auth-pepper-v1';
+
+function toHex(bytes) {
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function loadOrCreateAuthPepper(storage) {
+  const existing = await storage.get(AUTH_PEPPER_KEY);
+  if (existing !== undefined) {
+    if (typeof existing !== 'string' || !/^[0-9a-f]{64}$/i.test(existing)) {
+      throw new Error('Le secret d’authentification du Durable Object est invalide.');
+    }
+    return existing;
+  }
+
+  const random = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const pepper = toHex(random);
+  await storage.put(AUTH_PEPPER_KEY, pepper);
+  return pepper;
+}
 
 function isDynamicRequest(request) {
   const { pathname } = new URL(request.url);
@@ -18,11 +38,15 @@ export class GestiStockApp extends DurableObject {
   }
 
   async initialize() {
-    const initialState = await loadState(this.env.DB);
+    const [initialState, authPepper] = await Promise.all([
+      loadState(this.env.DB),
+      loadOrCreateAuthPepper(this.ctx.storage),
+    ]);
     const runtime = {
       mode: 'cloudflare',
       database: this.env.DB,
       initialState,
+      authPepper,
       schedulePersist: null,
     };
     globalThis.__GESTISTOCK_CLOUDFLARE_RUNTIME = runtime;

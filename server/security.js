@@ -1,5 +1,13 @@
 import crypto from 'node:crypto';
+import {
+  hashWorkerSecret, hashWorkerToken, verifyWorkerSecret, verifyWorkerToken,
+} from './worker-kdf.js';
 import { getDb, save, uid, nowISO } from './store.js';
+
+const cloudflareRuntime = () => {
+  const runtime = globalThis.__GESTISTOCK_CLOUDFLARE_RUNTIME;
+  return runtime?.mode === 'cloudflare' ? runtime : null;
+};
 
 /* =================================================================
    Sécurité — le cœur du blindage
@@ -35,6 +43,61 @@ export function verifySecret(secret, stored) {
   } catch {
     return false;
   }
+}
+
+export async function hashSecretAsync(secret) {
+  const runtime = cloudflareRuntime();
+  if (!runtime) return hashSecret(secret);
+  return hashWorkerSecret(String(secret), runtime.authPepper, 'secret');
+}
+
+function verifyLegacySecretAsync(secret, stored) {
+  try {
+    const [algo, salt, hash, extra] = String(stored || '').split(':');
+    if (algo !== 'scrypt' || !salt || !hash || extra !== undefined || !/^[0-9a-f]{128}$/i.test(hash)) {
+      return Promise.resolve(false);
+    }
+    const expected = Buffer.from(hash, 'hex');
+    return new Promise((resolve) => {
+      crypto.scrypt(String(secret), salt, 64, (error, derived) => {
+        if (error || !derived || derived.length !== expected.length) return resolve(false);
+        try {
+          resolve(crypto.timingSafeEqual(derived, expected));
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+export async function verifySecretAsync(secret, stored) {
+  if (!stored || typeof stored !== 'string') return false;
+  const runtime = cloudflareRuntime();
+  if (!runtime) return verifySecret(secret, stored);
+  if (stored.startsWith('pbkdf2-sha256-v1:')) {
+    return verifyWorkerSecret(String(secret), stored, runtime.authPepper, 'secret');
+  }
+  // Keep compatibility for old records; their scrypt verification is more
+  // expensive and must be migrated before relying on Workers Free CPU limits.
+  return verifyLegacySecretAsync(secret, stored);
+}
+
+export async function hashBackupCodeAsync(code) {
+  const runtime = cloudflareRuntime();
+  if (!runtime) return hashSecret(code);
+  return hashWorkerToken(String(code), runtime.authPepper, 'backup-code');
+}
+
+export async function verifyBackupCodeAsync(code, stored) {
+  const runtime = cloudflareRuntime();
+  if (!runtime) return verifySecret(code, stored);
+  if (String(stored || '').startsWith('hmac-sha256-v1:')) {
+    return verifyWorkerToken(String(code), stored, runtime.authPepper, 'backup-code');
+  }
+  return verifyLegacySecretAsync(code, stored);
 }
 
 /* ------------------------------------------------------------------ */

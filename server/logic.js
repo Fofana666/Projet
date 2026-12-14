@@ -21,6 +21,7 @@ export function thresholdOf(product) {
 }
 
 export function stockState(product) {
+  if (product.kind === 'service') return 'ok';
   const qty = Number(product.stock || 0);
   if (qty <= 0) return 'out';
   if (qty <= thresholdOf(product)) return 'low';
@@ -30,7 +31,7 @@ export function stockState(product) {
 export function addMovement({ productId, type, qty, reason = '', actor = '', ref = null }) {
   const db = getDb();
   const product = productById(productId);
-  if (!product) return null;
+  if (!product || product.kind === 'service') return null;
   const quantity = Number(qty);
   const before = Number(product.stock || 0);
   const delta = type === 'out' ? -Math.abs(quantity) : Math.abs(quantity);
@@ -61,13 +62,14 @@ export function addMovement({ productId, type, qty, reason = '', actor = '', ref
 export function setStock({ productId, newQty, reason = 'Inventaire', actor = '' }) {
   const db = getDb();
   const product = productById(productId);
-  if (!product) return null;
+  if (!product || product.kind === 'service') return null;
   const before = Number(product.stock || 0);
   const after = Number(newQty);
   product.stock = after;
   product.updatedAt = nowISO();
   const mv = {
     id: uid('mvt_'),
+    storeId: product.storeId,
     productId,
     productName: product.name,
     type: 'adjust',
@@ -88,7 +90,7 @@ export function setStock({ productId, newQty, reason = 'Inventaire', actor = '' 
 const lastAlert = new Map();
 
 export function checkStockAlerts(product, actor = '') {
-  if (!getDb().settings.lowStockAlerts) return;
+  if (product.kind === 'service' || !getDb().settings.lowStockAlerts) return;
   const state = stockState(product);
   const key = `${product.id}:${state}`;
   const prev = lastAlert.get(product.id);

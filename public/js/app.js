@@ -5,6 +5,7 @@ import {
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
 import { storage } from './storage.js';
 import { offline, startOfflineSync } from './offline.js';
+import { startAppUpdates } from './updates.js';
 import { renderLogin } from './views/auth.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderLive } from './views/live.js';
@@ -27,20 +28,26 @@ import { renderStockCount } from './views/stockcount.js';
 import { renderPromotions } from './views/promotions.js';
 import { renderExpenses } from './views/expenses.js';
 import { renderAccounting } from './views/accounting.js';
+import { renderDeveloper, renderSupportInstance } from './views/developer.js';
+import { renderShopHome, renderShopProducts, renderShopSales } from './views/shop.js';
+import { renderPressing, renderPressingServices } from './views/pressing.js';
+import { ACTIVITIES, ACTIVITY_IDS, PRESSING_MOBILE_TABS, SHOP_MANAGER_VIEWS, SHOP_MOBILE_TABS, activityOf, isSimpleShop } from './activities.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
 /* ------------------------------------------------------------------ */
 const VIEWS = {
+  'shop-home': { label: 'Accueil', short: 'Accueil', icon: 'home', perm: 'reports.store', render: renderShopHome, group: '1 · Ma boutique' },
+  pressing: { label: 'Commandes du pressing', short: 'Commandes', icon: 'box', perm: 'pressing.manage', render: renderPressing, group: '1 · Pressing' },
   dashboard: { label: 'Tableau de bord', short: 'Accueil', icon: 'dashboard', perm: 'reports.view', render: renderDashboard, group: '1 · Vue d’ensemble' },
   live: { label: 'Caisse en direct', short: 'Direct', icon: 'eye', perm: 'reports.view', render: renderLive, group: '1 · Vue d’ensemble' },
   team: { label: 'Ventes par caissier', short: 'Équipe', icon: 'users', perm: 'reports.store', render: renderTeamSales, group: '1 · Vue d’ensemble' },
-  products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProducts, group: '2 · Stock' },
+  products: { label: 'Produits & stock', short: 'Stock', icon: 'box', perm: 'products.view', render: renderProductsView, group: '2 · Stock' },
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
   transfers: { label: 'Transferts inter-boutiques', short: 'Transferts', icon: 'truck', perm: 'stores.manage', render: renderTransfers, group: '2 · Stock' },
   pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: '3 · Caisse & ventes' },
-  sales: { label: 'Ventes & reçus', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSales, group: '3 · Caisse & ventes' },
+  sales: { label: 'Ventes & reçus', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSalesView, group: '3 · Caisse & ventes' },
   cash: { label: 'Caisse du jour', short: 'Caisse journée', icon: 'wallet', perm: 'pos.use', render: renderCashSessions, group: '3 · Caisse & ventes' },
   promotions: { label: 'Promotions', short: 'Promos', icon: 'tag', perm: 'sales.view.own', render: renderPromotions, group: '3 · Caisse & ventes' },
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: '4 · Clients & comptabilité' },
@@ -52,6 +59,8 @@ const VIEWS = {
   ai: { label: 'Intelligence', short: 'IA', icon: 'spark', perm: null, render: renderAI, group: '5 · Alertes & réglages' },
   notifications: { label: 'Notifications', short: 'Alertes', icon: 'bell', perm: null, render: renderNotifications, group: '5 · Alertes & réglages' },
   security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: '5 · Alertes & réglages' },
+  developer: { label: 'Espace développeur', short: 'Développeur', icon: 'code', perm: 'support.view', render: renderDeveloper, group: '5 · Alertes & réglages' },
+  'support-instance': { label: 'Instance autorisée', short: 'Instance', icon: 'home', perm: 'support.instance', render: renderSupportInstance, group: '5 · Alertes & réglages' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: '5 · Alertes & réglages' },
 };
 
@@ -60,22 +69,82 @@ const PERMS = {
   caissier: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
     'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily'],
   gerant: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
-    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'reports.store'],
+    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'reports.store', 'pressing.manage'],
   magasinier: ['products.view', 'stock.view', 'stock.manage',
     'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own'],
+  developer: ['support.view'],
 };
+
+function currentActivity() { return activityOf(state.settings, state.stores, state.store); }
+
+function renderProductsView(root, ctx) {
+  if (isSimpleShop(state) && !ctx.params?.advanced) return renderShopProducts(root, ctx);
+  if (currentActivity() === 'pressing') return renderPressingServices(root, ctx);
+  return renderProducts(root, ctx);
+}
+
+function renderSalesView(root, ctx) {
+  if (isSimpleShop(state)) return renderShopSales(root, ctx);
+  return renderSales(root, ctx);
+}
 
 function allowed(viewKey) {
   const v = VIEWS[viewKey];
   if (!v) return false;
+  if (viewKey === 'support-instance') return state.user?.role === 'developer' && state.user.supportScope === 'instance';
+  if (state.user?.role === 'developer') return viewKey === 'developer';
+  if (viewKey === 'shop-home' && !isSimpleShop(state)) return false;
+  if (viewKey === 'pressing' && currentActivity() !== 'pressing') return false;
+  if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers'].includes(viewKey)) return false;
+  if (isSimpleShop(state) && !SHOP_MANAGER_VIEWS.includes(viewKey)) return false;
   const perms = state.user?.perms || PERMS[state.user?.role] || [];
   if (perms.includes('*')) return true;
   if (!v.perm) return true;
   return perms.includes(v.perm);
 }
 
+function viewFor(key) {
+  const view = VIEWS[key];
+  if (!view) return view;
+  if (isSimpleShop(state)) {
+    const names = { 'shop-home': ['Accueil', 'Accueil'], pos: ['Vendre', 'Vendre'], products: ['Mes produits', 'Produits'], sales: ['Ventes', 'Ventes'], settings: ['Mon compte', 'Mon compte'], notifications: ['Messages', 'Messages'] };
+    if (names[key]) return { ...view, label: names[key][0], short: names[key][1], group: '1 · Ma boutique' };
+  }
+  if (currentActivity() === 'pressing') {
+    const names = { products: ['Services & tarifs', 'Services'], clients: ['Clients du pressing', 'Clients'], pos: ['Paiement / caisse', 'Caisse'], dashboard: ['Résumé général', 'Résumé'] };
+    if (names[key]) return { ...view, label: names[key][0], short: names[key][1] };
+  }
+  if (currentActivity() === 'boutique') {
+    const names = { products: ['Mes produits', 'Produits'], pos: ['Vendre / caisse', 'Vendre'], sales: ['Ventes & reçus', 'Ventes'], team: ['Équipe de vente', 'Équipe'] };
+    if (names[key]) return { ...view, label: names[key][0], short: names[key][1] };
+  }
+  return view;
+}
+
 function visibleViews() {
-  return Object.entries(VIEWS).filter(([k]) => allowed(k));
+  let keys = Object.keys(VIEWS).filter(allowed);
+  if (isSimpleShop(state)) keys = SHOP_MANAGER_VIEWS.filter((key) => keys.includes(key));
+  else if (currentActivity() === 'pressing') {
+    const order = ['pressing', 'products', 'clients', 'pos', 'sales', 'dashboard'];
+    keys = [...order.filter((key) => keys.includes(key)), ...keys.filter((key) => !order.includes(key))];
+  } else if (currentActivity() === 'boutique') {
+    const order = ['dashboard', 'pos', 'products', 'sales', 'team'];
+    keys = [...order.filter((key) => keys.includes(key)), ...keys.filter((key) => !order.includes(key))];
+  }
+  return keys.map((key) => [key, viewFor(key)]);
+}
+
+function defaultView() {
+  if (isSimpleShop(state)) return 'shop-home';
+  if (currentActivity() === 'pressing' && allowed('pressing')) return 'pressing';
+  if (currentActivity() === 'pressing' && allowed('pos')) return 'pos';
+  return visibleViews()[0]?.[0] || 'settings';
+}
+
+function mobileTabs() {
+  if (isSimpleShop(state)) return SHOP_MOBILE_TABS;
+  if (currentActivity() === 'pressing' && allowed('pressing')) return PRESSING_MOBILE_TABS;
+  return MOBILE_TABS;
 }
 
 const MOBILE_TABS = ['dashboard', 'pos', 'products', 'notifications', 'settings'];
@@ -84,7 +153,7 @@ const MOBILE_TABS = ['dashboard', 'pos', 'products', 'notifications', 'settings'
 /*  État de navigation                                                 */
 /* ------------------------------------------------------------------ */
 const nav = {
-  current: 'dashboard',
+  current: '',
   cleanup: null,
   timer: null,
   els: {},
@@ -104,19 +173,20 @@ window.addEventListener('appinstalled', () => {
   toast('GestiStock est installé sur cet appareil', { type: 'success' });
 });
 
-if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => { /* hors ligne indisponible */ });
-  });
-}
+if (!window.__GESTISTOCK_DEMO__) startAppUpdates();
 
 /* ------------------------------------------------------------------ */
 /*  Démarrage                                                          */
 /* ------------------------------------------------------------------ */
-setUnauthorizedHandler(() => {
+if (!window.__GESTISTOCK_DEMO__) setUnauthorizedHandler(() => {
   setToken('');
   state.user = null;
+  state.stores = [];
+  state.settings = {};
+  nav.current = '';
   stopLive();
+  if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
+  if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
   renderAuth();
 });
 
@@ -125,6 +195,7 @@ setUnauthorizedHandler(() => {
 /* ------------------------------------------------------------------ */
 let netBanner = null;
 function renderNetBanner() {
+  if (state.user?.role === 'developer') { if (netBanner) netBanner.hidden = true; return; }
   const pending = offline.count();
   const online = navigator.onLine;
   if (!netBanner) {
@@ -152,16 +223,23 @@ window.addEventListener('gestistock:offline', renderNetBanner);
 startOfflineSync((n) => {
   toast(`${n} vente(s) hors connexion envoyée(s) au serveur`, { type: 'success', title: 'Synchronisé' });
   renderNetBanner();
-  if (state.user) loadNotifications();
+  if (state.user && state.user.role !== 'developer') loadNotifications();
 });
 setTimeout(renderNetBanner, 400);
 
 async function boot() {
   if (!state.token) return renderAuth();
+  if (app.querySelector('#boot-offline')) app.innerHTML = '<div class="center"><div class="spinner"></div></div>';
   try {
     const me = await api.get('/api/auth/me');
     state.user = me.user;
+    if (new URLSearchParams(location.search).get('support') === '1' && state.user?.role !== 'developer') {
+      setToken('');
+      state.user = null;
+      return renderAuth();
+    }
     state.stores = me.stores || [];
+    if (state.user?.role === 'developer') setStore('');
     if (!state.store || !state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
       if (state.store) setStore(state.store);
@@ -169,11 +247,18 @@ async function boot() {
     await loadSettings();
     window.__gsCurrency = state.settings.currency || 'FCFA';
     renderShell();
-  } catch {
-    setToken('');
-    renderAuth();
+  } catch (err) {
+    if (err.status === 401) { if (state.token) { setToken(''); renderAuth(); } return; }
+    renderOfflineBoot(err);
   }
 }
+
+function renderOfflineBoot(err) {
+  app.innerHTML = `<div class="center" id="boot-offline"><div class="card card-pad" style="max-width:460px;text-align:center"><div style="font-size:2rem">📴</div><h2 style="margin:8px 0">Connexion interrompue</h2><p class="soft small">${esc(err?.message || 'Le serveur est momentanément indisponible.')}</p><p class="small muted" style="margin-top:10px">Votre session et vos ventes en attente restent conservées sur cet appareil. Réessayez lorsque le réseau revient.</p><button class="btn btn-primary btn-block" id="boot-retry" style="margin-top:14px">Réessayer</button></div></div>`;
+  app.querySelector('#boot-retry').addEventListener('click', boot);
+}
+
+window.addEventListener('online', () => { if (app.querySelector('#boot-offline')) boot(); });
 
 function renderAuth() {
   document.documentElement.removeAttribute('data-theme');
@@ -181,24 +266,29 @@ function renderAuth() {
     const me = await api.get('/api/auth/me');
     state.user = me.user;
     state.stores = me.stores || [];
+    if (state.user?.role === 'developer') setStore('');
     if (!state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
       if (state.store) setStore(state.store);
     }
     await loadSettings();
     window.__gsCurrency = state.settings.currency || 'FCFA';
-    renderShell();
+    renderShell({ reset: true });
   } });
 }
 
 /* ------------------------------------------------------------------ */
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
-export function renderShell() {
+export function renderShell({ reset = false } = {}) {
   const views = visibleViews();
-  if (!views.find(([k]) => k === nav.current)) nav.current = views[0]?.[0] || 'settings';
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  if (reset || !views.find(([k]) => k === nav.current)) nav.current = defaultView();
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
   const isOwner = state.user.role === 'owner';
+  const isSupport = state.user.role === 'developer';
+  const simple = isSimpleShop(state);
+  const activity = currentActivity();
+  if (isSupport) setStore('');
 
   const navGroups = {};
   for (const [key, v] of views) {
@@ -207,13 +297,13 @@ export function renderShell() {
   }
 
   app.innerHTML = `
-    <div class="shell">
+    <div class="shell ${simple ? 'simple-shell' : ''}" data-activity="${activity}" data-role="${esc(state.user.role)}">
       <aside class="sidebar">
         <div class="brand">
           <div class="brand-logo">📦</div>
           <div>
             <div class="brand-name">GestiStock</div>
-            <div class="brand-sub">${esc(state.settings.businessName || 'Ma boutique')}</div>
+            <div class="brand-sub">${esc(state.settings.businessName || 'Ma boutique')} · ${ACTIVITIES[activity].icon} ${esc(ACTIVITIES[activity].label)}</div>
           </div>
         </div>
         <nav class="nav" id="main-nav">
@@ -245,39 +335,38 @@ export function renderShell() {
             <div class="sub" id="page-sub">${esc(todayLabel())}</div>
           </div>
           <div class="topbar-actions">
+            ${isOwner && state.store ? `<button class="btn btn-sm activity-switch-btn" id="activity-btn" title="Changer d’activité" aria-label="Changer d’activité"><span aria-hidden="true">${ACTIVITIES[activity].icon}</span><span class="hide-mobile">${esc(ACTIVITIES[activity].label)}</span></button>` : ''}
             ${state.stores.length > 1 ? `
               <button class="btn btn-sm hide-mobile" id="store-btn" title="Changer de boutique" style="max-width:230px">
                 ${icon('home')}<span class="truncate">${esc(currentStoreName())}</span>
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M6 9l6 6 6-6"/></svg>
               </button>` : ''}
-            <button class="pill" id="live-pill" title="Voir la caisse en direct, où que vous soyez"
+            ${!isSupport && allowed('live') ? `<button class="pill" id="live-pill" title="Voir la caisse en direct, où que vous soyez"
               style="border:0;cursor:pointer;font:inherit;background:var(--green-50,#ecfdf5);color:var(--green-700,#047857)">
               <span class="dot-live"></span> <span class="hide-mobile">Caisse en direct</span>
-            </button>
+            </button>` : ''}
             <button class="btn btn-icon" id="theme-btn" title="Mode sombre / clair">${icon('moon')}</button>
-            <button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
+            ${!isSupport && !simple ? `<button class="btn btn-icon" id="bell-btn" title="Notifications" style="position:relative">
               ${icon('bell')}
               <span class="badge-count" data-notif-badge hidden style="position:absolute;top:-4px;right:-4px">0</span>
-            </button>
-            ${allowed('pos') ? `<button class="btn btn-primary" id="new-sale-btn">${icon('plus')}<span class="hide-mobile">Nouvelle vente</span><span class="only-mobile">Vendre</span></button>` : ''}
+            </button>` : ''}
+            ${allowed('pos') ? `<button class="btn btn-primary" id="new-sale-btn">${icon('plus')}<span class="hide-mobile">${simple ? 'Vendre' : activity === 'pressing' ? 'Paiement / caisse' : 'Nouvelle vente'}</span><span class="only-mobile">${activity === 'pressing' && !simple ? 'Caisse' : 'Vendre'}</span></button>` : ''}
           </div>
         </header>
         <main class="content" id="view-root"></main>
       </div>
 
       <nav class="mobile-nav">
-        ${MOBILE_TABS.filter((k) => allowed(k)).slice(0, 5).map((k) => {
-          const v = VIEWS[k];
+        ${mobileTabs().filter((k) => allowed(k)).slice(0, 5).map((k) => {
+          const v = viewFor(k);
           return `<button data-view="${k}">
             ${icon(v.icon)}<span>${esc(v.short)}</span>
             ${k === 'notifications' ? '<span class="badge-count" data-notif-badge hidden>0</span>' : ''}
           </button>`;
         }).join('')}
-        ${!MOBILE_TABS.some((k) => allowed(k)) ? views.slice(0, 4).map(([k, v]) =>
+        ${!mobileTabs().some((k) => allowed(k)) ? views.slice(0, 4).map(([k, v]) =>
           `<button data-view="${k}">${icon(v.icon)}<span>${esc(v.short)}</span></button>`).join('') : ''}
-        <button data-sheet="1">
-          ${icon('menu')}<span>Plus</span>
-        </button>
+        ${!simple ? `<button data-sheet="1">${icon('menu')}<span>Plus</span></button>` : ''}
       </nav>
     </div>`;
 
@@ -296,10 +385,11 @@ export function renderShell() {
   });
   app.querySelector('#new-sale-btn')?.addEventListener('click', () => navigate('pos', { focus: true }));
   app.querySelector('#store-btn')?.addEventListener('click', openStoreSwitcher);
+  app.querySelector('#activity-btn')?.addEventListener('click', openActivitySwitcher);
   app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
   /* Le bandeau « Caisse en direct » reste visible sur tous les écrans. */
   app.querySelector('#live-pill')?.addEventListener('click', () => navigate('live'));
-  app.querySelector('#user-chip')?.addEventListener('click', () => navigate('settings'));
+  app.querySelector('#user-chip')?.addEventListener('click', () => navigate(isSupport ? 'developer' : 'settings'));
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
 
   const themeBtn = app.querySelector('#theme-btn');
@@ -311,13 +401,37 @@ export function renderShell() {
     storage.set('gestistock.theme', next);
   });
 
-  startLive();
+  if (!isSupport) startLive();
+  else stopLive();
+  renderNetBanner();
   navigate(nav.current);
 }
 
 export function currentStoreName() {
   return state.stores.find((st) => st.id === state.store)?.name
     || state.settings.businessName || 'Ma boutique';
+}
+
+function openActivitySwitcher() {
+  if (state.user?.role !== 'owner' || !state.store) return;
+  const selected = currentActivity();
+  const m = openModal({
+    title: 'Changer d’activité',
+    body: `<p class="help" style="margin-bottom:12px">L’interface change pour cette boutique. Vos ventes et produits restent enregistrés.</p><fieldset class="activity-fieldset"><legend>Quelle activité souhaitez-vous faire ?</legend><div class="activity-options">${ACTIVITY_IDS.map((id) => { const item = ACTIVITIES[id]; return `<label class="activity-option"><input type="radio" name="switch-activity" value="${id}" ${selected === id ? 'checked' : ''} /><span class="activity-icon" aria-hidden="true">${item.icon}</span><span><strong>${esc(item.label)}</strong><small>${esc(item.description)}</small></span></label>`; }).join('')}</div></fieldset>`,
+    footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="activity-save">Changer</button>',
+  });
+  m.overlay.querySelector('#activity-save').addEventListener('click', async () => {
+    const value = m.overlay.querySelector('[name="switch-activity"]:checked')?.value;
+    if (!value || value === selected) { m.close(); return; }
+    const button = m.overlay.querySelector('#activity-save'); button.disabled = true;
+    try {
+      const updated = await api.put(`/api/stores/${encodeURIComponent(state.store)}`, { activity: value });
+      state.stores = state.stores.map((store) => store.id === state.store ? { ...store, activity: updated.activity || value } : store);
+      await loadSettings();
+      m.close(); renderShell({ reset: true });
+      toast(`Interface ${ACTIVITIES[value].label} activée`, { type: 'success' });
+    } catch (err) { m.setError(err.message); button.disabled = false; }
+  });
 }
 
 /* Changement de boutique */
@@ -346,7 +460,7 @@ export async function openStoreSwitcher() {
     try {
       await switchStore(id);
       document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
-      renderShell();
+      renderShell({ reset: true });
       toast(`Boutique : ${currentStoreName()}`, { type: 'info' });
     } catch (err) { toast(err.message, { type: 'danger' }); }
   }));
@@ -355,7 +469,7 @@ export async function openStoreSwitcher() {
 /* Menu complet sur téléphone */
 function openMenuSheet() {
   const views = visibleViews();
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier' }[state.user.role] || state.user.role;
+  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
   const m = openModal({
     title: 'Tous les écrans',
     body: `
@@ -390,7 +504,7 @@ function openMenuSheet() {
     try {
       await switchStore(id);
       document.getElementById('app').innerHTML = '<div class="center"><div class="spinner"></div></div>';
-      renderShell();
+      renderShell({ reset: true });
       toast(`Boutique : ${currentStoreName()}`, { type: 'info' });
     } catch (err) { toast(err.message, { type: 'danger' }); }
   });
@@ -398,10 +512,14 @@ function openMenuSheet() {
     m.close();
     navigate(b.dataset.go);
   }));
-  m.overlay.querySelector('[data-logout]').addEventListener('click', () => {
+  m.overlay.querySelector('[data-logout]').addEventListener('click', async () => {
     m.close();
+    if (state.user?.role === 'developer') {
+      try { await api.post('/api/auth/logout'); } catch { /* session déjà expirée */ }
+    }
     setToken('');
     state.user = null;
+    stopLive();
     location.reload();
   });
 }
@@ -417,43 +535,60 @@ function applyTheme(theme) {
 /*  Navigation                                                         */
 /* ------------------------------------------------------------------ */
 export function navigate(key, params = {}) {
-  if (!VIEWS[key] || !allowed(key)) {
-    key = visibleViews()[0]?.[0] || 'settings';
-  }
+  if (!VIEWS[key] || !allowed(key)) key = defaultView();
   nav.current = key;
-  const view = VIEWS[key];
+  const view = viewFor(key);
   nav.els.title.textContent = view.label;
   nav.els.sub.textContent = key === 'dashboard' ? todayLabel() : subtitleFor(key);
 
   app.querySelectorAll('.nav-item, .mobile-nav button').forEach((b) => {
-    b.classList.toggle('active', b.dataset.view === key);
+    const active = b.dataset.view === key;
+    b.classList.toggle('active', active);
+    if (active) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   });
 
   if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
   if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
-  nav.els.root.innerHTML = '<div class="center"><div class="spinner"></div></div>';
+  const previousRoot = nav.els.root;
+  const root = document.createElement('main');
+  root.id = 'view-root';
+  root.className = 'content';
+  root.innerHTML = '<div class="center"><div class="spinner"></div></div>';
+  root.dataset.view = key;
+  if (previousRoot?.parentNode) previousRoot.replaceWith(root);
+  else app.querySelector('.main')?.appendChild(root);
+  nav.els.root = root;
 
   const api2 = {
     params,
     navigate,
     refreshShell: () => refreshBadges(),
+    refreshActivity: (options = {}) => renderShell(options),
     user: state.user,
-    setTimer: (fn, ms) => { nav.timer = setInterval(fn, ms); },
-    setCleanup: (fn) => { nav.cleanup = fn; },
+    setTimer: (fn, ms) => { if (nav.els.root === root) nav.timer = setInterval(fn, ms); },
+    setCleanup: (fn) => { if (nav.els.root === root) nav.cleanup = fn; },
     go: (key) => navigate(key),
-    setSub: (txt) => { nav.els.sub.textContent = txt; },
-    setTitle: (txt) => { nav.els.title.textContent = txt; },
+    setSub: (txt) => { if (nav.els.root === root) nav.els.sub.textContent = txt; },
+    setTitle: (txt) => { if (nav.els.root === root) nav.els.title.textContent = txt; },
+  };
+  const showError = (err) => {
+    if (nav.els.root !== root) return;
+    console.error(err);
+    root.innerHTML = `<div class="card card-pad"><div class="insight danger">Erreur d'affichage : ${esc(err.message)}</div></div>`;
   };
   try {
-    view.render(nav.els.root, api2);
-  } catch (err) {
-    console.error(err);
-    nav.els.root.innerHTML = `<div class="card card-pad"><div class="insight danger">Erreur d'affichage : ${esc(err.message)}</div></div>`;
-  }
+    Promise.resolve(view.render(root, api2)).catch(showError);
+  } catch (err) { showError(err); }
   window.scrollTo({ top: 0 });
 }
 
 function subtitleFor(key) {
+  if (isSimpleShop(state)) return ({ 'shop-home': 'Choisissez ce que vous voulez faire', pos: 'Touchez un produit, puis appuyez sur Vendre', products: 'Prix et quantités, en un regard', sales: 'Les ventes de votre boutique', settings: 'Votre code et votre compte', notifications: 'Vos messages' })[key] || todayLabel();
+  if (currentActivity() === 'pressing') return ({ pressing: 'À laver, en lavage, prêt et remis', products: 'Vos services et leurs prix', clients: 'Les clients de votre pressing', pos: 'Encaisser un service' })[key] || subtitleGeneric(key);
+  return subtitleGeneric(key);
+}
+
+function subtitleGeneric(key) {
   switch (key) {
     case 'pos': return 'Encaissez et le stock se met à jour automatiquement';
     case 'live': return 'Les ventes du jour, à la seconde, où que vous soyez';
@@ -467,6 +602,8 @@ function subtitleFor(key) {
     case 'reports': return 'Recettes, marges et performances';
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
     case 'security': return 'Journal des modifications et protection du logiciel';
+    case 'developer': return 'Code source et diagnostic technique en lecture seule';
+    case 'support-instance': return 'Données du commerce autorisées, en lecture seule';
     case 'settings': return 'Boutique, équipe et alertes';
     default: return todayLabel();
   }
@@ -505,6 +642,7 @@ function stopLive() {
 }
 
 async function refreshBadges() {
+  if (state.user?.role === 'developer') return;
   const badges = app.querySelectorAll('[data-notif-badge]');
   if (!badges.length) return;
   try {
@@ -520,13 +658,21 @@ async function refreshBadges() {
 
 export { refreshBadges };
 
+async function revalidateSupport() {
+  if (state.user?.role !== 'developer') return;
+  try { await api.get('/api/auth/me'); } catch { /* 401 : le gestionnaire global ferme la session */ }
+}
+
 /* Rafraîchissement périodique léger (filet de sécurité si SSE coupé) */
 setInterval(() => {
   if (state.user) refreshBadges();
 }, 60000);
+setInterval(revalidateSupport, 15000);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state.user) refreshBadges();
+  if (document.visibilityState !== 'visible' || !state.user) return;
+  if (state.user.role === 'developer') revalidateSupport();
+  else refreshBadges();
 });
 
-boot();
+if (!window.__GESTISTOCK_DEMO__) boot();

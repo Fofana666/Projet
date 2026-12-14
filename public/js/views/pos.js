@@ -4,6 +4,7 @@ import {
   icon, money, num, esc, toast, openModal, confirmDialog, emptyState,
   statePill, initials, downloadText, debounce,
 } from '../ui.js';
+import { activityOf, isSimpleShop } from '../activities.js';
 
 export async function renderPos(root, ctx) {
   let products = [];
@@ -19,6 +20,9 @@ export async function renderPos(root, ctx) {
   let activeCategory = '';
   let busy = false;
   let lastReceipt = null;
+  let showAdvanced = false;
+  const simple = isSimpleShop(state);
+  const pressing = activityOf(state.settings, state.stores, state.store) === 'pressing';
 
   const cur = () => state.settings.currency || 'FCFA';
 
@@ -26,6 +30,7 @@ export async function renderPos(root, ctx) {
 
   try {
     [products, clients] = await Promise.all([loadProducts(), loadClients()]);
+    if (pressing) products = products.filter((product) => product.kind === 'service');
     try {
       const ly = await api.get('/api/loyalty');
       loyaltyCfg = { enabled: !!ly.enabled, pointValue: Number(ly.pointValue || 5), minRedeem: Number(ly.minRedeem || 20), pointPerAmount: Number(ly.pointPerAmount || 1000) };
@@ -35,33 +40,31 @@ export async function renderPos(root, ctx) {
     return;
   }
 
-  const categories = state.categories.length
-    ? state.categories
-    : [...new Set(products.map((p) => p.categoryId))].filter(Boolean).map((id) => ({ id, name: 'Autres' }));
-  if (!state.categories.length) {
+  if (!root.isConnected) return;
+  if (!state.categories.length && !pressing) {
     try { state.categories = await api.get('/api/categories'); } catch { /* ignore */ }
   }
 
   root.innerHTML = `
-    <div class="pos">
+    <div class="pos ${simple ? 'simple-pos' : ''} ${pressing ? 'pressing-pos' : ''}">
       <div class="stack">
         <div class="card card-pad" style="padding:12px 14px">
           <div class="row" style="gap:9px">
             <div class="search-wrap" style="flex:1">
               ${icon('search')}
-              <input class="input" id="pos-search" placeholder="Rechercher un produit, code-barres…" autocomplete="off" />
+              <input class="input" id="pos-search" aria-label="${simple ? 'Chercher un produit' : pressing ? 'Chercher un service' : 'Rechercher un produit'}" placeholder="${simple ? 'Chercher un produit' : pressing ? 'Chercher un service' : 'Rechercher un produit, code-barres…'}" autocomplete="off" />
             </div>
-            <button class="btn btn-icon" id="scan-btn" title="Saisir un code-barres">${icon('barcode')}</button>
-            <button class="btn btn-icon" id="refresh-btn" title="Actualiser les stocks">${icon('refresh')}</button>
+            ${!simple && !pressing ? `<button class="btn btn-icon" id="scan-btn" title="Saisir un code-barres">${icon('barcode')}</button>` : ''}
+            <button class="btn btn-icon" id="refresh-btn" title="Actualiser" aria-label="Actualiser">${icon('refresh')}</button>
           </div>
-          <div class="row" style="gap:6px;margin-top:10px;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px">
+          ${!pressing ? `<div class="row" style="gap:6px;margin-top:10px;overflow-x:auto;flex-wrap:nowrap;padding-bottom:2px">
             <button class="pill ${!activeCategory ? 'pill-success' : ''}" data-cat="" style="cursor:pointer;border:0">Tous</button>
             ${state.categories.map((c) => `<button class="pill ${activeCategory === c.id ? 'pill-success' : ''}" data-cat="${esc(c.id)}" style="cursor:pointer;border:0">${esc(c.name)}</button>`).join('')}
-            <button class="pill ${activeCategory === '__low' ? 'pill-danger' : ''}" data-cat="__low" style="cursor:pointer;border:0">Stock bas</button>
-          </div>
+            ${!simple ? `<button class="pill ${activeCategory === '__low' ? 'pill-danger' : ''}" data-cat="__low" style="cursor:pointer;border:0">Stock bas</button>` : ''}
+          </div>` : ''}
         </div>
 
-        <div id="mine-strip" class="card card-pad" style="padding:10px 14px">
+        ${!simple ? `<div id="mine-strip" class="card card-pad" style="padding:10px 14px">
           <div class="row" style="gap:10px;flex-wrap:wrap;align-items:center">
             <span class="small muted">${icon('bill')} Mes ventes aujourd’hui</span>
             <strong id="mine-count">—</strong>
@@ -69,22 +72,23 @@ export async function renderPos(root, ctx) {
             <div class="spacer"></div>
             <button class="btn btn-sm btn-ghost" id="mine-detail">Voir le détail</button>
           </div>
-        </div>
+        </div>` : ''}
 
         <div id="product-area"></div>
       </div>
 
       <div class="cart" id="cart">
         <div class="cart-head">
-          <strong style="font-size:.95rem">Panier</strong>
+          <strong style="font-size:.95rem">${simple ? 'Mon panier' : 'Panier'}</strong>
           <span class="pill" id="cart-count">0 article</span>
           <div class="spacer"></div>
-          <button class="btn btn-ghost btn-sm" id="clear-cart" title="Vider le panier">${icon('trash')}</button>
+          <button class="btn btn-ghost btn-sm" id="clear-cart" title="Vider le panier" aria-label="Vider le panier">${icon('trash')}${simple ? ' Vider' : ''}</button>
         </div>
         <div class="cart-items" id="cart-items"></div>
         <div class="cart-totals" id="cart-totals"></div>
         <div class="cart-foot" id="cart-foot"></div>
       </div>
+      ${simple ? `<button class="btn btn-primary simple-cart-jump" id="simple-cart-jump" type="button">🛒 Voir mon panier <span id="simple-cart-jump-count">0</span></button>` : ''}
     </div>`;
 
   /* Mes ventes du jour : le caissier ou le gérant garde son propre compte. */
@@ -125,7 +129,7 @@ export async function renderPos(root, ctx) {
     } catch (err) { toast(err.message, { type: 'danger' }); }
   }
 
-  refreshMine();
+  if (!simple) refreshMine();
 
   const searchInput = root.querySelector('#pos-search');
   const productArea = root.querySelector('#product-area');
@@ -149,13 +153,14 @@ export async function renderPos(root, ctx) {
         return p.categoryId === activeCategory;
       })
       .sort((a, b) => {
-        const rank = (p) => (p.state === 'out' ? 2 : p.stock <= 3 ? 1 : 0);
+        const rank = (p) => (p.kind === 'service' ? 0 : p.state === 'out' ? 2 : p.stock <= 3 ? 1 : 0);
         return rank(a) - rank(b) || a.name.localeCompare(b.name, 'fr');
       });
   }
 
   function emojiFor(p) {
     const n = p.name.toLowerCase();
+    if (pressing) return '🧺';
     if (/riz|sucre|huile|lait|pâtes|spaghetti|pain|thon|farine/.test(n)) return '🍚';
     if (/coca|eau|jus|bière|boisson|soda/.test(n)) return '🥤';
     if (/savon|dentifrice|papier|détergent|hygiène|omo/.test(n)) return '🧼';
@@ -166,13 +171,13 @@ export async function renderPos(root, ctx) {
   function renderProducts() {
     const list = filteredProducts();
     if (!list.length) {
-      productArea.innerHTML = `<div class="card">${emptyState('🔍', 'Aucun produit trouvé',
-    search ? 'Essayez un autre mot-clé.' : 'Ajoutez des produits dans Produits & stock.')}</div>`;
+      productArea.innerHTML = `<div class="card">${emptyState('🔍', pressing ? 'Aucun service trouvé' : 'Aucun produit trouvé',
+    search ? 'Essayez un autre mot.' : pressing ? 'Ajoutez vos services dans Services & tarifs.' : simple ? 'Demandez au propriétaire d’ajouter des produits.' : 'Ajoutez des produits dans Produits & stock.')}</div>`;
       return;
     }
     productArea.innerHTML = `<div class="product-grid">
       ${list.map((p) => `
-        <button class="product-tile ${p.state === 'out' ? 'out' : ''}" data-pid="${esc(p.id)}">
+        <button class="product-tile ${p.state === 'out' ? 'out' : ''}" data-pid="${esc(p.id)}" aria-label="${esc(p.name)}, ${esc(money(p.price))}">
           <div class="row" style="gap:6px">
             ${p.image
     ? `<img src="${esc(p.image)}" alt="" style="width:34px;height:34px;border-radius:8px;object-fit:cover;border:1px solid var(--border)" />`
@@ -181,7 +186,7 @@ export async function renderPos(root, ctx) {
           </div>
           <div class="pname">${esc(p.name)}</div>
           <div class="pprice">${money(p.price)}</div>
-          <div class="pstock">${p.state === 'ok' ? `Stock : ${num(p.stock)} ${esc(p.unit || '')}` : `${num(p.stock)} en stock`}</div>
+          <div class="pstock">${p.kind === 'service' ? 'Service' : simple ? (p.state === 'out' ? 'Plus rien' : p.state === 'low' ? `Il reste ${num(p.stock)}` : '') : p.state === 'ok' ? `Stock : ${num(p.stock)} ${esc(p.unit || '')}` : `${num(p.stock)} en stock`}</div>
         </button>`).join('')}
     </div>`;
     productArea.querySelectorAll('[data-pid]').forEach((btn) => {
@@ -196,7 +201,7 @@ export async function renderPos(root, ctx) {
     const line = cart.get(productId);
     const allowNegative = state.settings.allowNegativeStock;
     const nextQty = (line?.qty || 0) + qty;
-    if (!allowNegative && nextQty > Number(product.stock || 0)) {
+    if (product.kind !== 'service' && !allowNegative && nextQty > Number(product.stock || 0)) {
       toast(`Stock insuffisant : ${product.stock} ${product.unit || ''} disponible(s)`, { type: 'warning' });
       return;
     }
@@ -213,7 +218,7 @@ export async function renderPos(root, ctx) {
     const product = line.product;
     const max = Number(product.stock || 0);
     const allowNegative = state.settings.allowNegativeStock;
-    if (!allowNegative && qty > max) {
+    if (product.kind !== 'service' && !allowNegative && qty > max) {
       /* Ne jamais contourner le stock : un employé ne peut pas vendre plus que le stock connu.
          Seul le propriétaire peut forcer (code demandé), et l'écart devient une alerte. */
       if (isOwner()) {
@@ -263,27 +268,29 @@ export async function renderPos(root, ctx) {
 
   function renderCart() {
     if (cart.size === 0) {
-      cartItems.innerHTML = `<div class="empty"><span class="ico">🛒</span>Panier vide<br/><span class="small">Appuyez sur un produit</span></div>`;
+      cartItems.innerHTML = `<div class="empty"><span class="ico">🛒</span>Panier vide<br/><span class="small">${simple ? 'Touchez un produit' : 'Appuyez sur un produit'}</span></div>`;
     } else {
       cartItems.innerHTML = [...cart.values()].map((line) => `
         <div class="cart-line">
           <div class="name truncate">${esc(line.product.name)}</div>
           <div class="price">${money(line.price)} × ${line.qty}</div>
           <div class="qty-ctrl">
-            <button data-dec="${esc(line.product.id)}">−</button>
+            <button data-dec="${esc(line.product.id)}" aria-label="Retirer un ${esc(line.product.name)}">−</button>
             <span class="q">${line.qty}</span>
-            <button data-inc="${esc(line.product.id)}">+</button>
+            <button data-inc="${esc(line.product.id)}" aria-label="Ajouter un ${esc(line.product.name)}">+</button>
           </div>
           <div class="lt">${money(line.qty * line.price)}</div>
         </div>`).join('');
     }
     const count = [...cart.values()].reduce((s, l) => s + l.qty, 0);
     cartCount.textContent = `${count} article${count > 1 ? 's' : ''}`;
+    const jumpCount = root.querySelector('#simple-cart-jump-count');
+    if (jumpCount) jumpCount.textContent = String(count);
 
     const t = totals();
     const taxRate = Number(state.settings.taxRate || 0);
     cartTotals.innerHTML = `
-      <div class="total-line"><span>Sous-total</span><span>${money(t.subtotal)}</span></div>
+      ${!simple ? `<div class="total-line"><span>Sous-total</span><span>${money(t.subtotal)}</span></div>` : ''}
       ${t.discount > 0 ? `<div class="total-line" style="color:var(--red-500)"><span>Remise</span><span>− ${money(t.discount)}</span></div>` : ''}
       ${taxRate > 0 ? `<div class="total-line"><span>TVA (${taxRate}%)</span><span>${money(t.tax)}</span></div>` : ''}
       ${t.loyaltyValue > 0 ? `<div class="total-line" style="color:var(--brand-600)"><span>⭐ Points fidélité</span><span>− ${money(t.loyaltyValue)}</span></div>` : ''}
@@ -294,6 +301,7 @@ export async function renderPos(root, ctx) {
 
   function renderFoot(t) {
     const disabled = cart.size === 0;
+    if (simple) return renderSimpleFoot(t, disabled);
     const methods = [
       ['espèces', '💵 Espèces'],
       ['mobile money', '📱 Mobile Money'],
@@ -374,6 +382,39 @@ export async function renderPos(root, ctx) {
       }
       selectedClientId = e.target.value;
       redeemPoints = 0;
+      renderCart();
+    });
+  }
+
+  function renderSimpleFoot(t, disabled) {
+    const methods = [['espèces', '💵 Espèces'], ['mobile money', '📱 Mobile Money']];
+    if (showAdvanced) methods.push(['carte', '💳 Carte'], ['crédit', '📝 Crédit']);
+    cartFoot.innerHTML = `<div class="simple-pay-label">Comment le client paie ?</div>
+      <div class="simple-payment">${methods.map(([value, label]) => `<button data-pay="${value}" class="${paymentMethod === value ? 'active' : ''}" aria-pressed="${paymentMethod === value}">${label}</button>`).join('')}</div>
+      <button class="btn btn-ghost simple-more" id="simple-more" aria-expanded="${showAdvanced}">${showAdvanced ? 'Moins d’options' : 'Autres paiements / remise'}</button>
+      ${showAdvanced ? `<div class="simple-extra"><button class="btn" id="discount-btn">🏷️ Remise</button><button class="btn" id="client-btn">👤 Client</button>${loyaltyCfg?.enabled && selectedClientId ? '<button class="btn" id="loyalty-btn">⭐ Points</button>' : ''}</div>` : ''}
+      ${paymentMethod === 'crédit' || (showAdvanced && (selectedClientId || paidInput !== '')) || (paidInput !== '' && Number(paidInput) < t.total) ? `<div class="field"><label for="client-select">Client (pour le crédit)</label><select class="select" id="client-select"><option value="">— Choisir un client —</option>${clients.map((client) => `<option value="${esc(client.id)}" ${selectedClientId === client.id ? 'selected' : ''}>${esc(client.name)}</option>`).join('')}<option value="__new">➕ Nouveau client…</option></select></div>` : ''}
+      ${paymentMethod === 'espèces' || showAdvanced ? `<div class="simple-cash"><label for="paid-input">Argent reçu <small>(si le client donne plus)</small></label><input class="input" id="paid-input" inputmode="numeric" placeholder="${t.total}" value="${esc(paidInput)}" /><div>À rendre : <strong id="change-box">${money(Math.max(0, (paidInput === '' ? (paymentMethod === 'crédit' ? 0 : t.total) : Number(paidInput)) - t.total))}</strong></div></div>` : ''}
+      <button class="btn btn-primary btn-lg btn-block" id="checkout-btn" ${disabled ? 'disabled' : ''}>${icon('check')} Vendre ${money(t.total)}</button>`;
+    cartFoot.querySelectorAll('[data-pay]').forEach((button) => button.addEventListener('click', () => {
+      paymentMethod = button.dataset.pay; if (paymentMethod === 'mobile money' || paymentMethod === 'carte') paidInput = ''; renderCart();
+    }));
+    cartFoot.querySelector('#simple-more')?.addEventListener('click', () => { showAdvanced = !showAdvanced; if (!showAdvanced && !['espèces', 'mobile money'].includes(paymentMethod)) paymentMethod = 'espèces'; renderCart(); });
+    cartFoot.querySelector('#discount-btn')?.addEventListener('click', openDiscount);
+    cartFoot.querySelector('#client-btn')?.addEventListener('click', openClientPick);
+    cartFoot.querySelector('#loyalty-btn')?.addEventListener('click', useLoyaltyPoints);
+    cartFoot.querySelector('#checkout-btn')?.addEventListener('click', checkout);
+    const paidEl = cartFoot.querySelector('#paid-input');
+    paidEl?.addEventListener('input', (event) => {
+      paidInput = event.target.value.replace(/[^0-9]/g, '');
+      const amount = Math.max(0, (Number(paidInput) || 0) - totals().total);
+      const box = cartFoot.querySelector('#change-box'); if (box) box.textContent = money(amount);
+      const client = cartFoot.querySelector('#client-select');
+      if (!client && paidInput !== '' && Number(paidInput) < totals().total) { const caret = paidEl.selectionStart; renderCart(); const replacement = cartFoot.querySelector('#paid-input'); replacement?.focus(); if (caret != null && replacement) replacement.setSelectionRange(caret, caret); }
+    });
+    cartFoot.querySelector('#client-select')?.addEventListener('change', async (event) => {
+      if (event.target.value === '__new') { const created = await quickCreateClient(); if (created) { clients = await loadClients(); selectedClientId = created.id; } }
+      else selectedClientId = event.target.value;
       renderCart();
     });
   }
@@ -515,6 +556,7 @@ export async function renderPos(root, ctx) {
       discount: t.discount,
       paymentMethod: isCredit ? 'crédit' : paymentMethod,
       paid: Math.min(paid, t.total),
+      cashReceived: paymentMethod === 'espèces' && paidInput !== '' ? paid : undefined,
       clientId: selectedClientId,
       clientName: clients.find((c) => c.id === selectedClientId)?.name || '',
       cashierName: state.user?.name || '',
@@ -536,6 +578,7 @@ export async function renderPos(root, ctx) {
         selectedClientId = '';
         redeemPoints = 0;
         paymentMethod = 'espèces';
+        showAdvanced = false;
         renderProducts();
         renderCart();
         showReceipt({ sale: localSale, offlineSale: true });
@@ -551,17 +594,20 @@ export async function renderPos(root, ctx) {
       selectedClientId = '';
       redeemPoints = 0;
       paymentMethod = 'espèces';
+      showAdvanced = false;
       products = await loadProducts();
+      if (pressing) products = products.filter((product) => product.kind === 'service');
       clients = await loadClients();
       renderProducts();
       renderCart();
       showReceipt(res);
-      refreshMine();
+      if (!simple) refreshMine();
       toast(`Vente ${res.sale.number} enregistrée — ${money(res.sale.total)}`, { type: 'success' });
     } catch (err) {
       toast(err.message, { type: 'danger', title: 'Vente non enregistrée' });
       if (err.status === 409) {
         products = await loadProducts();
+        if (pressing) products = products.filter((product) => product.kind === 'service');
         renderProducts();
       }
     } finally {
@@ -585,7 +631,7 @@ export async function renderPos(root, ctx) {
     };
     const offlineReceipt = !!res.offlineSale;
     const m = openModal({
-      title: `Reçu ${s.number}`,
+      title: simple ? `Vente enregistrée · ${s.number}` : `Reçu ${s.number}`,
       body: `
         <div id="print-area" class="receipt">
           <div class="r-head">
@@ -616,8 +662,8 @@ export async function renderPos(root, ctx) {
       wide: false,
       footer: `
         <button class="btn" data-close>Fermer</button>
-        <button class="btn" id="wa-receipt" title="Envoyer au propriétaire">💬</button>
-        <button class="btn" id="dl-receipt">${icon('download')}</button>
+        ${!simple ? `<button class="btn" id="wa-receipt" title="Envoyer au propriétaire">💬</button>
+        <button class="btn" id="dl-receipt">${icon('download')}</button>` : ''}
         ${state.settings.thermalEnabled ? `<button class="btn" id="thermal-receipt">${icon('print')} Ticket ${state.settings.thermalWidth || '58'} mm</button>` : ''}
         <button class="btn btn-primary" id="print-receipt">${icon('print')} Imprimer</button>`,
     });
@@ -692,16 +738,18 @@ export async function renderPos(root, ctx) {
     }
   });
 
-  root.querySelector('#scan-btn').addEventListener('click', () => {
+  root.querySelector('#scan-btn')?.addEventListener('click', () => {
     searchInput.focus();
     searchInput.select();
   });
   root.querySelector('#refresh-btn').addEventListener('click', async () => {
     products = await loadProducts();
+    if (pressing) products = products.filter((product) => product.kind === 'service');
     renderProducts();
     renderCart();
-    toast('Stocks actualisés', { type: 'info' });
+    toast(pressing ? 'Services actualisés' : 'Stocks actualisés', { type: 'info' });
   });
+  root.querySelector('#simple-cart-jump')?.addEventListener('click', () => root.querySelector('#cart')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   root.querySelector('#clear-cart').addEventListener('click', () => {
     if (cart.size === 0) return;
     cart.clear();
@@ -738,6 +786,7 @@ export async function renderPos(root, ctx) {
       window.__gsPosTimer = setTimeout(async () => {
         if (!document.body.contains(root)) return;
         products = await loadProducts();
+        if (pressing) products = products.filter((product) => product.kind === 'service');
         renderProducts();
       }, 1800);
     }

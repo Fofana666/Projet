@@ -84,11 +84,43 @@ réordonner une ligne **casse la chaîne**.
 ## 5. Données et sauvegardes
 
 - **Export complet** (Sécurité → Règles → Exporter) : sans aucun secret (ni hachage, ni jeton,
-  ni clé) — un fichier égaré ne compromet rien.
+  ni clé), mais il peut contenir des données commerciales ou personnelles à protéger. Cet export
+  n'est pas une sauvegarde restaurable et l'interface ne propose pas d'import.
 - **Sauvegarde automatique** : réglez le nombre d'heures (24 = une copie par jour).
+  Les copies restent sur le même disque ; conservez aussi une copie complète hors de l'hébergeur.
 - **Rappel** après 7 jours sans sauvegarde (notification dans l'application).
-- **Restauration** : code du propriétaire obligatoire, action tracée.
+- **Restauration** : code du propriétaire obligatoire, action tracée ; le fichier doit se trouver
+  dans le dossier de sauvegardes du service.
 - Les codes PIN sont hachés en **scrypt** ; les sessions signées en **HMAC-SHA256**.
+
+---
+
+## 5 bis. Accès développeur temporaire (support)
+
+L’écran **Espace développeur** est visible au propriétaire et, après invitation, au développeur.
+Il donne accès au dépôt source et à un diagnostic technique **en lecture seule** : version,
+stockage, état des sauvegardes, intégrité du journal et compteurs d’erreurs. Le diagnostic seul ne
+donne accès ni aux ventes, ni aux clients, ni aux paramètres sensibles, ni à la modification du
+commerce. Le lien source et les informations publiques (version, environnement d’exécution) sont
+également disponibles sur l’écran de connexion, sans invitation ; le diagnostic détaillé de
+l’instance reste protégé par le code du propriétaire.
+
+1. Le propriétaire ouvre **Espace développeur → Créer un code d’accès** et confirme avec son PIN.
+2. Choisissez **Diagnostic technique uniquement** (par défaut) ou **Instance : consulter les données
+   du commerce** si le problème le nécessite. Cette seconde option autorise uniquement la lecture
+   des produits, ventes et clients ; aucune modification ni aucun secret n’est accessible. Le code
+   est affiché une seule fois : il est valable **24 h**, utilisable **une fois**, puis ouvre une session
+   de **15, 30, 60 ou 120 minutes à partir de son utilisation**. Transmettez-le en privé au développeur.
+3. Le développeur ouvre l’adresse de cette instance et choisit **Accès développeur / support**
+   sur l’écran de connexion, puis saisit le code. Il n’a pas besoin du PIN du client.
+4. Le propriétaire peut révoquer le code ou fermer la session immédiatement depuis le même écran.
+   La création, l’utilisation, la révocation et les consultations du diagnostic ou des données
+   autorisées sont tracées dans le journal. Il n’existe aucun compte développeur permanent ni code
+   maître intégré.
+
+Le lien source par défaut est le dépôt du projet. Un hébergeur peut le remplacer avec
+`GESTISTOCK_SOURCE_URL` (URL HTTPS sans identifiants). Si le dépôt est privé, le développeur doit
+également disposer d’un accès GitHub autorisé ; le code support ne donne pas cet accès.
 
 ---
 

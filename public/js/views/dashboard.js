@@ -3,17 +3,21 @@ import {
   icon, money, moneyShort, num, fmtTime, timeAgo, esc, toast,
   emptyState, statePill, openModal, initials,
 } from '../ui.js';
+import { activityOf } from '../activities.js';
 
 export async function renderDashboard(root, ctx) {
   let data;
   let feed = [];
   let storeStats = [];
+  let orders = [];
+  const pressing = activityOf(state.settings, state.stores, state.store) === 'pressing';
   try {
     [data] = await Promise.all([api.get('/api/stats/dashboard')]);
     try {
       const n = await api.get('/api/notifications?limit=25');
       feed = n.items;
     } catch { feed = []; }
+    if (pressing) { try { orders = await api.get('/api/pressing-orders'); } catch { orders = []; } }
     if (state.user.role === 'owner') {
       try {
         const st = await api.get('/api/stores');
@@ -24,7 +28,9 @@ export async function renderDashboard(root, ctx) {
     root.innerHTML = `<div class="card card-pad"><div class="insight danger">${esc(err.message)}</div></div>`;
     return;
   }
+  if (!root.isConnected) return;
   const isOwner = state.user.role === 'owner';
+  const boutique = activityOf(state.settings, state.stores, state.store) === 'boutique';
   const cur = state.settings.currency || 'FCFA';
   window.__gsCurrency = cur;
 
@@ -37,6 +43,7 @@ export async function renderDashboard(root, ctx) {
   root.innerHTML = `
     <div class="stack">
       ${isOwner ? ownerHero(data, diffPct) : cashierHero(data)}
+      ${isOwner && boutique ? `<div class="shop-actions dashboard-actions"><button class="shop-action primary" data-goto="pos"><span aria-hidden="true">🛒</span><strong>Vendre</strong><small>Ouvrir la caisse</small></button><button class="shop-action" data-goto="products"><span aria-hidden="true">📦</span><strong>Mes produits</strong><small>Prix et stock</small></button><button class="shop-action" data-goto="sales"><span aria-hidden="true">🧾</span><strong>Ventes</strong><small>Voir les reçus</small></button></div>` : ''}
 
       <div class="stats-grid">
         <div class="stat">
@@ -58,10 +65,10 @@ export async function renderDashboard(root, ctx) {
           ${data.today.collected !== undefined ? `<div class="stat-hint" style="color:var(--brand-600)">${money(data.today.collected)} réellement encaissés</div>` : ''}
         </div>
         <div class="stat">
-          <div class="stat-icon">📦</div>
-          <div class="stat-label">Valeur du stock</div>
-          <div class="stat-value sm">${money(data.stock.value)}</div>
-          <div class="stat-hint">${num(data.stock.products)} produits · ${num(data.stock.units)} unités</div>
+          <div class="stat-icon">${pressing ? '🧺' : '📦'}</div>
+          <div class="stat-label">${pressing ? 'Commandes en cours' : 'Valeur du stock'}</div>
+          <div class="stat-value sm">${pressing ? num(orders.filter((order) => order.status !== 'delivered').length) : money(data.stock.value)}</div>
+          <div class="stat-hint">${pressing ? `${num(orders.filter((order) => order.status === 'ready').length)} prête(s) à retirer` : `${num(data.stock.products)} produits · ${num(data.stock.units)} unités`}</div>
         </div>
         <div class="stat">
           <div class="stat-icon">📝</div>
@@ -71,7 +78,7 @@ export async function renderDashboard(root, ctx) {
         </div>
       </div>
 
-      ${data.stock.alerts > 0 ? alertsBanner(data.alerts) : ''}
+      ${!pressing && data.stock.alerts > 0 ? alertsBanner(data.alerts) : ''}
 
       <div class="grid-2">
         <div class="card">
@@ -128,6 +135,7 @@ export async function renderDashboard(root, ctx) {
 
       <div class="grid-2">
         <div class="card">
+          ${pressing ? `<div class="card-head"><h3>${icon('box')} Commandes du pressing</h3><div class="spacer"></div><button class="btn btn-sm" data-goto="pressing">Ouvrir</button></div><div class="card-pad stack" style="gap:8px"><div class="insight info"><span class="ii">🧺</span><div>${num(orders.filter((order) => order.status !== 'delivered').length)} commande(s) en cours, dont ${num(orders.filter((order) => order.status === 'ready').length)} prête(s) à retirer.</div></div><button class="btn btn-primary" data-goto="pressing">Voir les commandes</button></div>` : `
           <div class="card-head"><h3>${icon('box')} État du stock</h3><div class="spacer"></div>
             <button class="btn btn-sm" data-goto="products">Gérer</button></div>
           <div class="card-pad stack" style="gap:10px">
@@ -153,7 +161,7 @@ export async function renderDashboard(root, ctx) {
                   </div>`;
   }).join('')}
               </div>` : ''}
-          </div>
+          </div>`}
         </div>
 
         <div class="card">

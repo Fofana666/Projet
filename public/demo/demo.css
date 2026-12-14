@@ -126,3 +126,9 @@ body { padding-bottom: 46px; }
   #demo-banner { display: none; }
   body { padding-bottom: 0; }
 }
+
+.demo-activities { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; margin: 15px 0 4px; }
+.demo-activities button { display: flex; align-items: center; gap: 7px; min-height: 48px; padding: 7px 12px; border: 1px solid #94a3b8; border-radius: 12px; background: #fff; color: #0f172a; font: inherit; cursor: pointer; }
+.demo-activities button span { font-size: 1.2rem; }
+.demo-activities button.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+.demo-activities button:focus-visible { outline: 3px solid #0d9488; outline-offset: 3px; }

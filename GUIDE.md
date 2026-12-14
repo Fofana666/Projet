@@ -20,7 +20,7 @@ Choisissez votre nom sur l'écran d'accueil, puis tapez votre code PIN.
 ```bash
 node server/seed.js --empty
 ```
-Rechargez la page : l'assistant vous demande le nom de la boutique, votre nom, un
+Rechargez la page : l'assistant vous demande l'activité (**Commerçant**, **Boutique** ou **Pressing**), le nom de la boutique, votre nom, un
 code PIN de propriétaire (4 à 8 chiffres) **et votre numéro de téléphone** —
 c'est ce numéro qui recevra les alertes. Choisissez l'indicatif du pays, puis le
 canal : WhatsApp (gratuit, recommandé), SMS, les deux, ou application seule.
@@ -71,7 +71,7 @@ permanent, fenêtre de 24 h, modèle approuvé, dépannage).
 
 ## 3 ter. Plusieurs boutiques
 **Paramètres → Mes boutiques → Nouvelle boutique** : donnez-lui un nom, une adresse
-et un responsable. Ensuite :
+et un responsable, puis choisissez son activité. Ensuite :
 - changez de boutique avec le bouton en haut de l'écran (ou le menu « Plus » sur téléphone) ;
 - chaque boutique a son stock, ses ventes, ses clients et ses alertes ;
 - dans **Équipe**, cochez les boutiques autorisées pour chaque membre ;
@@ -84,7 +84,7 @@ et un responsable. Ensuite :
 permet de retrouver la vente.
 
 ## 4. Premiers pas recommandés
-1. **Paramètres → Ma boutique** : nom, adresse, téléphone, monnaie.
+1. **Paramètres → Ma boutique** : activité, nom, adresse, téléphone, monnaie.
 2. **Produits & stock → Nouveau produit** : nom, prix de vente, prix d'achat, stock
    initial, seuil d'alerte (le nombre en dessous duquel vous voulez être prévenu).
 3. **Paramètres → Équipe & accès → Ajouter** : créez le compte du caissier.
@@ -231,7 +231,19 @@ liste de ce qu'il reste à faire.
 La note doit atteindre **100 / 100** (le point HTTPS dépend de l'hébergement).
 Détail complet : [SECURITE.md](SECURITE.md).
 
-## 11 ter. Si un téléphone est perdu
+## 11 ter. Autoriser le développeur en cas de problème
+
+1. Le propriétaire ouvre **Espace développeur** (ou **Paramètres → Espace développeur**).
+2. Choisissez la durée, puis **Créer un code d’accès** et confirmez avec votre PIN propriétaire.
+3. Transmettez le code en privé au développeur : il est valable 24 h, à usage unique. Par défaut,
+   seul le diagnostic technique est accessible, jamais les ventes ou les clients. Si nécessaire,
+   choisissez explicitement **Instance : consulter les données du commerce** pour autoriser la
+   consultation en lecture seule des produits, ventes et clients ; aucune modification n’est permise.
+4. Le développeur ouvre l’adresse de votre boutique, choisit **Accès développeur / support** sur
+   l’écran de connexion, puis saisit le code. Chaque consultation est tracée et vous pouvez fermer
+   l’accès à tout moment. Le lien vers le code source et la version sont disponibles sans invitation.
+
+## 11 quater. Si un téléphone est perdu
 **Sécurité → Appareils** → « Déconnecter » sur l'appareil concerné : sa session est fermée
 immédiatement. Changez ensuite votre code PIN et votre mot de passe (*Mon compte*) :
 toutes les autres sessions seront fermées automatiquement.

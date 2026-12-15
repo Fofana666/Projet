@@ -5,5 +5,7 @@ data/
 npm-debug.log*
 .DS_Store
 .env
+.env.*
+!.env.example
 *.tmp
 /GestiStock-app.zip

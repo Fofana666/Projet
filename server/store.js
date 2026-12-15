@@ -9,6 +9,7 @@ import {
   loadBackup as loadD1Backup,
   saveState as saveD1State,
 } from '../cloudflare/persistence.js';
+import { createSupabaseClient, supabaseConfig, supabaseRequested } from './supabase.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
@@ -155,6 +156,14 @@ let writeTimer = null;
 let writing = false;
 let cloudflareDirty = false;
 let cloudflareWritePromise = null;
+let supabaseClient = null;
+let supabaseReady = false;
+let supabaseInitPromise = null;
+let supabaseDirty = false;
+let supabaseWritePromise = null;
+let supabaseRevision = 0;
+let supabaseRetryTimer = null;
+let supabaseLastError = null;
 
 const ARRAY_COLLECTIONS = [
   'users', 'stores', 'categories', 'products', 'movements', 'sales', 'purchases',
@@ -162,8 +171,40 @@ const ARRAY_COLLECTIONS = [
   'supportInvites', 'cashSessions', 'stockCounts', 'promotions', 'transfers', 'pressingOrders',
 ];
 
+function supabaseRuntime() {
+  if (cloudflareRuntime() || !supabaseRequested()) return null;
+  if (!supabaseClient) supabaseClient = createSupabaseClient(supabaseConfig());
+  return supabaseClient;
+}
+
+export function storageMode() {
+  if (cloudflareRuntime()) return 'cloudflare';
+  return supabaseRequested() ? 'supabase' : 'file';
+}
+
+export function storageHealthy() {
+  return storageMode() !== 'supabase' || (supabaseReady && !supabaseLastError);
+}
+
+function sameDocument(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameDocument(a[key], b[key]));
+}
+
+function existingLocalState() {
+  if (String(process.env.GESTISTOCK_SUPABASE_IMPORT || '').trim() === '0') return null;
+  if (!fs.existsSync(DB_FILE)) return null;
+  let value;
+  try { value = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
+  catch { throw new Error('Fichier local GestiStock illisible; import Supabase refusé.'); }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Fichier local GestiStock invalide; import Supabase refusé.');
+  return value;
+}
+
 function ensureDirs() {
-  if (cloudflareRuntime()) return;
+  if (cloudflareRuntime() || supabaseRequested()) return;
   fs.mkdirSync(DATA_DIR, { recursive: true });
   fs.mkdirSync(BACKUP_DIR, { recursive: true });
 }
@@ -238,6 +279,11 @@ export function load() {
     }
   }
 
+  if (supabaseRequested()) {
+    if (!db) db = defaultDb();
+    return db;
+  }
+
   ensureDirs();
   if (!fs.existsSync(DB_FILE)) {
     db = defaultDb();
@@ -261,12 +307,67 @@ export function getDb() {
   return db;
 }
 
+export function initializeStore() {
+  if (cloudflareRuntime() || !supabaseRequested()) return Promise.resolve(getDb());
+  if (supabaseReady) return Promise.resolve(db);
+  if (!supabaseInitPromise) {
+    supabaseInitPromise = (async () => {
+      const client = supabaseRuntime();
+      const remote = await client.loadState();
+      if (remote) {
+        normalizeDatabase(remote.document);
+        supabaseRevision = remote.revision;
+      } else {
+        const local = existingLocalState();
+        if (local) {
+          normalizeDatabase(local);
+          supabaseDirty = true;
+        } else if (!db) db = defaultDb();
+        supabaseRevision = 0;
+      }
+      supabaseReady = true;
+      supabaseLastError = null;
+      if (supabaseDirty) await persistStore();
+      return db;
+    })().catch((error) => {
+      supabaseReady = false;
+      supabaseLastError = error;
+      supabaseInitPromise = null;
+      throw error;
+    });
+  }
+  return supabaseInitPromise;
+}
+
+function scheduleSupabaseRetry() {
+  if (supabaseRetryTimer) return;
+  supabaseRetryTimer = setTimeout(() => {
+    supabaseRetryTimer = null;
+    persistStore().catch((error) => console.error('Supabase :', error.message));
+  }, 5000);
+  supabaseRetryTimer.unref?.();
+}
+
 export function save({ immediate = false } = {}) {
   if (!db) return;
   if (cloudflareRuntime()) {
     cloudflareDirty = true;
     if (immediate) return persistStore();
     return cloudflareRuntime().schedulePersist?.();
+  }
+  if (supabaseRequested()) {
+    supabaseDirty = true;
+    if (immediate) {
+      const task = persistStore();
+      task.catch(() => {}); // Les appelants historiques ne sont pas tous asynchrones.
+      return task;
+    }
+    if (writeTimer) return;
+    writeTimer = setTimeout(() => {
+      writeTimer = null;
+      persistStore().catch((error) => console.error('Supabase :', error.message));
+    }, 120);
+    return;
   }
   if (immediate) {
     flush();
@@ -281,6 +382,49 @@ export function save({ immediate = false } = {}) {
 
 export async function persistStore() {
   const runtime = cloudflareRuntime();
+  if (!runtime && supabaseRequested()) {
+    await initializeStore();
+    if (!db || !supabaseDirty) {
+      if (supabaseWritePromise) await supabaseWritePromise;
+      return;
+    }
+    if (supabaseWritePromise) {
+      await supabaseWritePromise;
+      if (supabaseDirty) return persistStore();
+      return;
+    }
+    supabaseWritePromise = (async () => {
+      while (supabaseDirty) {
+        const snapshot = JSON.stringify(db);
+        supabaseDirty = false;
+        try {
+          const result = await supabaseRuntime().saveState(snapshot, supabaseRevision);
+          supabaseRevision = result.revision;
+          supabaseLastError = null;
+          if (supabaseRetryTimer) { clearTimeout(supabaseRetryTimer); supabaseRetryTimer = null; }
+        } catch (error) {
+          if (error.code === 'GS_SUPABASE_CONFLICT') {
+            // Une réponse réseau perdue peut suivre une écriture déjà confirmée par PostgreSQL.
+            try {
+              const remote = await supabaseRuntime().loadState();
+              if (remote?.revision === supabaseRevision + 1 && sameDocument(remote.document, JSON.parse(snapshot))) {
+                supabaseRevision = remote.revision;
+                supabaseLastError = null;
+                continue;
+              }
+            } catch { /* un conflit non vérifié ne doit jamais écraser les données distantes */ }
+          }
+          supabaseDirty = true;
+          supabaseLastError = error;
+          if (error.code !== 'GS_SUPABASE_CONFLICT') scheduleSupabaseRetry();
+          throw error;
+        }
+      }
+    })();
+    try { await supabaseWritePromise; }
+    finally { supabaseWritePromise = null; }
+    return;
+  }
   if (!runtime) {
     flush();
     return;
@@ -347,6 +491,18 @@ export function backupNow(label = 'auto') {
     })();
   }
 
+  if (supabaseRequested()) {
+    return (async () => {
+      await initializeStore();
+      await persistStore();
+      const safeLabel = String(label || 'auto').toLowerCase().replace(/[^a-z0-9_-]/g, '-').slice(0, 30) || 'auto';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const file = `db-${safeLabel}-${stamp}-${uid().toLowerCase()}.json`;
+      await supabaseRuntime().createBackup({ file, label: safeLabel, json: JSON.stringify(getDb()), createdAt: nowISO() });
+      return file;
+    })();
+  }
+
   ensureDirs();
   flush();
   if (!fs.existsSync(DB_FILE)) return null;
@@ -359,6 +515,7 @@ export function backupNow(label = 'auto') {
 export function listBackups() {
   const runtime = cloudflareRuntime();
   if (runtime) return listD1Backups(runtime.database);
+  if (supabaseRequested()) return initializeStore().then(() => supabaseRuntime().listBackups());
   ensureDirs();
   return fs.readdirSync(BACKUP_DIR)
     .filter((f) => f.endsWith('.json'))
@@ -394,6 +551,27 @@ export function restoreBackup(file) {
     })();
   }
 
+  if (supabaseRequested()) {
+    return (async () => {
+      await initializeStore();
+      await persistStore();
+      const backup = await supabaseRuntime().loadBackup(file);
+      if (!backup) { const error = new Error('Sauvegarde introuvable'); error.status = 404; throw error; }
+      let restored;
+      try { restored = JSON.parse(backup.json); } catch { throw new Error('Sauvegarde GestiStock illisible; restauration refusée.'); }
+      const previous = db;
+      normalizeDatabase(restored);
+      supabaseDirty = true;
+      try { await persistStore(); } catch (error) {
+        db = previous;
+        supabaseDirty = false;
+        if (supabaseRetryTimer) { clearTimeout(supabaseRetryTimer); supabaseRetryTimer = null; }
+        throw error;
+      }
+      return true;
+    })();
+  }
+
   const safe = path.basename(String(file || ''));
   const full = path.join(BACKUP_DIR, safe);
   if (!safe.endsWith('.json') || !fs.existsSync(full)) {
@@ -407,7 +585,9 @@ export function restoreBackup(file) {
 }
 
 export function dataDir() {
-  return cloudflareRuntime() ? 'Cloudflare D1' : DATA_DIR;
+  if (cloudflareRuntime()) return 'Cloudflare D1';
+  if (supabaseRequested()) return `Supabase (instance: ${supabaseRuntime().instanceId})`;
+  return DATA_DIR;
 }
 
 load();

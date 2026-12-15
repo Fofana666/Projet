@@ -65,6 +65,10 @@ publiée est visible dans les paramètres et sur `/api/health`.
 | Variable | Rôle | Exemple |
 |---|---|---|
 | `GESTISTOCK_DATA_DIR` | Où sont stockées les données (chemin du disque persistant) | `/var/data` |
+| `GESTISTOCK_STORAGE` | Optionnel : `supabase` pour activer PostgreSQL ; défaut : fichier | `supabase` |
+| `SUPABASE_URL` | URL publique du projet Supabase, côté serveur | `https://avrjcjdmvwgakfzlfqhq.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Clé secrète côté serveur uniquement ; ne pas commiter ni partager | À saisir dans Render |
+| `GESTISTOCK_INSTANCE_ID` | Identifiant de l’instance GestiStock dans le projet partagé | `primary` |
 | `PUBLIC_URL` | Adresse publique, utile pour les **photos envoyées sur WhatsApp** | `https://gestistock.onrender.com` |
 | `GESTISTOCK_SOURCE_URL` | *Optionnel* : lien HTTPS vers le dépôt affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *Optionnel* : active l'assistant IA génératif (le moteur local marche sans) | `sk-…` |
@@ -91,6 +95,13 @@ publiée est visible dans les paramètres et sur `/api/health`.
   afficher `/var/data`. Vérifiez les comptes et produits attendus, puis créez une sauvegarde sur le
   nouveau disque. Un redéploiement doit conserver les données du disque ; il ne conserve pas le
   stockage éphémère d'une ancienne instance.
+
+### 4 bis. Option : stockage Supabase
+
+Le projet existant `revision-infas-fofana` contient les tables privées GestiStock isolées.
+Le mode fichier reste actif par défaut ; pour activer Supabase, renseignez les variables ci-dessus
+et consultez [SUPABASE.md](SUPABASE.md) (migration, import initial, vérification et sécurité).
+La clé ne doit jamais être ajoutée au dépôt ou au navigateur.
 
 ### 5. Première ouverture
 - Ouvrez l'URL fournie (`https://gestistock-xxxx.onrender.com`).

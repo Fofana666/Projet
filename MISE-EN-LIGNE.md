@@ -43,6 +43,7 @@ Variables utiles (Render → *Environment*) :
 | Variable | Rôle | Exemple |
 |---|---|---|
 | `GESTISTOCK_DATA_DIR` | dossier des données (disque) | `/var/data` |
+| `GESTISTOCK_STORAGE` | optionnel : stockage PostgreSQL Supabase (voir [SUPABASE.md](SUPABASE.md)) | `supabase` |
 | `PUBLIC_URL` | adresse publique (liens de reçus WhatsApp) | `https://gestistock-xxxx.onrender.com` |
 | `GESTISTOCK_SOURCE_URL` | *option* : dépôt HTTPS affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *option* : assistant IA génératif | `sk-…` |

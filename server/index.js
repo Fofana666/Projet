@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   getDb, save, uid, nowISO, defaultSettings, backupNow, listBackups,
-  restoreBackup, dataDir, ROOT, migrate,
+  restoreBackup, dataDir, ROOT, migrate, initializeStore, persistStore, storageMode, storageHealthy,
 } from './store.js';
 import {
   normalizePhone, whatsappLink, smsLink, queueAlert, resendAlert, displayPhone,
@@ -72,6 +72,42 @@ app.use((req, res, next) => {
   next();
 });
 
+/* Le stockage distant doit être prêt avant toute lecture/écriture ; jamais de
+   repli silencieux sur une base vide si Supabase est indisponible. */
+app.use((req, res, next) => {
+  if (storageMode() !== 'supabase') return next();
+  initializeStore().then(() => next()).catch((error) => {
+    console.error('Supabase :', error.message);
+    if (req.path.startsWith('/api/')) return res.status(503).json({ error: 'Stockage GestiStock indisponible. Réessayez.' });
+    return res.status(503).type('text/plain').send('Stockage GestiStock indisponible. Réessayez.');
+  });
+});
+
+/* Les routes historiques utilisent save() sans toujours l’attendre. Une réponse
+   de mutation réussie ne doit pas précéder la confirmation PostgreSQL. */
+app.use((req, res, next) => {
+  if (storageMode() !== 'supabase' || !req.path.startsWith('/api/') || ['/api/health', '/api/events'].includes(req.path)) return next();
+  const end = res.end.bind(res);
+  let finishing = false;
+  res.end = function (...args) {
+    if (finishing || res.headersSent || res.statusCode >= 400) return end(...args);
+    finishing = true;
+    persistStore().then(() => end(...args)).catch((error) => {
+      console.error('Écriture Supabase non confirmée :', error.message);
+      if (res.headersSent) return;
+      res.removeHeader('Content-Length');
+      res.removeHeader('ETag');
+      res.status(error.status === 413 ? 413 : error.code === 'GS_SUPABASE_CONFLICT' ? 409 : 503);
+      res.set('Content-Type', 'application/json; charset=utf-8');
+      end(JSON.stringify({ error: error.status === 413 ? error.message : error.code === 'GS_SUPABASE_CONFLICT'
+        ? 'Conflit de stockage : une autre instance a modifié cet état. Rechargez l’application et contactez l’administrateur.'
+        : 'Écriture non confirmée dans Supabase. Réessayez.' }));
+    });
+    return res;
+  };
+  next();
+});
+
 /* Le webhook WhatsApp est monté AVANT le parseur JSON : Meta signe le corps
    brut, il faut donc le conserver tel quel. */
 app.get('/api/whatsapp/webhook', (req, res) => {
@@ -111,8 +147,14 @@ app.post('/api/whatsapp/webhook',
 /* Réglages/tables du pack commerce : appliqués dès la première requête,
    afin que les expressions régulières de route restent en fin de fichier. */
 app.use((req, res, next) => {
+  if (req.path === '/api/health') return next();
   if (!app.locals.commerceReady) {
-    try { migrationCommerce(getDb()); save(); } catch (e) { console.error('Migration commerce :', e.message); }
+    try {
+      const database = getDb();
+      const before = JSON.stringify(database);
+      migrationCommerce(database);
+      if (JSON.stringify(database) !== before && (storageMode() !== 'supabase' || database.users.length || database.products.length || database.sales.length)) save();
+    } catch (e) { console.error('Migration commerce :', e.message); }
     app.locals.commerceReady = true;
   }
   next();
@@ -371,7 +413,8 @@ function throttle(key) {
 /*  Santé & configuration initiale                                     */
 /* ------------------------------------------------------------------ */
 app.get('/api/health', (req, res) => {
-  res.json({ ok: true, app: 'GestiStock', version: APP_VERSION, time: nowISO(), online: onlineCount() });
+  const healthy = storageHealthy();
+  res.status(healthy ? 200 : 503).json({ ok: healthy, app: 'GestiStock', version: APP_VERSION, time: nowISO(), online: onlineCount(), storage: storageMode() });
 });
 
 app.get('/api/setup/status', wrap((req, res) => {
@@ -3497,12 +3540,15 @@ export async function runCloudflareScheduledTasks() {
 
 
 /* Nettoyage de sécurité au démarrage (anciennes entrées de journal) */
-try {
-  const cleaned = scrubAudit();
-  if (cleaned) console.log(`   Journal : ${cleaned} entrée(s) nettoyée(s) (secrets retirés)`);
-} catch (e) {
-  console.error('Nettoyage du journal :', e.message);
+function cleanupAudit() {
+  try {
+    const cleaned = scrubAudit();
+    if (cleaned) console.log(`   Journal : ${cleaned} entrée(s) nettoyée(s) (secrets retirés)`);
+  } catch (e) {
+    console.error('Nettoyage du journal :', e.message);
+  }
 }
+if (storageMode() !== 'supabase') cleanupAudit();
 
 /* ------------------------------------------------------------------ */
 /*  Robustesse : le serveur ne doit jamais s'arrêter sur une erreur    */
@@ -3538,13 +3584,21 @@ export function startCloudflareServer() {
   return serverStartPromise;
 }
 
-function startLocalServer() {
-  app.listen(PORT, HOST, () => {
-    console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
-    console.log(`   Données : ${dataDir()}`);
-    startBriefingScheduler();
-    startHousekeeping();
-  });
+async function startLocalServer() {
+  try {
+    await initializeStore();
+    if (storageMode() === 'supabase') cleanupAudit();
+    await persistStore();
+    app.listen(PORT, HOST, () => {
+      console.log(`✅ GestiStock en ligne sur http://${HOST}:${PORT}`);
+      console.log(`   Données : ${dataDir()}`);
+      startBriefingScheduler();
+      startHousekeeping();
+    });
+  } catch (error) {
+    console.error('Démarrage GestiStock refusé :', error.message);
+    process.exitCode = 1;
+  }
 }
 
 if (process.env.GESTISTOCK_RUNTIME !== 'cloudflare') startLocalServer();

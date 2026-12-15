@@ -24,6 +24,12 @@ services:
       # Le dossier doit correspondre au disque ; ne pas le remplacer par un chemin du projet.
       - key: GESTISTOCK_DATA_DIR
         value: /var/data
-      # À renseigner dans Render → Environment (facultatif mais recommandé) :
+      # Supabase est optionnel : sans variables, le stockage fichier reste actif.
+      # À renseigner dans Render → Environment pour activer le stockage Supabase :
+      #   GESTISTOCK_STORAGE = supabase
+      #   SUPABASE_URL = https://avrjcjdmvwgakfzlfqhq.supabase.co
+      #   SUPABASE_SERVICE_ROLE_KEY = <secret côté serveur uniquement>
+      #   GESTISTOCK_INSTANCE_ID = primary
+      # Autres variables facultatives :
       #   PUBLIC_URL = https://<votre-service>.onrender.com
       #   OPENAI_API_KEY = sk-...   (assistant IA génératif)

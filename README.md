@@ -13,6 +13,7 @@ et tout est journalisé.
 
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
+Le stockage PostgreSQL **Supabase** est disponible en option (voir [SUPABASE.md](SUPABASE.md)).
 
 > **Lien public de démonstration :** <https://fofana666.github.io/Projet/> — GitHub Pages
 > publie la démo statique depuis `main` (dossier racine). Lien direct :

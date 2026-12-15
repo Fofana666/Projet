@@ -1,4 +1,4 @@
-import { getDb, save, uid, nowISO, defaultDb, defaultSettings, load, backupNow } from './store.js';
+import { getDb, save, uid, nowISO, defaultDb, defaultSettings, initializeStore, persistStore, backupNow } from './store.js';
 import { hashPin } from './auth.js';
 import { notify } from './events.js';
 import { AUDIT_LABELS } from './audit.js';
@@ -438,20 +438,27 @@ export function emptyAll() {
 
 /* Exécution en ligne de commande */
 if (process.argv[1] && process.argv[1].endsWith('seed.js')) {
-  load();
-  const args = process.argv.slice(2);
-  if (args.includes('--empty')) {
-    backupNow('avant-reset');
-    emptyAll();
-    console.log('🧹 Base vidée. Ouvrez l’application pour créer votre commerce.');
-  } else {
-    if (args.includes('--reset')) {
-      backupNow('avant-reset');
+  try {
+    await initializeStore();
+    const args = process.argv.slice(2);
+    if (args.includes('--empty')) {
+      await backupNow('avant-reset');
       emptyAll();
+      await persistStore();
+      console.log('🧹 Base vidée. Ouvrez l’application pour créer votre commerce.');
+    } else {
+      if (args.includes('--reset')) {
+        await backupNow('avant-reset');
+        emptyAll();
+      }
+      const ok = seedDemo();
+      await persistStore();
+      console.log(ok
+        ? '✅ Données de démonstration chargées.\n   Propriétaire : Awa / PIN 1234\n   Caissier : Koffi / PIN 1111\n   Magasinier : Fatou / PIN 2222'
+        : 'ℹ️  La base contient déjà des utilisateurs, rien n’a été modifié.');
     }
-    const ok = seedDemo();
-    console.log(ok
-      ? '✅ Données de démonstration chargées.\n   Propriétaire : Awa / PIN 1234\n   Caissier : Koffi / PIN 1111\n   Magasinier : Fatou / PIN 2222'
-      : 'ℹ️  La base contient déjà des utilisateurs, rien n’a été modifié.');
+  } catch (error) {
+    console.error('Seed GestiStock refusé :', error.message);
+    process.exitCode = 1;
   }
 }

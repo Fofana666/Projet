@@ -1,6 +1,6 @@
 {
   "name": "gestistock",
-  "version": "1.12.1",
+  "version": "1.13.0",
   "private": true,
   "description": "Gestion de stock et caisse avec notifications temps reel pour le proprietaire",
   "type": "module",
@@ -12,6 +12,7 @@
     "reset-demo": "node server/seed.js --reset",
     "seed": "node server/seed.js",
     "seed:empty": "node server/seed.js --empty",
+    "supabase:check": "node server/supabase-check.js",
     "cf:dev": "wrangler dev --local",
     "cf:d1:migrate:local": "wrangler d1 migrations apply gestistock-db --local",
     "cf:deploy:dry-run": "wrangler deploy --dry-run"

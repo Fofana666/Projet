@@ -22,6 +22,7 @@ export const AUDIT_LABELS = {
   transfer_dispatch: 'Expédition de stock inter-boutiques',
   transfer_receive: 'Réception de stock inter-boutiques',
   transfer_cancel: 'Annulation de transfert inter-boutiques',
+  relational_sync: 'Synchronisation du miroir PostgreSQL',
   expense_create: 'Dépense enregistrée',
   settings_update: 'Modification des paramètres',
   user_create: 'Création de compte',
@@ -52,6 +53,21 @@ export const AUDIT_LABELS = {
   support_session_ended: 'Session développeur fermée',
   support_diagnostics: 'Diagnostic technique consulté',
   support_instance_view: 'Données de l’instance consultées',
+  payment_order_create: 'Demande de paiement en ligne',
+  payment_paid: 'Paiement en ligne confirmé',
+  payment_failed: 'Paiement en ligne échoué',
+  payment_expire: 'Paiement en ligne expiré',
+  payment_cancel: 'Demande de paiement annulée',
+  payment_refund: 'Paiement en ligne remboursé',
+  payment_webhook_ignored: 'Webhook de paiement ignoré',
+  replenishment_create: 'Demande de réassort',
+  replenishment_approve: 'Réassort approuvé',
+  replenishment_reject: 'Réassort refusé',
+  replenishment_cancel: 'Réassort annulé',
+  return_create: 'Retour marchandise',
+  lot_create: 'Lot enregistré',
+  lot_dispose: 'Lot périmé retiré',
+  daily_summary: 'Résumé quotidien envoyé',
 };
 
 /**
@@ -109,7 +125,8 @@ export function audit({
 }
 
 const SECRET_KEYS = ['pinHash', 'passwordHash', 'totpSecret', 'totpPending', 'backupCodes',
-  'actor', 'waToken', 'waAppSecret', 'twilioToken', 'aiApiKey'];
+  'actor', 'waToken', 'waAppSecret', 'twilioToken', 'aiApiKey',
+  'stripeSecretKey', 'stripeWebhookSecret', 'mollieApiKey', 'paystackSecretKey'];
 
 /** Retire tout secret d'une entrée (défense en profondeur) */
 export function sanitizeAuditEntry(entry) {

@@ -98,6 +98,27 @@ function shiftDates(node) {
 
 /* Endpoints jamais enregistrés : on renvoie une réponse vide cohérente
    (l'écran s'affiche avec un état vide, au lieu d'une erreur). */
+/* Nouveaux endpoints de la démo (lots, retours, couverture, paiements en ligne,
+   réassort) : réponse vide typée quand l'instantané ne les contient pas. */
+const NEW_ENDPOINTS = {
+  '/api/lots': { lots: [], counts: { active: 0, expiring: 0, expired: 0, disposed: 0 } },
+  '/api/returns': { returns: [], counts: {} },
+  '/api/payment-orders': { orders: [], counts: { total: 0, pending: 0, paid: 0, failed: 0, expired: 0, refunded: 0 } },
+  '/api/payments/providers': {
+    provider: 'demo', label: 'Démonstration', ready: true, enabled: true, missing: [], country: 'FR', currency: 'FCFA',
+    webhookUrls: {}, patterns: [],
+  },
+  '/api/payments/reconciliation': { day: new Date().toISOString().slice(0, 10), counts: {}, totals: {}, byProvider: [], orders: [], inconsistent: [], lastRunAt: null },
+  '/api/replenishments': { requests: [], counts: { total: 0, pending: 0, approved: 0, rejected: 0, cancelled: 0 } },
+  '/api/replenishments/suggestions': { products: [], others: [] },
+  '/api/stats/inventory': {
+    days: 30, generatedAt: new Date().toISOString(),
+    totals: { products: 0, stockValue: 0, stockSaleValue: 0, costOfGoodsSold: 0, soldQty: 0, revenue: 0 },
+    kpi: { coverageDays: null, rotation: null, rotationAnnualized: null, ruptureRate: 0, outOfStock: 0, lowStock: 0, trackedWithSales: 0, avgCoverageDays: null, leadDays: 7, toOrder: 0 },
+    products: [], stockouts: [], risky: [],
+  },
+};
+
 const EMPTY = {
   '/api/autocomplete': [],
   '/api/invoices/settings': {},
@@ -119,6 +140,17 @@ function emptyFor(clean) {
   const pathOnly = clean.split('?')[0];
   if (EMPTY[clean] !== undefined) return EMPTY[clean];
   if (EMPTY[pathOnly] !== undefined) return EMPTY[pathOnly];
+  if (NEW_ENDPOINTS[pathOnly] !== undefined) {
+    const blank = NEW_ENDPOINTS[pathOnly];
+    /* Couverture : si un instantané existe, on le sert même pour un autre filtre */
+    if (pathOnly === '/api/stats/inventory') {
+      const nearInv = Object.keys(boot.users[demo.accountKey] || {})
+        .filter((k) => k.split('?')[0] === pathOnly)
+        .sort((a, b) => b.length - a.length)[0];
+      if (nearInv) return boot.users[demo.accountKey][nearInv];
+    }
+    return blank;
+  }
   if (pathOnly.startsWith('/api/cash-sessions')) return { items: [], open: null };
   /* Filtres exotiques : on sert l'enregistrement le plus proche du même chemin */
   const near = Object.keys(boot.users[demo.accountKey] || {})
@@ -247,6 +279,31 @@ async function demoRequest(method, path, body) {
     if (body?.status && !canMovePressingStatus(order.status, body.status)) throw new ApiError('Changement impossible.', 400);
     if (body?.status) order.status = body.status;
     order.updatedAt = new Date().toISOString(); return order;
+  }
+  if (method === 'GET' && route === '/api/returns') {
+    const recorded = findRecorded(demo.accountKey, '/api/returns');
+    if (recorded) return shiftDates(recorded);
+    return { returns: [], counts: {} };
+  }
+  if (method === 'POST' && route === '/api/returns') {
+    throw new ApiError('Démonstration : enregistrez un retour depuis une vente réelle dans l’application serveur.', 403);
+  }
+  if (method === 'GET' && route === '/api/payment-orders') {
+    const recorded = findRecorded(demo.accountKey, clean);
+    if (recorded) return shiftDates(recorded);
+    return NEW_ENDPOINTS['/api/payment-orders'];
+  }
+  if (method === 'GET' && route === '/api/payments/providers') {
+    const recorded = findRecorded(demo.accountKey, clean);
+    return recorded ? shiftDates(recorded) : NEW_ENDPOINTS['/api/payments/providers'];
+  }
+  if (method === 'POST' && route === '/api/payments/reconcile') {
+    const recorded = findRecorded(demo.accountKey, '/api/payments/reconciliation');
+    if (recorded) return shiftDates(recorded);
+    return { ...NEW_ENDPOINTS['/api/payments/reconciliation'], lastRunAt: new Date().toISOString() };
+  }
+  if (method === 'POST' && route === '/api/replenishments') {
+    throw new ApiError('Démonstration : les demandes de réassort sont enregistrées uniquement dans l’application serveur.', 403);
   }
   if (method === 'POST' && route === '/api/products' && body?.kind === 'service') {
     const service = { ...body, id: `demo-service-${Date.now()}`, stock: 0, state: 'ok', active: true }; demoServices.push(service); return service;

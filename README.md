@@ -11,6 +11,11 @@ une **intelligence de gestion** (prévisions, réapprovisionnement, anomalies) q
 **seul le propriétaire** peut modifier le logiciel : chaque employé doit saisir son code,
 et tout est journalisé.
 
+**Version 1.0** — paiements en ligne réels (Stripe, Mollie, Paystack), PostgreSQL relationnel
+en miroir optionnel, variantes et lots avec dates de péremption, retours/échanges, demandes de
+réassort inter-boutiques, indicateurs de couverture/rotation/rupture et notifications push PWA
+avec résumé quotidien.
+
 Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
 données à installer : un petit serveur Node.js + un fichier de données local.
 Le stockage PostgreSQL **Supabase** est disponible en option (voir [SUPABASE.md](SUPABASE.md)).
@@ -38,6 +43,12 @@ Le stockage PostgreSQL **Supabase** est disponible en option (voir [SUPABASE.md]
 | 🌍 **Données publiques gratuites** | Recherche par code-barres dans Open Food Facts (et bases sœur beauté, animaux, autres produits) + prix observés Open Prices, filtrables par pays. Nom, marque et format peuvent compléter les champs vides ; aucun tarif ni stock n'est modifié automatiquement. Couverture variable, connexion Internet requise. Détails et licences : [SOURCES-DONNEES.md](SOURCES-DONNEES.md). |
 | 🏪 **Multi-boutiques** | Plusieurs boutiques ou dépôts avec stock, ventes et équipe séparés, bascule en un clic, consolidation sur le tableau de bord. |
 | 🚚 **Transferts inter-boutiques** | Brouillon → expédition → transit → réception. Le stock sort à l’expédition et entre seulement à la réception ; réception partielle, dommages et manquants restent suivis et audités. Réservé au propriétaire. |
+| 🔄 **Réassort inter-boutiques** | Une boutique **demande** les articles en rupture à une autre ; le propriétaire (ou la boutique fournisseuse) **approuve** avec les quantités choisies → un transfert brouillon est créé, puis expédié et réceptionné. Des suggestions s’appuient sur le stock disponible des autres boutiques. |
+| 💳 **Paiements en ligne (P2)** | Commande distincte de la vente caisse : `pending → paid / failed / expired / refunded`. Lien de paiement hébergé **Stripe**, **Mollie** ou **Paystack** selon le pays et la devise (mode démonstration local `/p/:token` pour tester sans compte), webhook **signé et idempotent**, **réservation du stock** avec expiration automatique, vente et comptabilité créées au paiement, **remboursement** en un clic, **rapprochement quotidien** commandes ↔ ventes. |
+| 🏷️ **Variantes & lots (P3)** | Variantes par produit (taille, couleur, contenance…) avec prix, code-barres et stock propres, choisies en caisse. **Lots** à la réception : numéro, date de péremption, alertes avant expiration, retrait tracé des lots périmés. |
+| ↩️ **Retours & échanges** | Retour partiel ou total d’une vente : quantités restantes calculées, réintégration du stock, remboursement plafonné au montant vendu (avec code propriétaire), numéro `RT-AAAA-NNNN` et journal d’audit. |
+| 📊 **Couverture, rotation, rupture** | Écran dédié : **jours de couverture** par produit, **rotation** (période et annualisée), **taux de rupture**, stock dormant, date de rupture prévue, produits à commander — export CSV. |
+| 🔔 **Push PWA & résumé quotidien** | Notifications **push** sur téléphone/ordinateur (VAPID, abonnement par appareil dès que l’application est installée), **résumé quotidien** envoyé à l’heure choisie, alertes de péremption. |
 | 🖨️ **Tickets thermiques** | Impression 58 mm ou 80 mm (Xprinter, Epson TM…), avec QR code optionnel et aperçu dans les paramètres. |
 | 🤖 **Intelligence** | Écran dédié : briefing du jour, **prévision de la demande** produit par produit, **plan de réapprovisionnement** (rupture dans X jours, quantité à commander, budget, revenus attendus), **détection d'anomalies**, rythme (meilleur jour, heure de pointe), fidélité clients, assistant en langage naturel. **100 % local et gratuit**, hors ligne. |
 | 🫆 **Sécurité — protection maximale** | **Code PIN + mot de passe + double authentification (2FA)** pour le propriétaire, sessions révocables appareil par appareil, verrouillage anti-force brute, pare-feu, **journal inviolable** (chaîne d'empreintes), export sans secrets, sauvegardes automatiques. Une **note sur 100** indique ce qu'il reste à renforcer — voir [SECURITE.md](SECURITE.md). |
@@ -313,6 +324,11 @@ server/
   live.js      caisse en direct : ventes du jour par boutique, diffusion SSE
   accounting.js comptabilité SYSCOHADA, factures, TVA, multi-devises
   audit.js     journal horodaté des corrections (qui, quand, avant → après)
+  payments.js  paiements en ligne : commandes, liens hébergés, webhooks, rapprochement
+  replenish.js demandes de réassort inter-boutiques et suggestions
+  catalog.js   variantes, lots & péremption, retours, indicateurs de stock
+  push.js      notifications push PWA (VAPID, chiffrement aes128gcm)
+  supabase-relational.js  miroir PostgreSQL relationnel (schéma gestistock)
   seed.js      données de démonstration / remise à zéro
 public/
   index.html   + manifeste PWA (installation téléphone / ordinateur)
@@ -371,7 +387,17 @@ data/
 ## ☕ Avancement possible
 
 Cette base est faite pour grandir : lecteur de code-barres USB, application mobile
-native, passage à PostgreSQL pour plusieurs dizaines de caisses, ou réponses
-automatiques du propriétaire par WhatsApp (« stock », « jour »).
+native, synchronisation multi-serveurs sur le miroir PostgreSQL relationnel, ou
+réponses automatiques du propriétaire par WhatsApp (« stock », « jour »).
 
-Version 1.0 — faite pour les commerçants qui veulent garder l'œil sur tout. 👁️
+**Feuille de route** ([ETUDE-MARCHE.md](ETUDE-MARCHE.md)) :
+
+- **Priorité 1 — transferts inter-boutiques** : en place.
+- **Priorité 2 — paiement en ligne réel** : en place (Stripe, Mollie, Paystack, mode
+  démonstration ; webhooks signés et idempotents ; réservation de stock ; rapprochement
+  quotidien). Voir [PAIEMENTS.md](PAIEMENTS.md).
+- **Priorité 3 — fiabilité et croissance** : en place — miroir PostgreSQL relationnel
+  Supabase ([SUPABASE.md](SUPABASE.md)), réassort inter-boutiques, variantes, lots et
+  péremption, retours/échanges, couverture/rotation/rupture, push PWA et résumé quotidien.
+
+Version 1.0 (1.14.0) — faite pour les commerçants qui veulent garder l'œil sur tout. 👁️

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   getDb, save, uid, nowISO, defaultSettings, backupNow, listBackups,
   restoreBackup, dataDir, ROOT, migrate, initializeStore, persistStore, storageMode, storageHealthy,
+  relationalMirrorStatus, relationalRequested, mirrorNow,
 } from './store.js';
 import {
   normalizePhone, whatsappLink, smsLink, queueAlert, resendAlert, displayPhone,
@@ -46,6 +47,10 @@ import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './l
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
+import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile } from './payments.js';
+import { mountReplenish } from './replenish.js';
+import { mountCatalog, variantStockMove, createLot, consumeLots, checkExpiringLots, inventoryKpis } from './catalog.js';
+import { mountPush, dispatchPush } from './push.js';
 import {
   productById, addMovement, setStock, stockState, saleTotals, money,
   sameDay, startOfDay, thresholdOf,
@@ -159,6 +164,11 @@ app.use((req, res, next) => {
   }
   next();
 });
+
+/* Webhooks de paiement en ligne : signature calculée sur le corps brut. */
+app.post('/api/payments/webhook/:provider',
+  express.raw({ type: '*/*', limit: '1mb' }),
+  (req, res) => paymentWebhookRoute(req, res));
 
 app.use(express.json({ limit: '12mb' }));
 
@@ -414,7 +424,12 @@ function throttle(key) {
 /* ------------------------------------------------------------------ */
 app.get('/api/health', (req, res) => {
   const healthy = storageHealthy();
-  res.status(healthy ? 200 : 503).json({ ok: healthy, app: 'GestiStock', version: APP_VERSION, time: nowISO(), online: onlineCount(), storage: storageMode() });
+  const relational = relationalMirrorStatus();
+  res.status(healthy ? 200 : 503).json({
+    ok: healthy, app: 'GestiStock', version: APP_VERSION,
+    versionLabel: '1.0', time: nowISO(), online: onlineCount(), storage: storageMode(),
+    relational: { enabled: relational.enabled, syncedAt: relational.lastResult?.at || null, error: relational.lastError || null },
+  });
 });
 
 app.get('/api/setup/status', wrap((req, res) => {
@@ -822,8 +837,27 @@ app.get('/api/support/diagnostics', requireAuth, requirePerm('support.view'), wr
   }
   res.json({
     ...diagnostics,
+    relational: relationalMirrorStatus(),
     session: req.user.role === 'developer' ? { expiresAt: req.user.supportExpiresAt, scope: req.user.supportScope || 'diagnostic', readOnly: true } : null,
   });
+}));
+
+/* Miroir relationnel PostgreSQL : état et synchronisation manuelle (propriétaire). */
+const ownerStorageOnly = (req, res, next) => {
+  if (req.user?.role !== 'owner') return res.status(403).json({ error: 'Réservé au propriétaire' });
+  return next();
+};
+app.get('/api/storage/relational', requireAuth, ownerStorageOnly, wrap(async (req, res) => {
+  res.json({ ...relationalMirrorStatus(), storage: storageMode() });
+}));
+
+app.post('/api/storage/relational/sync', requireAuth, ownerStorageOnly, wrap(async (req, res) => {
+  if (!relationalRequested()) {
+    return res.status(409).json({ error: 'Miroir PostgreSQL inactif : activez le stockage Supabase (GESTISTOCK_STORAGE=supabase) et appliquez la migration relationnelle.' });
+  }
+  const result = await mirrorNow();
+  audit({ action: 'relational_sync', actor: req.user, label: `Miroir PostgreSQL synchronisé (${result?.rows ?? 0} lignes)` });
+  res.json({ ok: true, ...result, status: relationalMirrorStatus() });
 }));
 
 app.get('/api/support/instance', requireAuth, requirePerm('support.instance'), wrap(async (req, res) => {
@@ -1570,23 +1604,31 @@ function buildSaleItems(rawItems, storeId = '') {
     if (!p || p.active === false || (storeId && p.storeId && p.storeId !== storeId)) fail(400, `Produit introuvable : ${raw.name || raw.productId}`);
     const qty = Number(raw.qty);
     if (!(qty > 0)) fail(400, `Quantité invalide pour ${p.name}`);
-    const listed = raw.price !== undefined ? Number(raw.price) : Number(p.price || 0);
+    const variant = raw.variantId ? (p.variants || []).find((v) => v.id === raw.variantId) : null;
+    if (raw.variantId && !variant) fail(400, `Variante introuvable pour ${p.name}`);
+    if (variant && variant.active === false) fail(400, `La variante « ${variant.name} » de ${p.name} n’est plus proposée`);
+    const rawPrice = raw.price !== undefined && raw.price !== null && raw.price !== ''
+      ? Number(raw.price)
+      : (variant && variant.price !== null && variant.price !== undefined ? Number(variant.price) : Number(p.price || 0));
+    const listed = rawPrice;
     if (!(listed >= 0)) fail(400, `Prix invalide pour ${p.name}`);
     /* Promotion active : elle s'applique automatiquement (sauf prix forcé
        par un responsable), et le ticket indique l'économie réalisée. */
     const promo = promoForProduct(p, db);
     let price = listed;
     let promoLabel = '';
-    if (promo && raw.price === undefined) {
+    if (promo && raw.price === undefined && !(variant && variant.price !== null && variant.price !== undefined)) {
       price = promo.price;
       promoLabel = promo.label;
     }
     items.push({
       productId: p.id,
-      name: p.name,
+      name: variant ? `${p.name} — ${variant.name}` : p.name,
+      variantId: variant ? variant.id : undefined,
+      variantName: variant ? variant.name : undefined,
       qty,
       price,
-      cost: Number(p.cost || 0),
+      cost: Number((variant && variant.cost !== null && variant.cost !== undefined ? variant.cost : p.cost) || 0),
       kind: p.kind || 'product',
       promoLabel,
       saved: promoLabel ? Math.round((listed - price) * qty) : 0,
@@ -1602,6 +1644,12 @@ function stockCheck(items) {
   for (const it of items) {
     const p = productById(it.productId);
     if (!p || p.kind === 'service') continue;
+    const variant = it.variantId ? (p.variants || []).find((v) => v.id === it.variantId) : null;
+    if (variant && variant.stock !== null && variant.stock !== undefined && variant.stock !== '' && Number(variant.stock || 0) < it.qty) {
+      fail(409, `Stock insuffisant pour « ${p.name} — ${variant.name} » (disponible : ${variant.stock})`, {
+        productId: p.id, variantId: variant.id, available: Number(variant.stock || 0), requested: it.qty,
+      });
+    }
     if (Number(p.stock || 0) < it.qty) {
       fail(409, `Stock insuffisant pour « ${p.name} » (disponible : ${p.stock})`, {
         productId: p.id, available: Number(p.stock || 0), requested: it.qty,
@@ -1727,6 +1775,8 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
       actor: req.user.name,
       ref: sale.id,
     });
+    if (it.variantId) variantStockMove(productById(it.productId), it.variantId, it.qty, 'out');
+    consumeLots(it.productId, it.qty, { storeId: sale.storeId, actor: req.user.name, ref: sale.id });
   }
   /* Écriture comptable équilibrée (comptabilité SYSCOHADA simplifiée) */
   try { postSale(db, sale, { vatAmount: vatOf(sale.total, db) }); } catch (e) { console.error('Comptabilité vente :', e.message); }
@@ -1885,6 +1935,7 @@ app.post('/api/sales/:id/cancel', requireAuth, wrap(async (req, res) => {
       actor: req.user.name,
       ref: sale.id,
     });
+    if (it.variantId) variantStockMove(productById(it.productId), it.variantId, it.qty, 'in');
   }
   save();
   audit({
@@ -1939,9 +1990,11 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
     const p = productById(raw.productId);
     if (!p) fail(400, 'Produit introuvable');
     const qty = Number(raw.qty);
-    if (!(qty > 0)) fail(400, `Quantité invalide pour ${p.name}`);
+    if (!(qty > 0) || qty > 100000000) fail(400, `Quantité invalide pour ${p.name}`);
     const unitCost = Number(raw.unitCost ?? p.cost ?? 0);
-    items.push({ productId: p.id, name: p.name, qty, unitCost, lineTotal: qty * unitCost });
+    const lotNumber = String(raw.lotNumber || '').trim().slice(0, 60);
+    const expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.expiresAt || '')) ? String(raw.expiresAt) : '';
+    items.push({ productId: p.id, name: p.name, qty, unitCost, lineTotal: qty * unitCost, ...(lotNumber || expiresAt ? { lotNumber, expiresAt } : {}) });
   }
   if (items.length === 0) fail(400, 'Ajoutez au moins un produit');
   const total = items.reduce((s, it) => s + it.lineTotal, 0);
@@ -1971,6 +2024,14 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
       actor: req.user.name,
       ref: purchase.id,
     });
+    if (it.lotNumber || it.expiresAt) {
+      createLot({
+        product: p, storeId: purchase.storeId, number: it.lotNumber, expiresAt: it.expiresAt,
+        qty: it.qty, cost: it.unitCost, supplierName: purchase.supplierName, purchaseId: purchase.id, actor: req.user.name,
+      });
+      const last = getDb().lots?.[0];
+      if (last && last.purchaseId === purchase.id) it.lotId = last.id;
+    }
   }
   save();
   audit({
@@ -3087,13 +3148,14 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     'maxExpenseEmployee',
     'sessionHours', 'maxLoginAttempts', 'lockoutMinutes', 'ownerUnlockMinutes',
     'minPinLength', 'passwordRequiredForOwner', 'twoFactorRequired', 'autoBackupHours',
-    'thermalCopies'];
+    'thermalCopies', 'paymentAutoExpireMinutes', 'expiryAlertDays'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
     'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour',
     'aiEnabled', 'employeeLock', 'requirePinForStockAdjust', 'requirePinForProductEdit',
-    'requirePinForExpense', 'requirePinForReprint'];
+    'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock',
+    'pushEnabled', 'requirePinForReturn'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
     if (!isValidPhone(req.body.ownerPhone, country)) {
@@ -3105,6 +3167,16 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   for (const key of allowed) {
     if (req.body?.[key] === undefined || key === 'createdAt') continue;
     if (key === 'ownerPhone' || key === 'ownerPhoneCountry' || key === 'activity') continue;
+    if (key === 'dailyReportHour') {
+      // Accepte « 20 » (heure) ou « 20:30 » (heure:minutes)
+      const raw = String(req.body[key]).trim();
+      const m = raw.match(/^(\d{1,2})(?::(\d{2}))?$/);
+      if (m) {
+        const hh = Math.max(0, Math.min(23, Number(m[1])));
+        db.settings[key] = m[2] ? `${String(hh).padStart(2, '0')}:${String(Math.min(59, Number(m[2]))).padStart(2, '0')}` : hh;
+      } else db.settings[key] = Number(raw) || 0;
+      continue;
+    }
     if (numeric.includes(key)) db.settings[key] = Number(req.body[key]) || 0;
     else if (bools.includes(key)) db.settings[key] = !!req.body[key];
     else db.settings[key] = String(req.body[key]).slice(0, 400);
@@ -3372,6 +3444,15 @@ mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeStore, inStore })
 /* Caisse en direct : ventes du jour, boutique par boutique */
 mountLive(app, { requireAuth, requirePerm, storesOf });
 
+/* Paiements en ligne (commandes hébergées, webhooks signés, rapprochement) */
+mountPayments(app, { requireAuth, requirePerm, writeStore, scopeOf, ownerAuthorization });
+/* Réassort inter-boutiques (demandes, approbation, transfert automatique) */
+mountReplenish(app, { requireAuth, requirePerm, scopeOf, writeStore });
+/* Catalogue avancé : variantes, lots & péremption, retours, KPI stock */
+mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeOf, ownerAuthorization });
+/* Notifications push PWA */
+mountPush(app, { requireAuth, requirePerm });
+
 /* ---------------------- Reçu public (sans connexion) ----------------- */
 /* Un lien /r/<token> permet d'envoyer le ticket par WhatsApp : il ne
    contient que les lignes de la vente, aucun autre accès aux données. */
@@ -3380,6 +3461,80 @@ app.get('/r/:token', wrap((req, res) => {
   const sale = db.sales.find((x) => x.publicToken && x.publicToken === req.params.token);
   if (!sale) return res.status(404).type('html').send(receiptPage(null, db, 'Reçu introuvable ou expiré'));
   return res.type('html').send(receiptPage(sale, db));
+}));
+
+/* ---------------------- Page publique de paiement en ligne ------------ */
+/* Un lien /p/<token> montre la commande à payer et redirige vers le
+   paiement hébergé du prestataire (Stripe, Mollie, Paystack) ou, en
+   mode démonstration, permet de simuler un paiement réussi/refusé.
+   Aucune donnée sensible n’est exposée : uniquement la commande.  */
+const PAY_STATUS_TEXT = { pending: 'En attente de paiement', paid: 'Payée — merci !', failed: 'Paiement refusé ou abandonné', expired: 'Commande expirée', refunded: 'Commande remboursée' };
+function paymentPage(order, db) {
+  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const cur = db.settings.currency || 'FCFA';
+  const money = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} ${esc(order.currency || cur)}`;
+  if (!order) {
+    return `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+      <title>Paiement</title><body style="font-family:system-ui;padding:40px;text-align:center;color:#334155"><h2>Paiement</h2><p>Commande introuvable ou expirée.</p></body></html>`;
+  }
+  const rows = (order.items || []).map((it) => `<tr><td>${esc(it.productName)}${it.variantName ? ` — ${esc(it.variantName)}` : ''}</td><td class="c">${esc(it.qty)}</td><td class="r">${money((Number(it.unitPrice) || 0) * (Number(it.qty) || 0) - (Number(it.discount) || 0))}</td></tr>`).join('');
+  const pending = order.status === 'pending';
+  const demo = order.provider === 'demo';
+  const checkout = order.checkoutUrl || '';
+  const safeCheckout = /^https?:\/\//.test(checkout) ? checkout.replace(/"/g, '%22') : '';
+  return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>${esc(db.settings.businessName || 'GestiStock')} — ${esc(order.number)}</title>
+  <style>
+    :root{color-scheme:light}
+    body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:18px;background:#f1f5f9;color:#0f172a}
+    .card{max-width:440px;margin:0 auto;background:#fff;border-radius:16px;padding:22px;box-shadow:0 10px 30px rgba(15,23,42,.08)}
+    h1{font-size:18px;margin:0 0 2px} .muted{color:#64748b;font-size:13px;margin:0}
+    table{width:100%;border-collapse:collapse;margin:14px 0;font-size:14px}
+    td,th{padding:7px 0;border-bottom:1px dashed #e2e8f0;vertical-align:top}
+    th{text-align:left;font-size:12px;text-transform:uppercase;color:#64748b}
+    .c{text-align:center;width:44px} .r{text-align:right;white-space:nowrap}
+    .tot{display:flex;justify-content:space-between;padding:4px 0;font-size:14px}
+    .tot.big{font-size:19px;font-weight:700;border-top:2px solid #0f172a;margin-top:8px;padding-top:10px}
+    .badge{display:inline-block;padding:3px 9px;border-radius:999px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600}
+    .cta{display:block;text-align:center;background:#0f766e;color:#fff;text-decoration:none;padding:13px;border-radius:10px;font-weight:700;margin-top:16px;border:0;width:100%;font-size:15px;cursor:pointer}
+    .cta.ghost{background:#fff;color:#0f766e;border:1px solid #0f766e}
+    .cta.danger{background:#b91c1c}
+    .cta+.cta{margin-top:8px}
+    .msg{margin-top:14px;padding:11px 13px;border-radius:10px;font-size:13px;background:#ecfdf5;color:#065f46}
+    .msg.warn{background:#fef3c7;color:#92400e}
+    @media print{body{background:#fff;padding:0}.card{box-shadow:none}.cta{display:none}}
+  </style></head><body><div class="card">
+    <h1>${esc(db.settings.businessName || 'GestiStock')}</h1>
+    <p class="muted">${esc(db.settings.address || '')}${db.settings.phone ? ` · ${esc(db.settings.phone)}` : ''}</p>
+    <p style="margin:14px 0 0"><strong>Commande ${esc(order.number)}</strong> <span class="badge">${esc(PAY_STATUS_TEXT[order.status] || order.status)}</span></p>
+    <table><thead><tr><th>Article</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="tot"><span>Sous-total</span><span>${money(order.subtotal)}</span></div>
+    ${order.discount ? `<div class="tot"><span>Remise</span><span>-${money(order.discount)}</span></div>` : ''}
+    <div class="tot big"><span>Total à payer</span><span>${money(order.total)}</span></div>
+    ${pending && safeCheckout && !demo ? `<a class="cta" href="${safeCheckout}">Payer ${money(order.total)} maintenant</a>` : ''}
+    ${pending && demo ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
+      <button class="cta ghost" id="demo-fail">Simuler un refus</button>` : ''}
+    ${order.status === 'paid' ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>` : ''}
+    ${order.status === 'failed' ? '<div class="msg warn">Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.</div>' : ''}
+    ${order.status === 'expired' ? '<div class="msg warn">Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.</div>' : ''}
+    ${order.status === 'refunded' ? '<div class="msg warn">Cette commande a été remboursée.</div>' : ''}
+    ${pending ? `<p class="muted" style="margin-top:12px">Commande réservée jusqu’à ${new Date(order.expiresAt).toLocaleString('fr-FR')}.</p>` : ''}
+    <p class="muted" style="margin-top:14px;text-align:center">${esc(order.provider === 'demo' ? 'Paiement de démonstration — aucun montant réel n’est débité.' : `Paiement sécurisé via ${esc({ stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack' }[order.provider] || order.provider)}.`)}</p>
+  </div>
+  ${demo ? `<script>
+    async function pay(outcome){const b=document.querySelectorAll('button');b.forEach(x=>x.disabled=true);
+      try{const r=await fetch('/api/payment-orders/public/'+encodeURIComponent(${JSON.stringify(order.token)})+'/demo-pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({outcome})});const d=await r.json();
+      if(!r.ok) throw new Error(d.error||'Erreur'); location.reload();}catch(e){alert(e.message);b.forEach(x=>x.disabled=false);} }
+    document.getElementById('demo-pay')?.addEventListener('click',()=>pay('paid'));
+    document.getElementById('demo-fail')?.addEventListener('click',()=>pay('fail'));
+  </script>` : ''}
+  </body></html>`;
+}
+app.get('/p/:token', wrap((req, res) => {
+  const db = getDb();
+  const order = (db.paymentOrders || []).find((o) => o.token === req.params.token);
+  res.set('Cache-Control', 'no-store').set('X-Robots-Tag', 'noindex, nofollow');
+  return res.status(order ? 200 : 404).type('html').send(paymentPage(order, db));
 }));
 
 const PUBLIC_DIR = path.join(ROOT, 'public');
@@ -3464,8 +3619,71 @@ async function sendDailyBriefingIfDue() {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/*  Résumé quotidien (notifications push + in-app)                     */
+/*  À l’heure choisie (dailyReportHour), un récapitulatif de la       */
+/*  journée est publié : ventes, encaissements, ruptures, paiements    */
+/*  en ligne, lots à retirer. Un seul envoi par jour.                  */
+/* ------------------------------------------------------------------ */
+const DAILY_REPORT_KEY = 'lastDailyReportDay';
+
+async function sendDailyReportIfDue() {
+  const db = getDb();
+  const s = db.settings;
+  if (!s.dailyReportEnabled) return;
+  const raw = s.dailyReportHour;
+  const [hh, mm] = (typeof raw === 'number' ? `${raw}:00` : String(raw || '20:00'))
+    .split(':').map((x) => Number(x) || 0);
+  const now = new Date();
+  const due = now.getHours() * 60 + now.getMinutes();
+  const day = now.toISOString().slice(0, 10);
+  db.meta = db.meta || {};
+  if (db.meta[DAILY_REPORT_KEY] === day) return;
+  if (due < hh * 60 + (mm || 0)) return;
+  db.meta[DAILY_REPORT_KEY] = day;
+  const cur = s.currency || 'FCFA';
+  const todaySales = (db.sales || []).filter((x) => sameDay(x.createdAt, now) && !x.cancelled);
+  const revenue = Math.round(todaySales.reduce((sum, x) => sum + Number(x.total || 0), 0));
+  const cash = Math.round(todaySales.reduce((sum, x) => sum + Number(x.paid || 0), 0));
+  const online = (db.paymentOrders || []).filter((o) => o.paidAt && sameDay(o.paidAt, now) && o.status === 'paid');
+  const onlineTotal = Math.round(online.reduce((sum, o) => sum + Number(o.total || 0), 0));
+  const low = (db.products || []).filter((p) => p.active !== false && p.kind !== 'service' && stockState(p) !== 'ok');
+  const out = low.filter((p) => stockState(p) === 'out').length;
+  const pending = db.paymentOrders || [];
+  const expiring = (db.lots || []).filter((l) => l.expiresAt && l.status !== 'disposed' && Number(l.remainingQty ?? l.qty ?? 0) > 0
+    && (new Date(`${l.expiresAt}T23:59:59`).getTime() - now.getTime()) / 86400000 <= Number(s.expiryAlertDays ?? 7));
+  const top = [...todaySales].sort((a, b) => Number(b.total || 0) - Number(a.total || 0))[0];
+  const lines = [
+    `Ventes du jour : ${revenue.toLocaleString('fr-FR')} ${cur} (${todaySales.length} ticket(s))`,
+    cash ? `Encaissé : ${cash.toLocaleString('fr-FR')} ${cur}` : '',
+    onlineTotal ? `Paiements en ligne : ${onlineTotal.toLocaleString('fr-FR')} ${cur} (${online.length})` : '',
+    top ? `Meilleure vente : ${top.number} · ${Math.round(Number(top.total || 0)).toLocaleString('fr-FR')} ${cur}` : 'Aucune vente enregistrée aujourd’hui.',
+    low.length ? `Stock : ${out} rupture(s), ${low.length - out} produit(s) sous le seuil` : 'Stock : aucun produit sous le seuil',
+    expiring.length ? `Lots à retirer : ${expiring.length} lot(s) périmé(s) ou proches de l’expiration` : '',
+    pending.filter((o) => o.status === 'pending').length ? `Paiements en ligne en attente : ${pending.filter((o) => o.status === 'pending').length}` : '',
+  ].filter(Boolean);
+  const message = lines.join('\n');
+  const notification = notify({
+    type: 'daily_summary',
+    title: `Résumé du ${now.toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}`,
+    message,
+    actor: 'Résumé quotidien',
+    severity: low.length || expiring.length ? 'warning' : 'info',
+    meta: { revenue, sales: todaySales.length, onlineTotal, low: low.length, expiring: expiring.length },
+  });
+  try { await dispatchPush(notification); } catch { /* jamais bloquant */ }
+  audit({ action: 'daily_summary', actor: null, label: `Résumé quotidien envoyé (${revenue.toLocaleString('fr-FR')} ${cur})`, severity: 'info' });
+  save();
+}
+
 function startBriefingScheduler() {
-  const tick = () => { sendDailyBriefingIfDue().catch((e) => console.error('Briefing :', e.message)); };
+  const tick = () => {
+    sendDailyBriefingIfDue().catch((e) => console.error('Briefing :', e.message));
+    sendDailyReportIfDue().catch((e) => console.error('Résumé quotidien :', e.message));
+    try { expirePendingOrders(); } catch (e) { console.error('Expiration paiements :', e.message); }
+    try { checkExpiringLots(); } catch (e) { console.error('Péremption des lots :', e.message); }
+    runDailyReconcile().catch((e) => console.error('Rapprochement :', e.message));
+  };
   setTimeout(tick, 20 * 1000);
   setInterval(tick, 10 * 60 * 1000).unref?.();
 }
@@ -3533,6 +3751,10 @@ export async function runCloudflareScheduledTasks() {
   } catch (e) {
     console.error('Briefing planifié :', e.message);
   }
+  try { await sendDailyReportIfDue(); } catch (e) { console.error('Résumé quotidien planifié :', e.message); }
+  try { expirePendingOrders(); } catch (e) { console.error('Expiration paiements :', e.message); }
+  try { checkExpiringLots(); } catch (e) { console.error('Péremption des lots :', e.message); }
+  try { await runDailyReconcile(); } catch (e) { console.error('Rapprochement planifié :', e.message); }
   await securityHousekeeping();
 }
 

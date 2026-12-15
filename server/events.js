@@ -78,6 +78,11 @@ export const NOTIF_TYPES = {
   login: { icon: '🔐', label: 'Connexion caisse' },
   cancel: { icon: '↩️', label: 'Vente annulée' },
   inventory: { icon: '📋', label: 'Inventaire' },
+  online_payment: { icon: '💳', label: 'Paiement en ligne' },
+  replenishment: { icon: '🔄', label: 'Demande de réassort' },
+  return: { icon: '↩️', label: 'Retour marchandise' },
+  expiry: { icon: '⏳', label: 'Péremption de lot' },
+  daily_summary: { icon: '📊', label: 'Résumé quotidien' },
   info: { icon: 'ℹ️', label: 'Information' },
 };
 
@@ -114,6 +119,9 @@ export function notify({
   if (db.notifications.length > 800) db.notifications.length = 800;
   save();
   broadcast('notification', notif);
+
+  // --- notifications push PWA (hors onglet ouvert) ---
+  import('./push.js').then(({ dispatchPush }) => dispatchPush(notif)).catch(() => {});
 
   // --- relais WhatsApp / SMS vers le téléphone du propriétaire ---
   try {
@@ -178,6 +186,7 @@ function shouldRelay(type) {
     case 'cancel': return true;
     case 'payment': return true;
     case 'purchase': return true;
+    case 'online_payment': return true;
     default: return false;
   }
 }

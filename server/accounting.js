@@ -52,6 +52,7 @@ const PAYMENT_ACCOUNT = {
   'mobile money': '531',
   carte: '521',
   banque: '521',
+  'en ligne': '521',
   crédit: '411',
   mixte: '571',
 };

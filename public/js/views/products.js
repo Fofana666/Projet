@@ -153,7 +153,7 @@ export async function renderProducts(root, ctx) {
     ? `<img src="${esc(p.image)}" alt="" style="width:38px;height:38px;border-radius:9px;object-fit:cover;border:1px solid var(--border);flex:0 0 38px" />`
     : `<div style="width:38px;height:38px;border-radius:9px;background:var(--bg-soft);display:grid;place-items:center;font-size:16px;flex:0 0 38px">📦</div>`}
                   <div style="min-width:0">
-                    <div class="strong small truncate">${esc(p.name)} ${p.active === false ? '<span class="pill">archivé</span>' : ''}</div>
+                    <div class="strong small truncate">${esc(p.name)} ${p.active === false ? '<span class="pill">archivé</span>' : ''} ${(p.variants || []).length ? `<span class="pill pill-info" style="font-size:.62rem">${(p.variants || []).length} variante(s)</span>` : ''}</div>
                     <div class="muted" style="font-size:.71rem">${esc([p.sku, p.barcode, p.brand, p.packaging].filter(Boolean).join(' · '))}</div>
                   </div>
                 </div>
@@ -172,7 +172,8 @@ export async function renderProducts(root, ctx) {
               <td style="text-align:right;white-space:nowrap">
                 ${canManage ? `
                 <button class="btn btn-ghost btn-sm" data-act="stock" title="Ajuster le stock">${icon('box')}</button>
-                <button class="btn btn-ghost btn-sm" data-act="edit" title="Modifier">${icon('edit')}</button>` : ''}
+                <button class="btn btn-ghost btn-sm" data-act="edit" title="Modifier">${icon('edit')}</button>
+                <button class="btn btn-ghost btn-sm" data-act="variants" title="Variantes (taille, couleur…)">🏷️</button>` : ''}
                 ${p.barcode ? '<button class="btn btn-ghost btn-sm" data-act="public" title="Données produit et prix publics gratuits" aria-label="Données publiques">🌍</button>' : ''}
                 <button class="btn btn-ghost btn-sm" data-act="history" title="Historique">${icon('clock')}</button>
               </td>
@@ -187,6 +188,7 @@ export async function renderProducts(root, ctx) {
         const pid = btn.closest('tr').dataset.pid;
         const p = products.find((x) => x.id === pid);
         if (btn.dataset.act === 'edit') openProductForm(p);
+        if (btn.dataset.act === 'variants') openVariants(p);
         if (btn.dataset.act === 'stock') openStockAdjust(p);
         if (btn.dataset.act === 'history') openHistory(p);
         if (btn.dataset.act === 'public') openPublicDataModal({ barcode: p.barcode, productName: p.name });
@@ -577,6 +579,115 @@ export async function renderProducts(root, ctx) {
   }
 
   /* --------------------- Ajustement stock ---------------------- */
+  /* --------------------- Variantes du produit ------------------- */
+  function openVariants(p) {
+    const cur = () => state.settings.currency || 'FCFA';
+    const m = openModal({
+      title: `Variantes — ${p.name}`,
+      wide: true,
+      body: '<div id="var-body"><div class="center"><div class="spinner"></div></div></div>',
+      footer: `<button class="btn" data-close>Fermer</button>`,
+    });
+    const body = m.overlay.querySelector('#var-body');
+    function paint() {
+      const variants = p.variants || [];
+      body.innerHTML = `
+        <div class="insight info"><span class="ii">🏷️</span><div>
+          Déclinez ce produit (taille, couleur, contenance…). Chaque variante peut avoir son propre prix,
+          son code-barres et son stock. Le stock global du produit reste la référence en caisse.
+        </div></div>
+        ${variants.length ? `<div class="table-wrap" style="margin-top:12px"><table>
+          <thead><tr><th>Variante</th><th class="num">Prix</th><th class="num">Stock suivi</th><th>Code-barres / SKU</th><th></th></tr></thead>
+          <tbody>${variants.map((v) => `<tr data-vid="${esc(v.id)}">
+            <td><strong>${esc(v.name)}</strong>${v.active === false ? ' <span class="pill">inactive</span>' : ''}</td>
+            <td class="num">${v.price !== null && v.price !== undefined ? money(v.price) : `<span class="muted small">prix du produit</span>`}</td>
+            <td class="num">${v.stock !== null && v.stock !== undefined ? num(v.stock) : '<span class="muted small">non suivi</span>'}</td>
+            <td class="small muted">${esc([v.sku, v.barcode].filter(Boolean).join(' · ') || '—')}</td>
+            <td style="text-align:right;white-space:nowrap">
+              <button class="btn btn-ghost btn-sm" data-vact="edit" data-vid="${esc(v.id)}" title="Modifier">${icon('edit')}</button>
+              <button class="btn btn-ghost btn-sm" data-vact="del" data-vid="${esc(v.id)}" title="Retirer">${icon('trash')}</button>
+            </td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : '<p class="muted small" style="margin-top:12px">Aucune variante pour ce produit.</p>'}
+        <div class="form-grid" style="margin-top:14px">
+          <div class="field"><label>Nom de la variante *</label><input class="input" id="var-name" placeholder="Ex : Taille L, Rouge, 1,5 L" /></div>
+          <div class="field"><label>Prix propre (${esc(cur())})</label><input class="input" id="var-price" inputmode="decimal" placeholder="Vide = prix du produit" /></div>
+          <div class="field"><label>Stock suivi</label><input class="input" id="var-stock" type="number" min="0" step="any" placeholder="Vide = non suivi" /></div>
+          <div class="field"><label>Code-barres</label><input class="input" id="var-barcode" placeholder="Facultatif" /></div>
+        </div>
+        <button class="btn btn-primary" id="var-add" style="margin-top:10px">${icon('plus')} Ajouter la variante</button>`;
+      body.querySelectorAll('[data-vact="edit"]').forEach((b) => b.addEventListener('click', () => {
+        const v = variants.find((x) => x.id === b.dataset.vid);
+        if (v) openVariantEdit(v);
+      }));
+      body.querySelectorAll('[data-vact="del"]').forEach((b) => b.addEventListener('click', async () => {
+        const ok = await confirmDialog({ title: 'Retirer cette variante ?', message: 'Le stock restant de la variante est reversé au stock global du produit.', confirmLabel: 'Retirer', danger: true });
+        if (!ok) return;
+        try {
+          const res = await api.del(`/api/products/${encodeURIComponent(p.id)}/variants/${encodeURIComponent(b.dataset.vid)}`);
+          p.variants = res.product?.variants || [];
+          p.stock = res.product?.stock ?? p.stock;
+          paint();
+          toast('Variante retirée', { type: 'info' });
+          await refreshProducts();
+          renderTable();
+        } catch (err) { toast(err.message, { type: 'danger' }); }
+      }));
+      body.querySelector('#var-add').addEventListener('click', async () => {
+        const name = body.querySelector('#var-name').value.trim();
+        if (!name) return toast('Nom de la variante requis', { type: 'warning' });
+        const payload = { name };
+        const price = body.querySelector('#var-price').value.trim();
+        const stock = body.querySelector('#var-stock').value.trim();
+        if (price !== '') payload.price = Number(price) || 0;
+        if (stock !== '') payload.stock = Number(stock) || 0;
+        const barcode = body.querySelector('#var-barcode').value.trim();
+        if (barcode) payload.barcode = barcode;
+        try {
+          const res = await api.post(`/api/products/${encodeURIComponent(p.id)}/variants`, payload);
+          p.variants = res.product?.variants || [];
+          p.stock = res.product?.stock ?? p.stock;
+          paint();
+          toast('Variante ajoutée', { type: 'success' });
+          await refreshProducts();
+          renderTable();
+        } catch (err) { toast(err.message, { type: 'danger' }); }
+      });
+    }
+    function openVariantEdit(v) {
+      const em = openModal({
+        title: `Modifier « ${v.name} »`,
+        narrow: true,
+        body: `
+          <div class="field"><label>Nom</label><input class="input" id="ve-name" value="${esc(v.name)}" /></div>
+          <div class="field"><label>Prix propre (vide = prix du produit)</label><input class="input" id="ve-price" inputmode="decimal" value="${v.price !== null && v.price !== undefined ? v.price : ''}" /></div>
+          <div class="field"><label>Stock suivi (vide = non suivi)</label><input class="input" id="ve-stock" type="number" min="0" step="any" value="${v.stock !== null && v.stock !== undefined ? v.stock : ''}" /></div>
+          <div class="field"><label>Code-barres</label><input class="input" id="ve-barcode" value="${esc(v.barcode || '')}" /></div>`,
+        footer: `<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="ve-save">Enregistrer</button>`,
+      });
+      em.overlay.querySelector('#ve-save').addEventListener('click', async () => {
+        const priceRaw = em.overlay.querySelector('#ve-price').value.trim();
+        const stockRaw = em.overlay.querySelector('#ve-stock').value.trim();
+        try {
+          const res = await api.put(`/api/products/${encodeURIComponent(p.id)}/variants/${encodeURIComponent(v.id)}`, {
+            name: em.overlay.querySelector('#ve-name').value.trim(),
+            price: priceRaw === '' ? null : Number(priceRaw) || 0,
+            stock: stockRaw === '' ? null : Number(stockRaw) || 0,
+            barcode: em.overlay.querySelector('#ve-barcode').value.trim(),
+          });
+          p.variants = res.product?.variants || [];
+          p.stock = res.product?.stock ?? p.stock;
+          em.close();
+          paint();
+          toast('Variante mise à jour', { type: 'success' });
+          await refreshProducts();
+          renderTable();
+        } catch (err) { em.setError(err.message); }
+      });
+    }
+    paint();
+  }
+
   function openStockAdjust(p) {
     const m = openModal({
       title: `Ajuster le stock — ${p.name}`,

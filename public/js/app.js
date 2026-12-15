@@ -32,6 +32,10 @@ import { renderAccounting } from './views/accounting.js';
 import { renderDeveloper, renderSupportInstance } from './views/developer.js';
 import { renderShopHome, renderShopProducts, renderShopSales } from './views/shop.js';
 import { renderPressing, renderPressingServices } from './views/pressing.js';
+import { renderPayments } from './views/payments.js';
+import { renderReplenish } from './views/replenish.js';
+import { renderLots } from './views/lots.js';
+import { renderInventory } from './views/inventory.js';
 import { ACTIVITIES, ACTIVITY_IDS, PRESSING_MOBILE_TABS, SHOP_MANAGER_VIEWS, SHOP_MOBILE_TABS, activityOf, isSimpleShop } from './activities.js';
 
 /* ------------------------------------------------------------------ */
@@ -47,10 +51,14 @@ const VIEWS = {
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
   transfers: { label: 'Transferts inter-boutiques', short: 'Transferts', icon: 'truck', perm: 'stores.manage', render: renderTransfers, group: '2 · Stock' },
+  replenish: { label: 'Réassort inter-boutiques', short: 'Réassort', icon: 'refresh', perm: 'stores.manage', render: renderReplenish, group: '2 · Stock' },
+  lots: { label: 'Lots & péremption', short: 'Lots', icon: 'clock', perm: 'stock.view', render: renderLots, group: '2 · Stock' },
+  inventory: { label: 'Couverture & rotation', short: 'Couverture', icon: 'chart', perm: 'reports.stock', render: renderInventory, group: '2 · Stock' },
   pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: '3 · Caisse & ventes' },
   sales: { label: 'Ventes & reçus', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSalesView, group: '3 · Caisse & ventes' },
   cash: { label: 'Caisse du jour', short: 'Caisse journée', icon: 'wallet', perm: 'pos.use', render: renderCashSessions, group: '3 · Caisse & ventes' },
   promotions: { label: 'Promotions', short: 'Promos', icon: 'tag', perm: 'sales.view.own', render: renderPromotions, group: '3 · Caisse & ventes' },
+  payments: { label: 'Paiements en ligne', short: 'En ligne', icon: 'credit', perm: 'sales.view.own', render: renderPayments, group: '3 · Caisse & ventes' },
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: '4 · Clients & comptabilité' },
   loyalty: { label: 'Fidélité', short: 'Fidélité', icon: 'spark', perm: 'clients.manage', render: renderLoyalty, group: '4 · Clients & comptabilité' },
   accounting: { label: 'Comptabilité & factures', short: 'Compta', icon: 'file', perm: 'reports.view', render: renderAccounting, group: '4 · Clients & comptabilité' },
@@ -102,7 +110,7 @@ function allowed(viewKey) {
   if (state.user?.role === 'developer') return false;
   if (viewKey === 'shop-home' && !isSimpleShop(state)) return false;
   if (viewKey === 'pressing' && currentActivity() !== 'pressing') return false;
-  if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers'].includes(viewKey)) return false;
+  if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers', 'replenish', 'lots', 'inventory'].includes(viewKey)) return false;
   if (isSimpleShop(state) && !SHOP_MANAGER_VIEWS.includes(viewKey)) return false;
   const perms = state.user?.perms || PERMS[state.user?.role] || [];
   if (perms.includes('*')) return true;
@@ -635,6 +643,10 @@ function subtitleGeneric(key) {
     case 'clients': return 'Crédits en cours et règlements';
     case 'purchases': return 'Entrées de marchandises et fournisseurs';
     case 'transfers': return 'Suivre les envois, réceptions partielles et écarts de stock';
+    case 'replenish': return 'Demander à une autre boutique de fournir les articles en rupture';
+    case 'lots': return 'Dates de péremption, alertes et retrait des lots périmés';
+    case 'inventory': return 'Jours de couverture, rotation et taux de rupture';
+    case 'payments': return 'Liens de paiement, réservations de stock et rapprochement';
     case 'notifications': return 'Tout ce qui se passe dans votre commerce';
     case 'reports': return 'Recettes, marges et performances';
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
@@ -657,7 +669,7 @@ function startLive() {
     onNotification: (notif) => {
       refreshBadges();
       // Le propriétaire est prévenu visuellement sur n'importe quel écran
-      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase', 'transfer'].includes(notif.type)) {
+      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase', 'transfer', 'online_payment', 'replenishment', 'return', 'expiry', 'daily_summary'].includes(notif.type)) {
         const type = notif.severity === 'danger' ? 'danger'
           : notif.severity === 'warning' ? 'warning'
             : notif.severity === 'success' ? 'success' : 'info';

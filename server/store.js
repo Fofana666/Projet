@@ -10,6 +10,7 @@ import {
   saveState as saveD1State,
 } from '../cloudflare/persistence.js';
 import { createSupabaseClient, supabaseConfig, supabaseRequested } from './supabase.js';
+import { relationalRequested, scheduleRelationalMirror, flushRelationalMirror, relationalStatus } from './supabase-relational.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.resolve(__dirname, '..');
@@ -114,6 +115,21 @@ export function defaultSettings() {
     requirePinForExpense: true,
     maxExpenseEmployee: 5000,
     requirePinForReprint: false,
+    // Paiements en ligne (checkout hébergé : Stripe, Mollie, Paystack ou démonstration)
+    onlinePaymentsEnabled: false,
+    paymentProvider: 'auto',      // auto | stripe | mollie | paystack | demo
+    paymentCountry: '',           // code ISO à 2 lettres (vide = pays du numéro propriétaire)
+    paymentAutoExpireMinutes: 30, // durée de réservation du stock
+    paymentReserveStock: true,    // bloquer le stock dès la demande de paiement
+    paymentPublicBaseUrl: '',     // URL publique utilisée dans les liens de retour (sinon PUBLIC_URL)
+    stripeSecretKey: '',
+    stripeWebhookSecret: '',
+    mollieApiKey: '',
+    paystackSecretKey: '',
+    // Notifications push PWA & résumé quotidien
+    pushEnabled: true,
+    expiryAlertDays: 7,           // alerte de péremption des lots (jours avant)
+    requirePinForReturn: true,    // retour marchandise validé par le propriétaire
     // Divers
     theme: 'light',
     receiptPrefix: 'VT',
@@ -145,6 +161,12 @@ export function defaultDb() {
     transfers: [],    // transferts de stock entre boutiques
     expenses: [],     // dépenses (créées ici pour éviter tout doublon)
     pressingOrders: [], // commandes de linge, isolées par boutique
+    paymentOrders: [], // demandes de paiement en ligne (commandes distinctes des ventes)
+    paymentEvents: [], // webhooks reçus (déduplication idempotente)
+    pushSubscriptions: [], // appareils abonnés aux notifications push PWA
+    replenishments: [], // demandes de réassort inter-boutiques
+    lots: [],          // lots de marchandises (traçabilité et péremption)
+    returns: [],       // retours et échanges
   };
 }
 
@@ -169,6 +191,7 @@ const ARRAY_COLLECTIONS = [
   'users', 'stores', 'categories', 'products', 'movements', 'sales', 'purchases',
   'suppliers', 'clients', 'expenses', 'notifications', 'audit', 'sessions', 'grants',
   'supportInvites', 'cashSessions', 'stockCounts', 'promotions', 'transfers', 'pressingOrders',
+  'paymentOrders', 'paymentEvents', 'pushSubscriptions', 'replenishments', 'lots', 'returns',
 ];
 
 function supabaseRuntime() {
@@ -184,6 +207,20 @@ export function storageMode() {
 
 export function storageHealthy() {
   return storageMode() !== 'supabase' || (supabaseReady && !supabaseLastError);
+}
+
+/* Miroir relationnel PostgreSQL (schéma gestistock) : vecteur d’écriture
+   complémentaire du document JSON, programmé après chaque sauvegarde. */
+export function relationalMirrorStatus() {
+  return { ...relationalStatus(), storage: storageMode(), supported: storageMode() === 'supabase' || relationalRequested() };
+}
+export { flushRelationalMirror, relationalRequested };
+
+/* Synchronisation immédiate du miroir (appelée par /api/health et le support). */
+export async function mirrorNow(db = null) {
+  if (!relationalRequested()) return null;
+  await initializeStore();
+  return flushRelationalMirror(db || getDb());
 }
 
 function sameDocument(a, b) {
@@ -402,6 +439,8 @@ export async function persistStore() {
           supabaseRevision = result.revision;
           supabaseLastError = null;
           if (supabaseRetryTimer) { clearTimeout(supabaseRetryTimer); supabaseRetryTimer = null; }
+          /* Miroir relationnel : programmé (groupé) après l’écriture confirmée du document. */
+          scheduleRelationalMirror(db);
         } catch (error) {
           if (error.code === 'GS_SUPABASE_CONFLICT') {
             // Une réponse réseau perdue peut suivre une écriture déjà confirmée par PostgreSQL.

@@ -43,9 +43,50 @@ npm run supabase:check
 
 La commande lit uniquement l’état et les sauvegardes de l’instance. Elle ne crée pas de données, n’affiche pas la clé et renvoie un code d’erreur si les droits de lecture ou les tables sont manquants. Sur un poste local, vous pouvez exporter les variables dans le terminal ou utiliser `.env.example` comme référence ; ne commitez jamais le fichier `.env` réel.
 
+## Miroir relationnel PostgreSQL (schéma `gestistock`)
+
+En plus du document JSON, GestiStock recopie chaque enregistrement dans des **tables PostgreSQL
+typées et indexées** du schéma privé `gestistock`, avec clés étrangères et vues de lecture.
+C’est le volet « PostgreSQL relationnel » de la feuille de route (priorité 3).
+
+- Migration : `supabase/migrations/20261215161500_gestistock_relational.sql` (à appliquer dans
+  Supabase → SQL Editor, ou `supabase db push`). Elle crée le schéma `gestistock` avec 21 tables (dont `tenants` et `settings`) :
+  `tenants`, `settings`, `stores`, `users`, `categories`, `suppliers`, `clients`, `products`,
+  `variants`, `lots`, `sales`, `sale_items`, `payment_orders`, `returns`, `replenishments`,
+  `transfers`, `expenses`, `movements`, `notifications`, `push_subscriptions` et `audit_log`,
+  leurs index, les vues `v_sales_by_day`, `v_product_coverage`, `v_lots_expiring`, et active
+  la **RLS** : aucun accès `anon`/`authenticated`, seul `service_role` (le serveur) lit et écrit.
+- Alimentation : `server/supabase-relational.js` remplace le miroir de l’instance après chaque
+  écriture confirmée du document (groupé, ~2 s, non bloquant) : 20 tables de données (plus
+  `gestistock.tenants`, créée à la demande) reçoivent `instance_id` comme clé d’entreprise ;
+  les lignes sont supprimées puis réinsérées dans l’ordre des clés étrangères.
+  Désactivable avec `GESTISTOCK_RELATIONAL=0`.
+- Aucun secret n’est recopié : ni hachages de PIN/mot de passe, ni jetons de session, ni clés
+  prestataires. Les items de retours/réassort/transferts restent en JSONB dans leur table.
+- Vérification : `GET /api/storage/relational` (propriétaire) donne l’état ; `POST /api/storage/relational/sync`
+  force une synchronisation ; `GET /api/health` expose `relational.syncedAt` et l’éventuelle erreur.
+  `relationalReport()` (module `server/supabase-relational.js`) compte les lignes côté PostgreSQL.
+- Exemples de lecture SQL (avec la clé `service_role`, jamais dans le navigateur) :
+
+```sql
+select store_id, day, sales_count, revenue from gestistock.v_sales_by_day
+ where instance_id = 'primary' order by day desc limit 30;
+
+select name, stock, sold_30d, coverage_days from gestistock.v_product_coverage
+ where instance_id = 'primary' and coverage_days is not null order by coverage_days limit 20;
+
+select number, expires_at, days_left from gestistock.v_lots_expiring
+ where instance_id = 'primary' and days_left <= 7 order by days_left;
+```
+
+- Le document JSON reste la **source de vérité** tant qu’un seul serveur écrit ; le miroir est là
+  pour les rapports SQL, les sauvegardes relationnelles et la préparation d’un passage à
+  plusieurs serveurs (transactions atomiques par table). Les sauvegardes GestiStock existantes
+  (`gestistock_backups`) restent inchangées.
+
 ## Limites et sauvegardes
 
-- Le stockage conserve le modèle JSON actuel de GestiStock (comptes, boutiques, stock, ventes, sessions, réglages, etc.) dans un document PostgreSQL ; ce n’est pas encore une migration relationnelle ni une synchronisation entre plusieurs serveurs.
+- Le stockage conserve le modèle JSON actuel de GestiStock (comptes, boutiques, stock, ventes, sessions, réglages, etc.) dans un document PostgreSQL ; le schéma relationnel `gestistock` en est le miroir, pas encore une source d’écriture concurrente ni une synchronisation entre plusieurs serveurs.
 - Limite configurée : **8 MiB** par état ou sauvegarde. Les 40 sauvegardes les plus récentes sont affichées ; les anciennes ne sont pas supprimées automatiquement.
 - Les sauvegardes Supabase sont distinctes des sauvegardes locales et des exports JSON sans secrets. Le disque reste utile comme copie indépendante pendant la transition ; conservez aussi une sauvegarde privée hors de l’hébergeur.
 - Le mode fichier reste le défaut si aucune configuration Supabase n’est présente. Cloudflare conserve son propre stockage D1 local, indépendant de cette intégration.

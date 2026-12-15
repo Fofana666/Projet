@@ -99,6 +99,20 @@ const ENDPOINTS = [
   '/api/ai/overview',
   '/api/alerts/status',
   '/api/currency',
+  '/api/lots?limit=500&filter=all',
+  '/api/lots?limit=500&filter=active',
+  '/api/lots?limit=500&filter=expiring',
+  '/api/lots?limit=500&filter=expired',
+  '/api/lots?limit=500&filter=disposed',
+  '/api/returns',
+  '/api/stats/inventory?days=7',
+  '/api/stats/inventory?days=30',
+  '/api/stats/inventory?days=90',
+  '/api/payment-orders?limit=200',
+  '/api/payments/providers',
+  '/api/payments/reconciliation',
+  '/api/replenishments?limit=200',
+  '/api/replenishments/suggestions',
 ];
 
 const year = new Date().getFullYear();
@@ -135,6 +149,42 @@ for (const acc of ACCOUNTS) {
   }
   out.users[acc.key] = dump;
   console.log(`✅ ${acc.name} (${out.accounts[acc.key].roleLabel}) : ${Object.keys(dump).length} réponses`);
+}
+
+/* Une commande de paiement en ligne payée en mode démonstration (page /p/:token) :
+   la démo montre ainsi une vente « en ligne » et son rapprochement, sans réseau. */
+const ownerToken = (await login('Awa', '1234'));
+try {
+  const ownerStore = ownerToken.store?.id || ownerToken.stores?.[0]?.id || '';
+  const products = out.users.owner['/api/products'] || [];
+  const product = products.find((p) => p.kind !== 'service' && Number(p.stock || 0) > 0);
+  if (product && out.users.owner['/api/settings']?.onlinePaymentsEnabled) {
+    const res = await fetch(`${BASE}/api/payment-orders`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken.token}`, 'X-Store-Id': ownerStore },
+      body: JSON.stringify({
+        items: [{ productId: product.id, qty: 1 }],
+        customerName: 'Client en ligne',
+        customerPhone: '+225 07 11 22 33',
+      }),
+    });
+    const order = await res.json();
+    if (order?.token) {
+      await fetch(`${BASE}/api/payment-orders/public/${order.token}/demo-pay`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome: 'paid' }),
+      });
+      console.log(`💳 Commande en ligne ${order.number} payée (mode démonstration)`);
+      const again = {};
+      for (const raw of ['/api/payment-orders?limit=200', '/api/payments/reconciliation', '/api/sales?limit=200', '/api/notifications?limit=200']) {
+        try { again[raw] = await get(ownerToken.token, raw, ownerStore); } catch { /* ignoré */ }
+      }
+      Object.assign(out.users.owner, again);
+    } else {
+      console.warn(`  ⚠️  commande en ligne non créée : ${order?.error || res.status}`);
+    }
+  }
+} catch (err) {
+  console.warn(`  ⚠️  paiement de démonstration : ${err.message}`);
 }
 
 fs.mkdirSync(path.dirname(OUT), { recursive: true });

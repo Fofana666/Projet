@@ -191,6 +191,11 @@ export async function renderPurchases(root, ctx) {
             <input class="input" id="pu-cost" inputmode="numeric" placeholder="Prix achat" style="width:110px" />
             <button class="btn btn-primary" id="pu-add">${icon('plus')}</button>
           </div>
+          <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+            <input class="input" id="pu-lot" placeholder="N° de lot (facultatif)" style="flex:1;min-width:130px" />
+            <input class="input" id="pu-exp" type="date" title="Date de péremption" style="width:160px" />
+            <span class="small muted" style="align-self:center">Date limite de consommation du lot (facultative)</span>
+          </div>
           <button class="btn btn-ghost btn-sm" id="pu-newprod" type="button" style="margin-top:8px;padding-left:0">
             ➕ Mon fournisseur m’a livré un produit qui n’est pas dans la liste
           </button>
@@ -233,7 +238,7 @@ export async function renderPurchases(root, ctx) {
         <table>
           <thead><tr><th>Produit</th><th class="num">Qté</th><th class="num">Prix achat</th><th class="num">Total</th><th></th></tr></thead>
           <tbody>${lines.map((l, i) => `<tr>
-            <td class="small">${esc(l.name)}</td>
+            <td class="small">${esc(l.name)}${l.lotNumber || l.expiresAt ? `<div class="muted" style="font-size:.7rem">Lot ${esc(l.lotNumber || '—')}${l.expiresAt ? ` · DLUO ${esc(l.expiresAt)}` : ''}</div>` : ''}</td>
             <td class="num">${l.qty}</td>
             <td class="num muted">${money(l.unitCost)}</td>
             <td class="num strong">${money(l.qty * l.unitCost)}</td>
@@ -307,8 +312,12 @@ export async function renderPurchases(root, ctx) {
       const cost = Number(m.overlay.querySelector('#pu-cost').value);
       if (!p) return m.setError('Choisissez un produit');
       if (!(qty > 0)) return m.setError('Quantité invalide');
-      lines.push({ productId: p.id, name: p.name, qty, unitCost: cost >= 0 ? cost : 0 });
+      const lotNumber = m.overlay.querySelector('#pu-lot').value.trim();
+      const expiresAt = m.overlay.querySelector('#pu-exp').value;
+      lines.push({ productId: p.id, name: p.name, qty, unitCost: cost >= 0 ? cost : 0, ...(lotNumber ? { lotNumber } : {}), ...(expiresAt ? { expiresAt } : {}) });
       m.overlay.querySelector('#pu-qty').value = '';
+      m.overlay.querySelector('#pu-lot').value = '';
+      m.overlay.querySelector('#pu-exp').value = '';
       renderLines();
     });
 

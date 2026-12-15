@@ -60,6 +60,13 @@ Une intégration de paiement fiable ne se limite pas à afficher un bouton « Pa
 
 ## 4. Feuille de route produit
 
+> **État au 15 décembre 2026 (version 1.0 / 1.14.0)** : les priorités 1, 2 et 3 ci-dessous
+> sont **en place**. Paiements en ligne : [PAIEMENTS.md](PAIEMENTS.md) ; miroir PostgreSQL
+> relationnel : [SUPABASE.md](SUPABASE.md). Reste pour la suite : multi-serveurs sur
+> PostgreSQL (transactions atomiques par table), inventaire cyclique assisté par code-barres
+> et gestion des unités/cartons, constats `disputed`/`partially_refunded` des prestataires
+> selon leur API.
+
 ### Priorité 1 — en place dans cette version
 - Transferts de stock inter-boutiques avec départ et réception distincts.
 - État « en transit », réception partielle et rapprochement des écarts.

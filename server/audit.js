@@ -68,6 +68,16 @@ export const AUDIT_LABELS = {
   lot_create: 'Lot enregistré',
   lot_dispose: 'Lot périmé retiré',
   daily_summary: 'Résumé quotidien envoyé',
+  subscription_checkout: 'Demande d’abonnement',
+  subscription_paid: 'Abonnement payé',
+  subscription_trial: 'Essai gratuit de l’abonnement',
+  subscription_reminder: 'Rappel d’abonnement',
+  subscription_grace: 'Abonnement en période de grâce',
+  subscription_expired: 'Abonnement expiré',
+  subscription_cancel: 'Renouvellement de l’abonnement désactivé',
+  subscription_resume: 'Renouvellement de l’abonnement réactivé',
+  subscription_revoked: 'Abonnement suspendu (remboursement)',
+  subscription_payment_expire: 'Demande d’abonnement annulée',
 };
 
 /**

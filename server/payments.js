@@ -119,6 +119,18 @@ const orders = () => { const d = getDb(); if (!Array.isArray(d.paymentOrders)) d
 const events = () => { const d = getDb(); if (!Array.isArray(d.paymentEvents)) d.paymentEvents = []; return d.paymentEvents; };
 const findOrder = (idOrToken) => orders().find((o) => o.id === idOrToken || o.token === idOrToken || o.number === idOrToken);
 
+/* Objets de commande particuliers (ex. abonnement) : au paiement confirmé
+   ils ne deviennent pas une vente caisse, mais déclenchent leur propre
+   traitement (activation de l’abonnement…). Enregistrés par les modules
+   (server/billing.js). Une commande sans « purpose » reste une vente. */
+const orderPurposes = new Map();
+export function registerOrderPurpose(purpose, handlers = {}) {
+  if (purpose) orderPurposes.set(String(purpose), handlers || {});
+  return orderPurposes.has(String(purpose));
+}
+const purposeOf = (order) => orderPurposes.get(String(order?.purpose || '')) || null;
+const isSaleOrder = (order) => !order?.purpose;
+
 function orderOut(o, d = getDb()) {
   return {
     ...o,
@@ -144,8 +156,11 @@ async function createSession(order, settings, baseUrl, fetchImpl = globalThis.fe
   const base = baseUrl.replace(/\/+$/, '');
   const currency = order.providerCurrency;
   const amountMinor = minorUnits(order.providerAmount, currency);
-  const productLabel = `${settings.businessName || 'GestiStock'} — commande ${order.number}`;
-  const metadata = { orderId: order.id, orderNumber: order.number, storeId: order.storeId };
+  const productLabel = order.label || `${settings.businessName || 'GestiStock'} — commande ${order.number}`;
+  const metadata = {
+    orderId: order.id, orderNumber: order.number, storeId: order.storeId,
+    ...(order.purpose ? { purpose: order.purpose } : {}),
+  };
 
   if (provider === 'demo') {
     return { checkoutUrl: `${base}/p/${order.token}`, providerId: `demo_${order.id}`, kind: 'demo' };
@@ -321,6 +336,7 @@ export function reservedQty(db, productId, exceptOrderId = null, now = Date.now(
   let qty = 0;
   for (const order of db.paymentOrders || []) {
     if (order.id === exceptOrderId) continue;
+    if (order.purpose) continue;
     if (order.status !== 'pending' || !order.reservesStock) continue;
     const exp = Date.parse(order.expiresAt || 0);
     if (exp && exp < now) continue;
@@ -500,6 +516,19 @@ export function markPaid(order, { providerRef = '', actorName = 'Paiement en lig
   if (!order.paidAt) order.paidAt = nowISO();
   if (providerRef) order.providerId = providerRef;
   releaseReservation(order, 'paid');
+  const purpose = purposeOf(order);
+  if (purpose?.onPaid) {
+    try {
+      purpose.onPaid(order, { actorName });
+    } catch (err) {
+      console.error('Commande ' + order.number + ' :', err.message);
+      order.failureReason = 'Activation impossible : ' + err.message;
+      save({ immediate: true });
+      return false;
+    }
+    save({ immediate: true });
+    return true;
+  }
   let sale = null;
   try {
     sale = completeOnlineSale(order, { actorName });
@@ -534,6 +563,16 @@ export function markRefunded(order, { reason = 'Remboursement', actorName = 'Sys
   order.refundedAt = nowISO();
   order.refundReason = reason;
   order.refundedBy = actorName;
+  const purpose = purposeOf(order);
+  if (purpose?.onRefunded) {
+    try {
+      purpose.onRefunded(order, { reason, actorName });
+    } catch (err) {
+      console.error('Remboursement ' + order.number + ' :', err.message);
+    }
+    save({ immediate: true });
+    return true;
+  }
   if (restock && order.saleId) {
     const sale = d.sales.find((s) => s.id === order.saleId);
     if (sale && !sale.refundedOnline) {
@@ -659,6 +698,7 @@ export function reconcileSummary({ day, scopeId = '', role = 'owner' } = {}) {
   const from = new Date(`${target}T00:00:00`).getTime();
   const to = from + 86400000;
   const relevant = orders().filter((o) => {
+    if (!isSaleOrder(o)) return false;
     const t = Date.parse(o.paidAt || o.createdAt || 0);
     if (!(t >= from && t < to)) return false;
     if (role === 'owner' || !scopeId) return true;
@@ -720,6 +760,7 @@ export async function runDailyReconcile(now = new Date()) {
   if (d.meta.lastReconcileDay === yesterday && d.meta.lastReconcileAt) return { skipped: true };
   // Filet de sécurité : une commande payée sans vente est rattrapée, une commande expirée est clôturée.
   for (const order of orders()) {
+    if (!isSaleOrder(order)) continue;
     if (order.status === 'paid' && !order.saleId) {
       try { completeOnlineSale(order, { actorName: 'Rapprochement automatique' }); } catch (err) { console.error('Rapprochement : vente manquante pour', order.number, err.message); }
     }
@@ -775,7 +816,7 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
 
   app.get('/api/payment-orders', requireAuth, safe((req, res) => {
     const d = getDb();
-    const all = orders();
+    const all = orders().filter((o) => isSaleOrder(o));
     let list = all;
     if (!['owner', 'developer'].includes(req.user.role)) {
       const storeIds = req.user.storeIds || [];
@@ -1003,7 +1044,8 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
     const settings = getDb().settings;
     res.json({
       order: {
-        number: order.number, status: order.status, statusLabel: TXT[order.status] || order.status,
+        number: order.number, purpose: order.purpose || 'sale', planName: order.planName || '',
+        status: order.status, statusLabel: TXT[order.status] || order.status,
         total: order.total, currency: order.currency, subtotal: order.subtotal, discount: order.discount,
         items: order.items.map((it) => ({ productName: it.productName, variantName: it.variantName || '', qty: it.qty, unitPrice: it.unitPrice, discount: it.discount || 0 })),
         customerName: order.customerName, note: order.note, createdAt: order.createdAt, paidAt: order.paidAt || null,

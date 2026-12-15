@@ -17,6 +17,7 @@ export async function renderSettings(root, ctx) {
 
   if (isOwner) {
     try { state.settings = await api.get('/api/settings'); } catch { /* ignore */ }
+    try { state.subscription = await api.get('/api/subscription'); } catch { /* ignore */ }
   }
 
   const UI = {
@@ -26,6 +27,8 @@ export async function renderSettings(root, ctx) {
       switchRow('printQrReceipt', 'Ajouter un QR code sur le ticket', 'Permet de retrouver la vente depuis un téléphone.'),
     ].join(''),
   };
+
+  const subscriptionPill = describeSubscription(state.subscription);
 
   root.innerHTML = `
     <div class="stack">
@@ -448,6 +451,21 @@ export async function renderSettings(root, ctx) {
             <button class="btn btn-ghost" id="push-test">Tester</button>
           </div>
           <p class="help" id="push-help" style="margin-top:8px"></p>
+        </div>
+      </div>
+
+      <div class="card" id="subscription-card">
+        <div class="card-head"><h3>${icon('credit')} Abonnement</h3>
+          <div class="spacer"></div>
+          <span class="pill ${subscriptionPill.tone}" id="sub-pill">${subscriptionPill.label}</span>
+        </div>
+        <div class="card-pad">
+          <p class="small soft" id="sub-summary">${esc(subscriptionPill.text)}</p>
+          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="sub-open">${icon('credit')} Gérer l’abonnement</button>
+            <button class="btn btn-ghost" id="sub-refresh" type="button">${icon('refresh')} Actualiser l’état</button>
+          </div>
+          <div id="sub-card-result" class="small" aria-live="polite" style="margin-top:8px"></div>
         </div>
       </div>
 
@@ -1021,6 +1039,36 @@ export async function renderSettings(root, ctx) {
     });
   }
 
+  root.querySelector('#sub-open')?.addEventListener('click', () => ctx.navigate('subscription'));
+  const refreshSubCard = async (announce = false) => {
+    const result = root.querySelector('#sub-card-result');
+    try {
+      const sub = await api.get('/api/subscription');
+      state.subscription = sub;
+      if (sub.settings) {
+        state.settings = {
+          ...state.settings,
+          subscriptionEnabled: sub.settings.subscriptionEnabled,
+          subscriptionTrialDays: sub.settings.subscriptionTrialDays,
+          subscriptionGraceDays: sub.settings.subscriptionGraceDays,
+          subscriptionReminderDays: sub.settings.subscriptionReminderDays,
+          subscriptionMonthlyPrice: sub.settings.subscriptionMonthlyPrice,
+          subscriptionAnnualPrice: sub.settings.subscriptionAnnualPrice,
+        };
+      }
+      const pill = describeSubscription(sub);
+      const pillEl = root.querySelector('#sub-pill');
+      if (pillEl) { pillEl.className = `pill ${pill.tone}`; pillEl.textContent = pill.label; }
+      const summary = root.querySelector('#sub-summary');
+      if (summary) summary.textContent = pill.text;
+      if (result) result.textContent = announce ? 'État de l’abonnement actualisé.' : '';
+    } catch (err) {
+      if (result) result.textContent = err.message;
+    }
+  };
+  root.querySelector('#sub-refresh')?.addEventListener('click', () => refreshSubCard(true));
+  refreshSubCard();
+
   root.querySelector('#add-store').addEventListener('click', () => openStoreForm());
 
   root.querySelector('#add-user').addEventListener('click', () => openUserForm());
@@ -1261,6 +1309,36 @@ export async function renderSettings(root, ctx) {
     try { state.categories = await api.get('/api/categories'); } catch { /* ignore */ }
   }
   renderCats();
+}
+
+/* Résumé lisible de l’abonnement pour la carte Paramètres */
+function describeSubscription(sub) {
+  if (!sub || !sub.enabled) {
+    return { tone: 'pill-info', label: 'gratuit', text: 'L’abonnement est désactivé : toutes les fonctions sont utilisées gratuitement, sans échéance.' };
+  }
+  const date = (iso) => {
+    const ms = Date.parse(iso || '');
+    return Number.isFinite(ms) && ms ? new Date(ms).toLocaleDateString('fr-FR') : '—';
+  };
+  if (sub.status === 'trial') {
+    return { tone: 'pill-info', label: 'essai gratuit', text: `Essai gratuit en cours : ${Number(sub.daysLeft || 0)} jour(s) restant(s) jusqu’au ${date(sub.trialEndsAt)}.` };
+  }
+  if (sub.status === 'active') {
+    return {
+      tone: sub.cancelAtPeriodEnd ? 'pill-warning' : 'pill-success', label: (sub.planName || 'actif').replace(/^Abonnement /, ''),
+      text: `${sub.planName || 'Abonnement'} actif jusqu’au ${date(sub.paidUntil)} (${Number(sub.daysLeft || 0)} jour(s) restant(s))${sub.cancelAtPeriodEnd ? ' — renouvellement désactivé' : ''}.`,
+    };
+  }
+  if (sub.status === 'grace') {
+    return { tone: 'pill-warning', label: 'paiement en retard', text: `L’abonnement a expiré le ${date(sub.paidUntil)} : délai de grâce jusqu’au ${date(sub.graceEndsAt)} avant le blocage de l’application.` };
+  }
+  if (sub.status === 'expired') {
+    return { tone: 'pill-danger', label: 'expiré', text: `L’abonnement a expiré${sub.paidUntil ? ` le ${date(sub.paidUntil)}` : sub.trialEndsAt ? ` le ${date(sub.trialEndsAt)}` : ''} : l’application est bloquée jusqu’au renouvellement.` };
+  }
+  if (sub.status === 'cancelled') {
+    return { tone: 'pill-danger', label: 'résilié', text: 'L’abonnement est résilié : l’application est bloquée jusqu’à une nouvelle souscription.' };
+  }
+  return { tone: '', label: sub.statusLabel || 'abonnement', text: 'Abonnement GestiStock.' };
 }
 
 function switchRow(key, label, desc) {

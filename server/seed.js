@@ -3,6 +3,7 @@ import { hashPin } from './auth.js';
 import { notify } from './events.js';
 import { AUDIT_LABELS } from './audit.js';
 import { chainAudit } from './firewall.js';
+import { ensureSubscription, activateSubscription } from './billing.js';
 
 /* ------------------------------------------------------------------ */
 /*  Générateur de démonstration                                        */
@@ -440,6 +441,17 @@ export function seedDemo({ blank = false } = {}) {
   };
   Object.assign(db, next);
   chainAudit();   // scelle le journal de démonstration (chaîne d'empreintes)
+  /* Abonnement de démonstration : instance abonnée (offre annuelle) */
+  if (db.settings.subscriptionEnabled) {
+    db.subscription = null;
+    ensureSubscription(db);
+    activateSubscription({
+      id: 'pay_seed_sub_annual', purpose: 'subscription', number: 'ABO-DEMO-0001',
+      planId: 'annual', planName: 'Abonnement annuel', period: 'year', periodDays: 365,
+      total: Number(db.settings.subscriptionAnnualPrice ?? 50000), currency: db.settings.currency || 'FCFA',
+      status: 'paid', paidAt: nowISO(), storeId: mainStore.id,
+    }, { actorName: 'Démonstration' });
+  }
   save({ immediate: true });
   return true;
 }

@@ -27,6 +27,7 @@ export const state = {
   stores: [],
   store: portal() === 'developer' ? '' : (storage.get(STORE_KEY) || ''),   // boutique active
   settings: {},
+  subscription: null,
   roles: {},
   products: [],
   categories: [],

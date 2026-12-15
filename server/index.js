@@ -48,6 +48,10 @@ import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySumma
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
 import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile } from './payments.js';
+import {
+  mountBilling, subscriptionSummary, runSubscriptionCheck, startOrResumeSubscription,
+  isSubscriptionOwnerPath, subscriptionGate,
+} from './billing.js';
 import { mountReplenish } from './replenish.js';
 import { mountCatalog, variantStockMove, createLot, consumeLots, checkExpiringLots, inventoryKpis } from './catalog.js';
 import { mountPush, dispatchPush } from './push.js';
@@ -234,7 +238,7 @@ function authOptional(req) {
 
 const SUPPORT_ROUTES = new Set([
   'GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/settings', 'GET /api/support/diagnostics',
-  'GET /api/support/instance', 'GET /api/support/source',
+  'GET /api/support/instance', 'GET /api/support/source', 'GET /api/subscription',
 ]);
 
 function requireAuth(req, res, next) {
@@ -244,6 +248,7 @@ function requireAuth(req, res, next) {
     return res.status(403).json({ error: 'Accès support limité aux fonctions autorisées en lecture seule' });
   }
   req.user = user;
+  if (user.role !== 'developer') return subscriptionGate(req, res, next);
   next();
 }
 
@@ -503,6 +508,11 @@ app.post('/api/setup', wrap(async (req, res) => {
   owner.activeStoreId = db.stores[0].id;
   db.meta.currentStoreId = db.stores[0].id;
   db.meta.schema = 2;
+  /* Abonnement : l’essai gratuit démarre à la création de la boutique */
+  if (db.settings.subscriptionEnabled) {
+    db.subscription = null;
+    startOrResumeSubscription(db);
+  }
   db.categories = (activity === 'pressing'
     ? [['Vêtements', '#0d9488'], ['Maison', '#3b82f6'], ['Autres services', '#8b5cf6']]
     : [['Alimentation', '#f59e0b'], ['Boissons', '#3b82f6'], ['Hygiène', '#10b981'], ['Divers', '#8b5cf6']])
@@ -728,6 +738,9 @@ app.get('/api/auth/me', requireAuth, wrap((req, res) => {
     stores: storesOf(req.user).map((st) => ({ ...mainStoreOut(st), address: st.address || '' })),
     currentStore: currentStore(req.user)?.id || '',
     activity: req.user.role === 'developer' ? null : effectiveActivity(currentStore(req.user)),
+    subscription: req.user.role === 'developer'
+      ? { enabled: false, status: 'free', blocked: false, active: true }
+      : subscriptionSummary(getDb()),
     roles: Object.fromEntries(Object.entries(ROLES).filter(([, v]) => !v.internal).map(([k, v]) => [k, {
       label: v.label, description: v.description,
     }])),
@@ -1129,6 +1142,18 @@ app.get('/api/events', (req, res) => {
   const sid = req.tokenData?.sid;
   if (!sid || !sessionValid(sid, user)) {
     return res.status(401).json({ error: 'Session expirée, reconnectez-vous' });
+  }
+  const gateBlocked = (() => {
+    const db = getDb();
+    if (!db.settings.subscriptionEnabled) return null;
+    const summary = subscriptionSummary(db);
+    return summary.blocked && !isSubscriptionOwnerPath(req.method, req.path, user) ? summary : null;
+  })();
+  if (gateBlocked) {
+    return res.status(402).json({
+      error: 'Abonnement expiré : renouvelez l’abonnement pour retrouver le direct.',
+      code: 'SUBSCRIPTION_EXPIRED', subscription: gateBlocked,
+    });
   }
   res.writeHead(200, {
     'Content-Type': 'text/event-stream',
@@ -3135,12 +3160,14 @@ app.get('/api/settings', requireAuth, wrap((req, res) => {
     thermalEnabled: db.settings.thermalEnabled,
     thermalWidth: db.settings.thermalWidth,
     autoPrintThermal: db.settings.autoPrintThermal,
+    subscriptionEnabled: !!db.settings.subscriptionEnabled,
   });
 }));
 
 app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req, res) => {
   const db = getDb();
   const allowed = Object.keys(defaultSettings());
+  const hadSubscription = !!db.settings.subscriptionEnabled;
   const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency, activity: normalizeActivity(db.settings.activity) };
   const activity = req.body?.activity === undefined ? undefined : requestedActivity(req.body.activity);
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
@@ -3148,14 +3175,16 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     'maxExpenseEmployee',
     'sessionHours', 'maxLoginAttempts', 'lockoutMinutes', 'ownerUnlockMinutes',
     'minPinLength', 'passwordRequiredForOwner', 'twoFactorRequired', 'autoBackupHours',
-    'thermalCopies', 'paymentAutoExpireMinutes', 'expiryAlertDays'];
+    'thermalCopies', 'paymentAutoExpireMinutes', 'expiryAlertDays',
+    'subscriptionTrialDays', 'subscriptionGraceDays', 'subscriptionReminderDays',
+    'subscriptionMonthlyPrice', 'subscriptionAnnualPrice'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
     'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour',
     'aiEnabled', 'employeeLock', 'requirePinForStockAdjust', 'requirePinForProductEdit',
     'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock',
-    'pushEnabled', 'requirePinForReturn'];
+    'pushEnabled', 'requirePinForReturn', 'subscriptionEnabled'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
     if (!isValidPhone(req.body.ownerPhone, country)) {
@@ -3177,9 +3206,18 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
       } else db.settings[key] = Number(raw) || 0;
       continue;
     }
-    if (numeric.includes(key)) db.settings[key] = Number(req.body[key]) || 0;
+    if (numeric.includes(key)) db.settings[key] = Math.max(0, Number(req.body[key]) || 0);
     else if (bools.includes(key)) db.settings[key] = !!req.body[key];
     else db.settings[key] = String(req.body[key]).slice(0, 400);
+  }
+  db.settings.subscriptionTrialDays = Math.max(0, Math.min(90, Number(db.settings.subscriptionTrialDays) || 0));
+  db.settings.subscriptionGraceDays = Math.max(0, Math.min(60, Number(db.settings.subscriptionGraceDays) || 0));
+  db.settings.subscriptionReminderDays = Math.max(1, Math.min(60, Number(db.settings.subscriptionReminderDays) || 7));
+  /* Activation de l’abonnement (passage de désactivé à activé) : un essai
+     gratuit démarre (ou l’abonnement en cours est conservé). Modifier les
+     prix ou l’échéance ne relance jamais un essai. */
+  if (db.settings.subscriptionEnabled && !hadSubscription && req.body?.subscriptionEnabled !== undefined) {
+    startOrResumeSubscription(db);
   }
   if (activity) {
     db.settings.activity = activity;
@@ -3446,6 +3484,8 @@ mountLive(app, { requireAuth, requirePerm, storesOf });
 
 /* Paiements en ligne (commandes hébergées, webhooks signés, rapprochement) */
 mountPayments(app, { requireAuth, requirePerm, writeStore, scopeOf, ownerAuthorization });
+/* Abonnement mensuel / annuel (offres, paiement, échéances, accès) */
+mountBilling(app, { requireAuth, requirePerm, writeStore });
 /* Réassort inter-boutiques (demandes, approbation, transfert automatique) */
 mountReplenish(app, { requireAuth, requirePerm, scopeOf, writeStore });
 /* Catalogue avancé : variantes, lots & péremption, retours, KPI stock */
@@ -3477,7 +3517,8 @@ function paymentPage(order, db) {
     return `<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
       <title>Paiement</title><body style="font-family:system-ui;padding:40px;text-align:center;color:#334155"><h2>Paiement</h2><p>Commande introuvable ou expirée.</p></body></html>`;
   }
-  const rows = (order.items || []).map((it) => `<tr><td>${esc(it.productName)}${it.variantName ? ` — ${esc(it.variantName)}` : ''}</td><td class="c">${esc(it.qty)}</td><td class="r">${money((Number(it.unitPrice) || 0) * (Number(it.qty) || 0) - (Number(it.discount) || 0))}</td></tr>`).join('');
+  const isSubscription = order.purpose === 'subscription';
+  const rows = (order.items || []).map((it) => `<tr><td>${esc(it.productName)}${it.variantName ? ` — ${esc(it.variantName)}` : ''}${isSubscription && order.periodDays ? `<br/><span class="muted">${esc(order.periodDays)} jours d’accès à GestiStock</span>` : ''}</td><td class="c">${esc(it.qty)}</td><td class="r">${money((Number(it.unitPrice) || 0) * (Number(it.qty) || 0) - (Number(it.discount) || 0))}</td></tr>`).join('');
   const pending = order.status === 'pending';
   const demo = order.provider === 'demo';
   const checkout = order.checkoutUrl || '';
@@ -3506,19 +3547,22 @@ function paymentPage(order, db) {
   </style></head><body><div class="card">
     <h1>${esc(db.settings.businessName || 'GestiStock')}</h1>
     <p class="muted">${esc(db.settings.address || '')}${db.settings.phone ? ` · ${esc(db.settings.phone)}` : ''}</p>
-    <p style="margin:14px 0 0"><strong>Commande ${esc(order.number)}</strong> <span class="badge">${esc(PAY_STATUS_TEXT[order.status] || order.status)}</span></p>
-    <table><thead><tr><th>Article</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead><tbody>${rows}</tbody></table>
+    <p style="margin:14px 0 0"><strong>${isSubscription ? 'Abonnement' : 'Commande'} ${esc(order.number)}</strong> <span class="badge">${esc(PAY_STATUS_TEXT[order.status] || order.status)}</span></p>
+    ${isSubscription ? `<p class="muted" style="margin-top:2px">${esc(order.planName || order.planItemName || 'Abonnement GestiStock')}</p>` : ''}
+    <table><thead><tr><th>${isSubscription ? 'Offre' : 'Article'}</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="tot"><span>Sous-total</span><span>${money(order.subtotal)}</span></div>
     ${order.discount ? `<div class="tot"><span>Remise</span><span>-${money(order.discount)}</span></div>` : ''}
     <div class="tot big"><span>Total à payer</span><span>${money(order.total)}</span></div>
     ${pending && safeCheckout && !demo ? `<a class="cta" href="${safeCheckout}">Payer ${money(order.total)} maintenant</a>` : ''}
     ${pending && demo ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
       <button class="cta ghost" id="demo-fail">Simuler un refus</button>` : ''}
-    ${order.status === 'paid' ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>` : ''}
+    ${order.status === 'paid' ? (isSubscription
+    ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
+    : `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
     ${order.status === 'failed' ? '<div class="msg warn">Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.</div>' : ''}
     ${order.status === 'expired' ? '<div class="msg warn">Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.</div>' : ''}
     ${order.status === 'refunded' ? '<div class="msg warn">Cette commande a été remboursée.</div>' : ''}
-    ${pending ? `<p class="muted" style="margin-top:12px">Commande réservée jusqu’à ${new Date(order.expiresAt).toLocaleString('fr-FR')}.</p>` : ''}
+    ${pending ? `<p class="muted" style="margin-top:12px">${isSubscription ? 'Lien de paiement valable jusqu’à' : 'Commande réservée jusqu’à'} ${new Date(order.expiresAt).toLocaleString('fr-FR')}.</p>` : ''}
     <p class="muted" style="margin-top:14px;text-align:center">${esc(order.provider === 'demo' ? 'Paiement de démonstration — aucun montant réel n’est débité.' : `Paiement sécurisé via ${esc({ stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack' }[order.provider] || order.provider)}.`)}</p>
   </div>
   ${demo ? `<script>
@@ -3682,6 +3726,7 @@ function startBriefingScheduler() {
     sendDailyReportIfDue().catch((e) => console.error('Résumé quotidien :', e.message));
     try { expirePendingOrders(); } catch (e) { console.error('Expiration paiements :', e.message); }
     try { checkExpiringLots(); } catch (e) { console.error('Péremption des lots :', e.message); }
+    try { runSubscriptionCheck(); } catch (e) { console.error('Abonnement :', e.message); }
     runDailyReconcile().catch((e) => console.error('Rapprochement :', e.message));
   };
   setTimeout(tick, 20 * 1000);
@@ -3754,6 +3799,7 @@ export async function runCloudflareScheduledTasks() {
   try { await sendDailyReportIfDue(); } catch (e) { console.error('Résumé quotidien planifié :', e.message); }
   try { expirePendingOrders(); } catch (e) { console.error('Expiration paiements :', e.message); }
   try { checkExpiringLots(); } catch (e) { console.error('Péremption des lots :', e.message); }
+  try { runSubscriptionCheck(); } catch (e) { console.error('Abonnement planifié :', e.message); }
   try { await runDailyReconcile(); } catch (e) { console.error('Rapprochement planifié :', e.message); }
   await securityHousekeeping();
 }

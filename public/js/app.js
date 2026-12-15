@@ -36,6 +36,7 @@ import { renderPayments } from './views/payments.js';
 import { renderReplenish } from './views/replenish.js';
 import { renderLots } from './views/lots.js';
 import { renderInventory } from './views/inventory.js';
+import { renderSubscription } from './views/subscription.js';
 import { ACTIVITIES, ACTIVITY_IDS, PRESSING_MOBILE_TABS, SHOP_MANAGER_VIEWS, SHOP_MOBILE_TABS, activityOf, isSimpleShop } from './activities.js';
 
 /* ------------------------------------------------------------------ */
@@ -70,6 +71,7 @@ const VIEWS = {
   security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: '5 · Alertes & réglages' },
   developer: { label: 'Espace développeur', short: 'Développeur', icon: 'code', perm: 'support.view', render: renderDeveloper, group: '5 · Alertes & réglages' },
   'support-instance': { label: 'Instance autorisée', short: 'Instance', icon: 'home', perm: 'support.instance', render: renderSupportInstance, group: '5 · Alertes & réglages' },
+  subscription: { label: 'Abonnement', short: 'Abonnement', icon: 'credit', perm: 'settings.manage', render: renderSubscription, group: '5 · Alertes & réglages' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: '5 · Alertes & réglages' },
 };
 
@@ -173,6 +175,7 @@ const nav = {
   current: '',
   cleanup: null,
   timer: null,
+  wallTimer: null,
   els: {},
 };
 
@@ -267,6 +270,7 @@ async function boot() {
     }
     state.user = me.user;
     state.stores = me.stores || [];
+    state.subscription = me.subscription || null;
     if (state.user?.role === 'developer') setStore('');
     if (!state.store || !state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
@@ -303,6 +307,7 @@ function renderAuth() {
     }
     state.user = me.user;
     state.stores = me.stores || [];
+    state.subscription = me.subscription || null;
     if (state.user?.role === 'developer') setStore('');
     if (!state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
@@ -317,6 +322,56 @@ function renderAuth() {
 /* ------------------------------------------------------------------ */
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
+/* Écran de blocage quand l’abonnement est expiré ou résilié : les
+   employés voient un message clair, le propriétaire garde l’accès pour
+   régulariser (offre mensuelle ou annuelle) depuis « Abonnement ». */
+function subscriptionWall() {
+  const sub = state.subscription || {};
+  const blockedSub = !!(state.subscription && sub.enabled && sub.blocked)
+    && state.user?.role !== 'owner' && !portal();
+  if (!blockedSub) return false;
+  if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
+  if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
+  stopLive();
+  app.innerHTML = `<div class="center"><div class="card card-pad sub-wall" style="max-width:470px;text-align:center">
+    <div style="font-size:2.2rem">📅</div>
+    <h2 style="margin:8px 0">Abonnement expiré</h2>
+    <p class="soft small">L’abonnement GestiStock de « ${esc(state.settings.businessName || 'votre commerce')} » n’est plus actif
+      (${esc(sub.statusLabel || 'abonnement expiré')}). Les ventes et les données sont conservées : elles reviennent
+      dès que le propriétaire renouvelle l’abonnement.</p>
+    <p class="small muted" style="margin-top:8px">${state.user ? `Connecté(e) en tant que ${esc(state.user.name)} —` : ''} demandez au propriétaire de régler l’abonnement depuis son écran « Abonnement ».</p>
+    <div class="row" style="justify-content:center;gap:8px;margin-top:14px;flex-wrap:wrap">
+      <button class="btn" id="sub-wall-check">${icon('refresh')} Vérifier à nouveau</button>
+      <button class="btn btn-ghost" id="sub-wall-logout">${icon('logout')} Se déconnecter</button>
+    </div>
+    <p class="small muted" id="sub-wall-status" style="margin-top:8px"></p>
+  </div></div>`;
+  const logout = async () => {
+    try { await api.post('/api/auth/logout'); } catch { /* session déjà fermée */ }
+    setToken('');
+    state.user = null;
+    state.subscription = null;
+    const ev = new CustomEvent('gestistock:logout', { cancelable: true });
+    if (!window.dispatchEvent(ev)) location.reload();
+  };
+  const check = async () => {
+    const status = app.querySelector('#sub-wall-status');
+    try {
+      const me = await api.get('/api/auth/me');
+      state.subscription = me.subscription || null;
+      if (!state.subscription?.blocked) { location.reload(); return; }
+      if (status) status.textContent = `Toujours bloqué (${state.subscription.statusLabel || state.subscription.status}).`;
+    } catch (err) {
+      if (status) status.textContent = err.message;
+    }
+  };
+  app.querySelector('#sub-wall-logout')?.addEventListener('click', logout);
+  app.querySelector('#sub-wall-check')?.addEventListener('click', check);
+  if (nav.wallTimer) clearInterval(nav.wallTimer);
+  nav.wallTimer = setInterval(check, 15000);
+  return true;
+}
+
 export function renderShell({ reset = false } = {}) {
   if (!state.user || !acceptsPortal(state.user)) {
     discardPortalToken(state.user);
@@ -324,6 +379,8 @@ export function renderShell({ reset = false } = {}) {
     renderAuth();
     return;
   }
+  if (subscriptionWall()) return;
+  if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
   const views = visibleViews();
   if (reset || !views.find(([k]) => k === nav.current)) nav.current = defaultView();
   const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
@@ -433,6 +490,7 @@ export function renderShell({ reset = false } = {}) {
   app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
   /* Le bandeau « Caisse en direct » reste visible sur tous les écrans. */
   app.querySelector('#live-pill')?.addEventListener('click', () => navigate('live'));
+  app.querySelector('#sub-nav-pill')?.addEventListener('click', () => navigate('subscription'));
   app.querySelector('#user-chip')?.addEventListener('click', () => navigate(isSupport ? 'developer' : 'settings'));
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
 
@@ -580,6 +638,10 @@ function applyTheme(theme) {
 /* ------------------------------------------------------------------ */
 export function navigate(key, params = {}) {
   if (!state.user || !acceptsPortal(state.user)) return renderShell();
+  if (state.subscription?.enabled && state.subscription.blocked && state.user.role !== 'owner' && !portal()) {
+    renderShell();
+    return;
+  }
   if (!VIEWS[key] || !allowed(key)) key = defaultView();
   nav.current = key;
   const view = viewFor(key);
@@ -647,6 +709,7 @@ function subtitleGeneric(key) {
     case 'lots': return 'Dates de péremption, alertes et retrait des lots périmés';
     case 'inventory': return 'Jours de couverture, rotation et taux de rupture';
     case 'payments': return 'Liens de paiement, réservations de stock et rapprochement';
+    case 'subscription': return 'Offres mensuelle et annuelle, échéances et paiements de l’abonnement';
     case 'notifications': return 'Tout ce qui se passe dans votre commerce';
     case 'reports': return 'Recettes, marges et performances';
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';

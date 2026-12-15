@@ -126,6 +126,13 @@ export function defaultSettings() {
     stripeWebhookSecret: '',
     mollieApiKey: '',
     paystackSecretKey: '',
+    // Abonnement GestiStock (offres mensuelle et annuelle)
+    subscriptionEnabled: true,      // false = application gratuite, sans abonnement
+    subscriptionTrialDays: 14,      // essai gratuit au démarrage / à l'activation
+    subscriptionGraceDays: 3,       // délai de grâce après l'échéance
+    subscriptionReminderDays: 7,    // premier rappel avant l'échéance (jours)
+    subscriptionMonthlyPrice: 5000, // prix de l'offre mensuelle (30 jours)
+    subscriptionAnnualPrice: 50000, // prix de l'offre annuelle (365 jours)
     // Notifications push PWA & résumé quotidien
     pushEnabled: true,
     expiryAlertDays: 7,           // alerte de péremption des lots (jours avant)
@@ -167,6 +174,7 @@ export function defaultDb() {
     replenishments: [], // demandes de réassort inter-boutiques
     lots: [],          // lots de marchandises (traçabilité et péremption)
     returns: [],       // retours et échanges
+    subscription: null, // abonnement de l'instance (essai, échéance, offre en cours)
   };
 }
 

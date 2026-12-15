@@ -113,6 +113,7 @@ const ENDPOINTS = [
   '/api/payments/reconciliation',
   '/api/replenishments?limit=200',
   '/api/replenishments/suggestions',
+  '/api/subscription',
 ];
 
 const year = new Date().getFullYear();

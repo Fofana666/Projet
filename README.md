@@ -13,11 +13,12 @@ et tout est journalisé.
 
 **Version 1.0** — paiements en ligne réels (Stripe, Mollie, Paystack), PostgreSQL relationnel
 en miroir optionnel, variantes et lots avec dates de péremption, retours/échanges, demandes de
-réassort inter-boutiques, indicateurs de couverture/rotation/rupture et notifications push PWA
-avec résumé quotidien.
+réassort inter-boutiques, indicateurs de couverture/rotation/rupture, notifications push PWA
+avec résumé quotidien et **abonnement mensuel ou annuel** (essai gratuit, échéance, blocage).
 
-Fonctionne sur **téléphone, tablette et ordinateur**, sans abonnement et sans base de
-données à installer : un petit serveur Node.js + un fichier de données local.
+Fonctionne sur **téléphone, tablette et ordinateur**, sans base de données à installer :
+un petit serveur Node.js + un fichier de données local. L’abonnement est **désactivable** :
+sans abonnement, l’application reste entièrement gratuite (voir [ABONNEMENT.md](ABONNEMENT.md)).
 Le stockage PostgreSQL **Supabase** est disponible en option (voir [SUPABASE.md](SUPABASE.md)).
 
 > **Lien public de démonstration :** <https://fofana666.github.io/Projet/> — GitHub Pages
@@ -183,6 +184,7 @@ les alertes WhatsApp/SMS (vous choisissez le pays avec l'indicatif).
 | Nom | Rôle | Code PIN |
 |---|---|---|
 | **Awa** | Propriétaire | `1234` |
+| **Adama** | Gérante | `5555` |
 | **Koffi** | Caissier | `1111` |
 | **Fatou** | Magasinier | `2222` |
 
@@ -273,6 +275,13 @@ d'accueil »** pour l'utiliser comme une application.
 **Mes boutiques**
 - création, modification, ouverture/fermeture, responsable
 - rattachement de chaque membre aux boutiques autorisées
+
+**Abonnement (propriétaire seul)**
+- activer / désactiver l’abonnement (désactivé = application gratuite, sans échéance)
+- prix de l’offre **mensuelle** (30 jours) et de l’offre **annuelle** (365 jours)
+- essai gratuit, délai de grâce après l’échéance, premier rappel avant échéance
+- paiement par le prestataire de **Paiements en ligne** (Stripe, Mollie, Paystack ou
+  mode Démonstration), historique des paiements et export CSV — voir [ABONNEMENT.md](ABONNEMENT.md)
 
 **Alertes & notifications**
 - alerte à chaque vente

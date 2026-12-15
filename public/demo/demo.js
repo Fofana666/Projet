@@ -195,7 +195,7 @@ function demoMe() {
   const user = { ...(base.user || {}), perms: [...(base.user?.perms || [])] };
   if (user.role === 'gerant' && !user.perms.includes('pressing.manage')) user.perms.push('pressing.manage');
   const stores = (base.stores || boot.accounts[demo.accountKey]?.stores || []).map(demoStore);
-  return { ...base, user, stores, activity: demoActivity(base.currentStore || stores[0]?.id) };
+  return { ...base, user, stores, subscription: { ...demoSubscription }, activity: demoActivity(base.currentStore || stores[0]?.id) };
 }
 function demoStores() {
   const base = boot.users.owner?.['/api/stores'] || { stores: boot.accounts.owner.stores, stats: [] };
@@ -220,6 +220,48 @@ function bindActivities(root, after) {
   }));
 }
 
+/* Abonnement en démonstration : instance abonnée (offre annuelle) pour que
+   la vue « Abonnement » soit lisible sans calculatrice ; tout achat est
+   simulé côté navigateur, rien n'est envoyé. */
+const demoSubscriptionPayments = [
+  { id: 'demo-pay-sub-1', number: `ABO-${boot.year}-0001`, purpose: 'subscription', planId: 'annual', planName: 'Abonnement annuel', period: 'year', periodDays: 365, total: 50000, currency: 'FCFA', status: 'paid', statusLabel: 'Payée', provider: 'demo', providerLabel: 'Démonstration', createdAt: new Date(Date.now() - 40 * 86400000).toISOString(), paidAt: new Date(Date.now() - 40 * 86400000).toISOString(), subscriptionUntil: new Date(Date.now() + 325 * 86400000).toISOString() },
+];
+const demoSubscription = {
+  enabled: true, status: 'active', statusLabel: 'Abonnement actif', active: true, blocked: false, grace: false,
+  daysLeft: 325, planId: 'annual', planName: 'Abonnement annuel', period: 'year',
+  paidUntil: new Date(Date.now() + 325 * 86400000).toISOString(),
+  trialEndsAt: new Date(Date.now() - 26 * 86400000).toISOString(), graceEndsAt: null,
+  cancelAtPeriodEnd: false, autoRenew: true, startedAt: new Date(Date.now() - 40 * 86400000).toISOString(),
+  lastPaidAt: new Date(Date.now() - 40 * 86400000).toISOString(), lastPaymentNumber: `ABO-${boot.year}-0001`,
+  currency: 'FCFA', trialDays: 14, graceDays: 3, reminderDays: 7,
+};
+function demoSubscriptionPayload() {
+  const currency = state.settings.currency || 'FCFA';
+  const monthly = 5000; const annual = 50000;
+  const planFeatures = [
+    'Caisse, ventes, stock et clients sans limite',
+    'Multi-boutiques, équipe, transferts et réassort',
+    'Rapports, comptabilité, dépenses et intelligence locale',
+    'Paiements en ligne, notifications push et sauvegardes',
+  ];
+  const plans = [
+    { id: 'monthly', name: 'Mensuel', label: 'Abonnement mensuel', period: 'month', periodLabel: 'mois', days: 30, price: monthly, currency, perMonth: monthly, savingsPercent: 0, description: 'Toutes les fonctions de GestiStock, sans engagement, renouvelable chaque mois.', features: planFeatures },
+    { id: 'annual', name: 'Annuel', label: 'Abonnement annuel', period: 'year', periodLabel: 'an', days: 365, price: annual, currency, perMonth: Math.round(annual / 12), savingsPercent: Math.round((1 - annual / (monthly * 12)) * 100), description: 'Douze mois d’accès en un seul paiement : 17 % économisés par rapport au mensuel.', features: planFeatures },
+  ];
+  const owner = demo.accountKey === 'owner';
+  return {
+    ...demoSubscription, currency, plans,
+    provider: { provider: 'demo', label: 'Démonstration', ready: true, enabled: true, missing: [] },
+    ...(owner ? {
+      payments: demoSubscriptionPayments,
+      settings: {
+        subscriptionEnabled: true, subscriptionTrialDays: 14, subscriptionGraceDays: 3,
+        subscriptionReminderDays: 7, subscriptionMonthlyPrice: monthly, subscriptionAnnualPrice: annual,
+      },
+    } : {}),
+  };
+}
+
 async function demoRequest(method, path, body) {
   await new Promise((r) => setTimeout(r, 90));   // petit délai, comme en vrai
   const clean = path.replace(/^https?:\/\/[^/]+/, '');
@@ -227,6 +269,61 @@ async function demoRequest(method, path, body) {
   const query = new URLSearchParams(clean.split('?')[1] || '');
   if (method === 'GET' && route === '/api/auth/me') return demoMe();
   if (method === 'GET' && route === '/api/settings') return demoSettings();
+  if (method === 'GET' && route === '/api/subscription') return demoSubscriptionPayload();
+  if (method === 'POST' && route === '/api/subscription/resume') {
+    demoSubscription.cancelAtPeriodEnd = false; demoSubscription.autoRenew = true;
+    return { ...demoSubscription, subscription: demoSubscription };
+  }
+  if (method === 'POST' && route === '/api/subscription/cancel') {
+    demoSubscription.cancelAtPeriodEnd = true; demoSubscription.autoRenew = false;
+    return { ...demoSubscription, subscription: demoSubscription };
+  }
+  if (method === 'POST' && route === '/api/subscription/checkout') {
+    const plan = String(body?.planId || body?.plan || 'monthly');
+    if (!['monthly', 'annual'].includes(plan)) throw new ApiError('Offre inconnue : choisissez l’abonnement mensuel ou annuel.', 400);
+    const now = new Date();
+    const days = plan === 'annual' ? 365 : 30;
+    const order = {
+      id: `demo-pay-sub-${Date.now()}`, number: `ABO-${boot.year}-${String(demoSubscriptionPayments.length + 1).padStart(4, '0')}`,
+      purpose: 'subscription', planId: plan, planName: plan === 'annual' ? 'Abonnement annuel' : 'Abonnement mensuel',
+      period: plan === 'annual' ? 'year' : 'month', periodDays: days, total: plan === 'annual' ? 50000 : 5000,
+      currency: state.settings.currency || 'FCFA', status: 'pending', statusLabel: 'En attente',
+      provider: 'demo', providerLabel: 'Démonstration', createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 30 * 60000).toISOString(), subscriptionUntil: null,
+      publicUrl: '', checkoutUrl: '',
+    };
+    demoSubscriptionPayments.unshift(order);
+    return { order, publicUrl: '', checkoutUrl: '', subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'POST' && /^\/api\/subscription\/payments\/[^/]+\/verify$/.test(route)) {
+    const id = route.split('/')[4];
+    const order = demoSubscriptionPayments.find((p) => p.id === id);
+    if (!order) throw new ApiError('Paiement d’abonnement introuvable.', 404);
+    if (order.status === 'pending') {
+      const now = new Date(); const days = Number(order.periodDays || 30);
+      order.status = 'paid'; order.statusLabel = 'Payée'; order.paidAt = now.toISOString();
+      const base = Math.max(Date.now(), Date.parse(demoSubscription.paidUntil || 0) || 0);
+      order.subscriptionUntil = new Date(base + days * 86400000).toISOString();
+      demoSubscription.status = 'active'; demoSubscription.statusLabel = 'Abonnement actif'; demoSubscription.blocked = false; demoSubscription.active = true;
+      demoSubscription.planId = order.planId; demoSubscription.planName = order.planName; demoSubscription.period = order.period;
+      demoSubscription.paidUntil = order.subscriptionUntil;
+      demoSubscription.daysLeft = Math.ceil((Date.parse(order.subscriptionUntil) - Date.now()) / 86400000);
+      demoSubscription.lastPaidAt = order.paidAt; demoSubscription.lastPaymentNumber = order.number;
+    }
+    return { order, subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'POST' && /^\/api\/subscription\/payments\/[^/]+\/cancel$/.test(route)) {
+    const id = route.split('/')[4];
+    const order = demoSubscriptionPayments.find((p) => p.id === id);
+    if (!order) throw new ApiError('Paiement d’abonnement introuvable.', 404);
+    if (order.status !== 'pending') throw new ApiError(`Ce paiement est déjà « ${order.statusLabel || order.status} »`, 409);
+    order.status = 'expired'; order.statusLabel = 'Expirée';
+    return { order, subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'PUT' && route === '/api/settings' && body && (body.subscriptionEnabled !== undefined || body.subscriptionMonthlyPrice !== undefined || body.subscriptionAnnualPrice !== undefined || body.subscriptionTrialDays !== undefined || body.subscriptionGraceDays !== undefined || body.subscriptionReminderDays !== undefined)) {
+    if (body.subscriptionEnabled !== undefined) demoSubscription.enabled = !!body.subscriptionEnabled;
+    return { ...demoSettings(), ...body };
+  }
   if (method === 'GET' && route === '/api/stores') return demoStores();
   if (method === 'GET' && route === '/api/pressing-orders') {
     const storeId = currentDemoStore(); seedOrders(storeId);

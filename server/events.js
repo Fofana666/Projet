@@ -83,6 +83,7 @@ export const NOTIF_TYPES = {
   return: { icon: '↩️', label: 'Retour marchandise' },
   expiry: { icon: '⏳', label: 'Péremption de lot' },
   daily_summary: { icon: '📊', label: 'Résumé quotidien' },
+  subscription: { icon: '📅', label: 'Abonnement' },
   info: { icon: 'ℹ️', label: 'Information' },
 };
 

@@ -234,6 +234,24 @@ ponctuelle (avec le code du propriétaire).*
   vente + comptabilité créées au paiement, **remboursement** et **rapprochement quotidien**.
 - Détail complet : [PAIEMENTS.md](PAIEMENTS.md).
 
+## 13 bis. 📅 Abonnement mensuel et annuel (nouveau)
+
+**Menu → Alertes & réglages → Abonnement**
+
+- Deux offres : **mensuelle** (30 jours) et **annuelle** (365 jours, remise affichée),
+  prix réglables en devise locale ; les deux donnent accès à **toutes** les fonctions de
+  l’application, pour toutes les boutiques et tous les comptes.
+- **Essai gratuit** (14 jours par défaut) puis période payée, **délai de grâce** (3 jours)
+  après l’échéance, puis **blocage** clair (écran dédié pour les employés, code HTTP 402
+  pour l’API) — le propriétaire garde les réglages et l’écran Abonnement pour régulariser.
+- Encaissement par le **prestataire de paiement en ligne** existant (Stripe, Mollie,
+  Paystack ou page de démonstration `/p/<jeton>`), avec lien à copier, vérification,
+  annulation et **export CSV** des paiements (`ABO-AAAA-NNNN`).
+- **Rappels automatiques** avant l’échéance (J-7, J-3, J-1), pendant la grâce et à
+  l’expiration ; paiements **cumulables** (une prolongation s’ajoute à l’échéance en cours).
+- Désactivable par le propriétaire : sans abonnement, l’application reste gratuite.
+- Détail complet : [ABONNEMENT.md](ABONNEMENT.md).
+
 ## 14. 🏷️ Variantes, lots, retours, couverture et réassort (nouveau — priorité 3)
 
 - **Variantes** (Produits → 🏷️) : taille, couleur, contenance… avec prix, code-barres et stock

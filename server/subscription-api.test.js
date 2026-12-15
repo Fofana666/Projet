@@ -72,7 +72,7 @@ const SETUP_BODY = {
 test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, ouverture, remboursement', {
   skip: expressAvailable ? false : 'npm install requis pour le test HTTP Express',
 }, async (t) => {
-  const { base, request } = await launchServer(t);
+  const { base, request } = await launchServer(t, { GESTISTOCK_EDITOR_KEY: 'cle-concepteur-de-test-1234567890' });
 
   const setup = await request('/api/setup', { method: 'POST', body: SETUP_BODY });
   assert.equal(setup.status, 201, JSON.stringify(setup.data));
@@ -92,7 +92,7 @@ test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, 
   assert.deepEqual(initial.data.plans.map((p) => [p.price, p.days]), [[5000, 30], [50000, 365]]);
   assert.equal(initial.data.plans[1].savingsPercent, 17);
   assert.ok(Array.isArray(initial.data.payments));
-  assert.equal(initial.data.settings.subscriptionTrialDays, 0);
+  assert.equal('subscriptionTrialDays' in initial.data.settings, false, 'aucun réglage d’essai côté propriétaire');
   /* L’abonnement s’encaisse sur la page de démonstration tant que l’éditeur n’a pas de clés */
   assert.equal(initial.data.provider.provider, 'demo');
   assert.equal(initial.data.provider.ready, true);
@@ -275,6 +275,91 @@ test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, 
     }
   }
 
+  /* ---- Code d’essai accordé par le SEUL concepteur : durée libre, usage
+     unique par installation, ouverture immédiate puis blocage à l’échéance ---- */
+  const status = await request('/api/subscription/trial/status');
+  assert.equal(status.status, 200);
+  assert.equal(status.data.configured, true);
+  assert.equal(status.data.maxDays, 3650);
+  /* Sans clé concepteur, impossible de fabriquer un code (même connecté propriétaire) */
+  const noKey = await request('/api/subscription/trial/code', { method: 'POST', token, body: { days: 30 } });
+  assert.equal(noKey.status, 403);
+  const wrongKey = await request('/api/subscription/trial/session', { method: 'POST', body: { key: 'mauvaise-cle' } });
+  assert.equal(wrongKey.status, 403);
+  /* Le concepteur ouvre sa session puis émet deux codes de durées différentes */
+  const editorSession = await request('/api/subscription/trial/session', { method: 'POST', body: { key: 'cle-concepteur-de-test-1234567890' } });
+  assert.equal(editorSession.status, 200, JSON.stringify(editorSession.data));
+  assert.ok(editorSession.data.token);
+  assert.equal(editorSession.data.configured, true);
+  assert.equal(JSON.stringify(editorSession.data).includes('cle-concepteur-de-test'), false, 'la clé n’est jamais renvoyée');
+  const editorToken = editorSession.data.token;
+  const badDays = await request('/api/subscription/trial/code', {
+    method: 'POST', token: editorToken, body: { days: 0 },
+  });
+  assert.equal(badDays.status, 400);
+  const tooLong = await request('/api/subscription/trial/code', {
+    method: 'POST', token: editorToken, body: { days: 5000 },
+  });
+  assert.equal(tooLong.status, 400);
+  const codeShort = await request('/api/subscription/trial/code', {
+    method: 'POST', token: editorToken, body: { days: 12, label: 'Boutique Awa — essai court' },
+  });
+  assert.equal(codeShort.status, 201, JSON.stringify(codeShort.data));
+  assert.match(codeShort.data.code, /^gse_[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+  assert.equal(codeShort.data.grant.days, 12);
+  const codeLong = await request('/api/subscription/trial/code', {
+    method: 'POST', token: editorToken, body: { days: 400 },
+  });
+  assert.equal(codeLong.status, 201);
+  assert.equal(codeLong.data.grant.days, 400);
+  assert.notEqual(codeLong.data.code, codeShort.data.code);
+  /* Un code modifié est refusé */
+  const tampered = `${codeShort.data.code.slice(0, -2)}xx`;
+  const refusedTamper = await request('/api/subscription/trial/redeem', { method: 'POST', token, body: { code: tampered } });
+  assert.equal(refusedTamper.status, 400);
+  /* Un employé ne peut pas activer de code : seul le propriétaire le saisit */
+  const staffRedeem = await request('/api/subscription/trial/redeem', { method: 'POST', token: staffToken, body: { code: codeShort.data.code } });
+  assert.equal(staffRedeem.status, 403);
+  assert.equal((await request('/api/subscription/trial/redeem', { method: 'POST', body: { code: codeShort.data.code } })).status, 401);
+  /* Remboursement en cours : le propriétaire est bloqué, saisit le code → accès rouvert */
+  const redeemed = await request('/api/subscription/trial/redeem', { method: 'POST', token, body: { code: codeShort.data.code } });
+  assert.equal(redeemed.status, 200, JSON.stringify(redeemed.data));
+  assert.equal(redeemed.data.grant.days, 12);
+  assert.equal(redeemed.data.subscription.status, 'trial');
+  assert.equal(redeemed.data.subscription.statusLabel, 'Période d’essai');
+  assert.equal(redeemed.data.subscription.blocked, false);
+  assert.ok(redeemed.data.subscription.daysLeft >= 11 && redeemed.data.subscription.daysLeft <= 12);
+  assert.equal(redeemed.data.subscription.trialLabel, 'Boutique Awa — essai court');
+  assert.equal((await request('/api/products', { token })).status, 200, 'l’essai du concepteur rouvre les menus');
+  assert.equal((await request('/api/products', { token: staffToken })).status, 200);
+  const meTrial = await request('/api/auth/me', { token });
+  assert.equal(meTrial.data.subscription.status, 'trial');
+  assert.equal((await request('/api/subscription', { token })).data.trialGrants.length, 1);
+  /* Le même code est refusé une seconde fois sur l’installation */
+  const codeReplay = await request('/api/subscription/trial/redeem', { method: 'POST', token, body: { code: codeShort.data.code } });
+  assert.equal(codeReplay.status, 409);
+  assert.match(codeReplay.data.error, /déjà été utilisé/);
+  /* Un autre code, plus long, s’ajoute à la période d’essai en cours */
+  const before = Date.parse(redeemed.data.subscription.trialEndsAt);
+  const extended = await request('/api/subscription/trial/redeem', { method: 'POST', token, body: { code: codeLong.data.code } });
+  assert.equal(extended.status, 200, JSON.stringify(extended.data));
+  assert.equal(extended.data.subscription.trialEndsAt, new Date(before + 400 * 86400000).toISOString());
+  assert.equal(extended.data.subscription.trialGrants.length, 2);
+  /* Le concepteur peut aussi agir par en-tête X-Editor-Key (script) */
+  const headerCode = await fetch(`${base}/api/subscription/trial/code`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Editor-Key': 'cle-concepteur-de-test-1234567890' },
+    body: JSON.stringify({ days: 21 }),
+  });
+  assert.equal(headerCode.status, 201);
+  assert.equal((await headerCode.json()).grant.days, 21);
+  /* Un jeton de session concepteur falsifié ou expiré est refusé */
+  const forgedToken = await request('/api/subscription/trial/code', {
+    method: 'POST', token: `${editorToken.split('.')[0]}.fausse-signature`, body: { days: 30 },
+  });
+  assert.equal(forgedToken.status, 403);
+  assert.equal((await request('/api/subscription/nope')).status, 404);
+
   /* Nouvelle souscription → l’accès s’ouvre à nouveau pour tous */
   const renew = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'monthly' } });
   assert.equal(renew.status, 201, JSON.stringify(renew.data));
@@ -284,7 +369,9 @@ test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, 
   assert.equal((await request('/api/products', { token: staffToken })).status, 200);
   assert.equal((await request('/api/stores', { token })).status, 200);
 
-  /* ---- Réglages (mode local, abonnement payé) : prix, essai, grâce, rappels ---- */
+  /* ---- Réglages (mode local, abonnement payé) : prix, grâce, rappels ----
+     Aucun réglage d’essai n’existe côté propriétaire : une tentative
+     d’enregistrer subscriptionTrialDays est ignorée. */
   const putSettings = await request('/api/settings', {
     method: 'PUT', token,
     body: {
@@ -293,12 +380,15 @@ test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, 
     },
   });
   assert.equal(putSettings.status, 200, JSON.stringify(putSettings.data));
+  assert.equal(putSettings.data.subscriptionTrialDays, undefined);
   const sub2 = await request('/api/subscription', { token });
   assert.equal(sub2.data.plans[0].price, 7500);
   assert.equal(sub2.data.plans[1].price, 72000);
-  assert.equal(sub2.data.settings.subscriptionTrialDays, 7);
+  assert.equal('subscriptionTrialDays' in sub2.data.settings, false);
   assert.equal(sub2.data.settings.subscriptionGraceDays, 5);
   assert.equal(sub2.data.settings.subscriptionReminderDays, 10);
+  const stored = await request('/api/settings', { token });
+  assert.equal('subscriptionTrialDays' in stored.data, false);
   /* Modifier les réglages ne relance pas d’essai : l’échéance en cours reste */
   assert.equal(sub2.data.status, 'active');
 
@@ -363,7 +453,18 @@ test('mode éditeur : GESTISTOCK_BILLING=1 impose l’abonnement et ses réglage
   const after = await request('/api/subscription', { token });
   assert.equal(after.data.enabled, true);
   assert.equal(after.data.trialDays, 0);
+  assert.equal(after.data.trialEndsAt, null);
+  assert.equal('subscriptionTrialDays' in after.data.settings, false);
   assert.deepEqual(after.data.plans.map((p) => p.price), [9900, 99000]);
+  assert.equal((await request('/api/products', { token })).status, 402);
+  /* Sans clé GESTISTOCK_EDITOR_KEY, aucun code d’essai ne peut être fabriqué
+     ni utilisé : le propriétaire ne peut pas s’accorder d’essai lui-même. */
+  const noEditor = await request('/api/subscription/trial/status');
+  assert.equal(noEditor.data.configured, false);
+  const forge = await request('/api/subscription/trial/code', { method: 'POST', body: { days: 30 } });
+  assert.equal(forge.status, 403);
+  const redeemOff = await request('/api/subscription/trial/redeem', { method: 'POST', token, body: { code: 'gse_faux.signature' } });
+  assert.equal(redeemOff.status, 403);
   assert.equal((await request('/api/products', { token })).status, 402);
 
   /* Les menus s’ouvrent uniquement après paiement au prix de l’éditeur */
@@ -379,7 +480,7 @@ test('mode éditeur : GESTISTOCK_BILLING=1 impose l’abonnement et ses réglage
   assert.equal((await request('/api/products', { token })).status, 200);
 });
 
-test('états d’abonnement calculés dans le temps : requis, essai, grâce, expiration, rappels et cumul', () => {
+test('états d’abonnement calculés dans le temps : requis, essai du concepteur, grâce, expiration, rappels et cumul', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gestistock-sub-unit-'));
   const previous = process.env.GESTISTOCK_DATA_DIR;
   process.env.GESTISTOCK_DATA_DIR = dir;
@@ -400,42 +501,85 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
     assert.equal(billing.subscriptionSummary(db, base).blocked, false);
     assert.equal(billing.isSubscriptionBlocked(db, base), false);
 
-    /* Paywall actif, essai 0 : « Abonnement requis » dès le départ, bloqué */
+    /* Paywall actif : « Abonnement requis » dès le départ, bloqué.
+       Aucun réglage d’essai (même une ancienne valeur restée dans les
+       réglages) ne crée d’essai gratuit. */
     db.settings.subscriptionEnabled = true;
-    db.settings.subscriptionTrialDays = 0;
+    db.settings.subscriptionTrialDays = 14;
     db.subscription = null;
     const required = billing.subscriptionSummary(db, base);
     assert.equal(required.status, 'expired');
     assert.equal(required.statusLabel, 'Abonnement requis');
     assert.equal(required.blocked, true);
     assert.equal(billing.isSubscriptionBlocked(db, base), true);
-    /* ensureSubscription ne crée qu’un seul enregistrement (pas de nouvel essai) */
+    assert.equal(required.trialEndsAt, null);
+    /* ensureSubscription ne crée qu’un seul enregistrement, sans essai */
     const empty = billing.ensureSubscription(db, base);
-    assert.equal(empty.trialEndsAt <= new Date(base).toISOString(), true);
+    assert.equal(empty.trialEndsAt, '');
+    assert.equal(empty.trialDays, 0);
+    assert.equal(billing.subscriptionSummary(db, base).status, 'expired');
     assert.equal(billing.subscriptionSummary(db, base + 30 * DAY).status, 'expired');
+    delete db.settings.subscriptionTrialDays;
 
-    /* Essai gratuit configuré : essai → expiration → blocage */
-    db.settings.subscriptionTrialDays = 14;
-    db.settings.subscriptionGraceDays = 3;
-    db.settings.subscriptionReminderDays = 7;
-    db.subscription = null;
-    const rec = billing.ensureSubscription(db, base);
-    assert.equal(rec.trialEndsAt, new Date(base + 14 * DAY).toISOString());
-    assert.equal(billing.subscriptionSummary(db, base).status, 'trial');
-    assert.equal(billing.subscriptionSummary(db, base).blocked, false);
-    assert.equal(billing.subscriptionSummary(db, base + 13 * DAY).status, 'trial');
-    const expired = billing.subscriptionSummary(db, base + 15 * DAY);
-    assert.equal(expired.status, 'expired');
-    assert.equal(expired.blocked, true);
-    assert.equal(expired.daysLeft, 0);
-
-    /* Réactivation après expiration : un nouvel essai repart si configuré */
+    /* Réactivation après expiration : aucun essai ne repart automatiquement */
     db.subscription = null;
     billing.startOrResumeSubscription(db, base + 15 * DAY);
     const resumed = billing.ensureSubscription(db, base + 15 * DAY);
-    assert.equal(resumed.trialEndsAt, new Date(base + 29 * DAY).toISOString());
+    assert.equal(resumed.trialEndsAt, '');
+    assert.equal(billing.subscriptionSummary(db, base + 15 * DAY).status, 'expired');
 
-    /* Paiement confirmé : période active, fin de l’essai sans effet sur l’échéance */
+    /* Période d’essai accordée par le concepteur (code signé) :
+       durée libre, ouverture immédiate, puis expiration → blocage. */
+    process.env.GESTISTOCK_EDITOR_KEY = 'cle-concepteur-de-test-1234567890';
+    db.settings.subscriptionGraceDays = 3;
+    db.settings.subscriptionReminderDays = 7;
+    db.subscription = null;
+    billing.ensureSubscription(db, base);
+    const grantCode = billing.issueTrialGrant({ days: 14, label: 'Boutique Awa', now: base }).code;
+    const redeemed = billing.redeemTrialGrant({ code: grantCode, actor: db.users[0], now: base + DAY });
+    assert.equal(redeemed.grant.days, 14);
+    assert.equal(redeemed.subscription.status, 'trial');
+    assert.equal(redeemed.subscription.statusLabel, 'Période d’essai');
+    assert.equal(redeemed.subscription.blocked, false);
+    assert.equal(redeemed.subscription.trialEndsAt, new Date(base + 15 * DAY).toISOString());
+    assert.equal(redeemed.subscription.trialLabel, 'Boutique Awa');
+    assert.equal(billing.subscriptionSummary(db, base + DAY).status, 'trial');
+    assert.equal(billing.subscriptionSummary(db, base + 14 * DAY).status, 'trial');
+    const expired = billing.subscriptionSummary(db, base + 16 * DAY);
+    assert.equal(expired.status, 'expired');
+    assert.equal(expired.statusLabel, 'Abonnement expiré');
+    assert.equal(expired.blocked, true);
+    assert.equal(expired.daysLeft, 0);
+    /* Le même code ne fonctionne qu’une fois par installation. */
+    assert.throws(() => billing.redeemTrialGrant({ code: grantCode, actor: db.users[0], now: base + 2 * DAY }),
+      (err) => err.status === 409 && /déjà été utilisé/.test(err.message));
+    /* Un autre code d’une autre durée prolonge l’essai en cours (la durée
+       est libre à chaque octroi : ici 100 jours). */
+    db.subscription.trialEndsAt = new Date(base + 15 * DAY).toISOString();
+    const longIssue = billing.issueTrialGrant({ days: 100, now: base });
+    const extendedTrial = billing.redeemTrialGrant({ code: longIssue.code, actor: db.users[0], now: base + 2 * DAY });
+    assert.equal(extendedTrial.subscription.trialEndsAt, new Date(base + 115 * DAY).toISOString());
+    assert.equal(billing.subscriptionSummary(db, base + 114 * DAY).status, 'trial');
+    assert.equal(billing.subscriptionSummary(db, base + 116 * DAY).status, 'expired');
+    /* L’historique des octrois est conservé et reste lisible par le propriétaire. */
+    const summaryWithGrants = billing.subscriptionSummary(db, base + 3 * DAY);
+    assert.equal(summaryWithGrants.trialGrants.length, 2);
+    assert.deepEqual(summaryWithGrants.trialGrants.map((g) => g.days), [100, 14]);
+    /* startOrResumeSubscription conserve les codes déjà utilisés. */
+    billing.startOrResumeSubscription(db, base + 116 * DAY);
+    assert.equal(db.subscription.trialGrants.length, 2);
+    const reuse = billing.issueTrialGrant({ days: 5, now: base + 116 * DAY });
+    assert.equal(billing.redeemTrialGrant({ code: reuse.code, actor: db.users[0], now: base + 117 * DAY }).subscription.status, 'trial');
+    assert.throws(() => billing.redeemTrialGrant({ code: reuse.code, actor: db.users[0], now: base + 118 * DAY }),
+      (err) => err.status === 409 && /déjà été utilisé/.test(err.message));
+    /* Un code non utilisé reste refusé une fois sa date de péremption passée. */
+    const stale = billing.issueTrialGrant({ days: 5, now: base + 120 * DAY, ttlDays: 2 });
+    assert.throws(() => billing.redeemTrialGrant({ code: stale.code, actor: db.users[0], now: base + 123 * DAY }),
+      (err) => err.status === 400 && /expiré/.test(err.message));
+
+    /* Paiement confirmé : période active, l’essai accordé est soldé et un
+       remboursement ultérieur ne rouvre jamais l’accès par l’essai. */
+    db.subscription.trialEndsAt = new Date(base + 15 * DAY).toISOString();
     const monthlyOrder = {
       id: 'pay_test_1', purpose: 'subscription', number: 'ABO-2026-0001', planId: 'monthly', planName: 'Abonnement mensuel',
       period: 'month', periodDays: 30, total: 5000, currency: 'FCFA', status: 'paid',
@@ -447,7 +591,15 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
     assert.equal(active.planId, 'monthly');
     assert.equal(active.paidUntil, new Date(base + 15 * DAY + 30 * DAY).toISOString());
     assert.equal(active.blocked, false);
+    assert.equal(active.trialEndsAt, null, 'paiement : l’essai accordé est soldé');
     assert.equal(billing.isSubscriptionBlocked(db, base + 15 * DAY), false);
+    /* Tant que l’abonnement payé est actif, un code d’essai est refusé
+       sans être consommé (il pourra servir plus tard). */
+    const duringActive = billing.issueTrialGrant({ days: 9, now: base + 15 * DAY });
+    assert.throws(() => billing.redeemTrialGrant({ code: duringActive.code, actor: db.users[0], now: base + 16 * DAY }),
+      (err) => err.status === 409 && /déjà actif/.test(err.message));
+    assert.equal(db.subscription.trialGrants.some((g) => g.id === duringActive.grant.id), false);
+    assert.equal(billing.subscriptionSummary(db, base + 16 * DAY).status, 'active');
 
     /* Les paiements s’additionnent : un annuel ajoute 365 jours à l’échéance */
     const annualOrder = {
@@ -473,9 +625,12 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
     assert.equal(over.blocked, true);
     assert.equal(billing.isSubscriptionBlocked(db, end + 4 * DAY), true);
 
-    /* Tâche planifiée : rappels J-7/J-3/J-1 une seule fois, puis grâce et expiration */
+    /* Tâche planifiée : rappels J-7/J-3/J-1 une seule fois, puis expiration
+       (sur une période d’essai accordée par le concepteur) */
     db.subscription = null;
     billing.ensureSubscription(db, base);
+    const reminderTrial = billing.issueTrialGrant({ days: 14, now: base });
+    billing.redeemTrialGrant({ code: reminderTrial.code, actor: db.users[0], now: base });
     const run1 = billing.runSubscriptionCheck(new Date(base + 7 * DAY + 3600e3));
     assert.ok(run1.changes.some((c) => c.startsWith('reminder:')), JSON.stringify(run1));
     const countNotifs = () => db.notifications.filter((n) => n.type === 'subscription').length;
@@ -534,7 +689,6 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
       GESTISTOCK_BILLING: '1',
       GESTISTOCK_BILLING_MONTHLY_PRICE: '9900',
       GESTISTOCK_BILLING_ANNUAL_PRICE: '99000',
-      GESTISTOCK_BILLING_TRIAL_DAYS: '3',
       GESTISTOCK_BILLING_GRACE_DAYS: '1',
       GESTISTOCK_BILLING_STRIPE_SECRET_KEY: 'sk_editor',
       GESTISTOCK_BILLING_STRIPE_WEBHOOK_SECRET: 'whsec_editor',
@@ -543,7 +697,7 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
     assert.equal(eff.stripeSecretKey, 'sk_editor');
     assert.equal(eff.paymentProvider, 'stripe');
     assert.equal(eff.subscriptionMonthlyPrice, 9900);
-    assert.equal(eff.subscriptionTrialDays, 3);
+    assert.equal(eff.subscriptionTrialDays, undefined, 'plus de réglage d’essai global : seul un code du concepteur en ouvre un');
     assert.equal(billing.paywallEnabled({ subscriptionEnabled: false }, editorEnv), true, 'l’éditeur impose l’abonnement');
     assert.equal(billing.paywallEnabled({ subscriptionEnabled: true }, { GESTISTOCK_BILLING: 'off' }), false, 'mode local gratuit');
     const planPrices = billing.plans(settings, editorEnv).map((p) => p.price);
@@ -559,6 +713,7 @@ test('états d’abonnement calculés dans le temps : requis, essai, grâce, exp
     assert.equal(saleCreds.stripeSecretKey, 'merchant-stripe');
     assert.equal(saleCreds.paystackSecretKey, 'merchant-key');
     for (const key of Object.keys(editorEnv)) delete process.env[key];
+    delete process.env.GESTISTOCK_EDITOR_KEY;
     Object.assign(process.env, prevEnv);
     /* Sans clé éditeur, l’abonnement passe par la page de démonstration (jamais les clés du commerçant) */
     const local = billing.billingSettings(settings, {});

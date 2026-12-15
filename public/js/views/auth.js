@@ -1,5 +1,5 @@
 import { api, state, setToken, setStore } from '../api.js';
-import { icon, toast, esc, initials, openModal } from '../ui.js';
+import { icon, toast, esc, initials, openModal, fmtDate } from '../ui.js';
 import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY } from '../activities.js';
 import { supportPortal } from '../support-access.js';
 
@@ -92,6 +92,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
           <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
           <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
           ${supportOnly ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Saisir le code d’accès</button>` : ''}
+          ${supportOnly ? `<button class="btn btn-ghost btn-block" id="editor-login" style="margin-top:4px" hidden>${icon('key')} Espace concepteur</button>` : ''}
           ${portal ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Retour à l’application</button>' : ''}
           ${demoCredentials?.length ? `<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
             Démonstration locale uniquement :
@@ -358,10 +359,164 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       if (isCode) input.addEventListener('input', () => { if (input.value.length === 6) go(); });
     }
 
+    /* ------- Console concepteur : périodes d’essai accordées par le concepteur -------
+       Réservée au concepteur de l’application : la clé secrète GESTISTOCK_EDITOR_KEY
+       n’est demandée qu’ici, échangée contre un jeton de session court (jamais
+       conservée en clair dans le navigateur), puis un code d’essai signé de la durée
+       choisie est généré pour être transmis à qui le concepteur veut. */
+    const EDITOR_SESSION_KEY = 'gestistock.editor.session';
+    let editorConfigured = false;
+
+    function readEditorSession() {
+      try {
+        const raw = sessionStorage.getItem(EDITOR_SESSION_KEY);
+        if (!raw) return null;
+        const data = JSON.parse(raw);
+        if (!data?.token || !data.expiresAt || Date.parse(data.expiresAt) <= Date.now()) return null;
+        return data;
+      } catch { return null; }
+    }
+    function saveEditorSession(session) {
+      try { sessionStorage.setItem(EDITOR_SESSION_KEY, JSON.stringify(session)); } catch { /* stockage indisponible */ }
+    }
+    function clearEditorSession() {
+      try { sessionStorage.removeItem(EDITOR_SESSION_KEY); } catch { /* stockage indisponible */ }
+    }
+    async function copyEditorText(text) {
+      if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+      const field = document.createElement('textarea');
+      field.value = text;
+      field.style.position = 'fixed';
+      field.style.opacity = '0';
+      document.body.appendChild(field);
+      field.select();
+      const ok = document.execCommand('copy');
+      field.remove();
+      if (!ok) throw new Error('Copie impossible sur ce navigateur.');
+    }
+
+    function openEditorLogin() {
+      const m = openModal({
+        title: 'Espace concepteur', narrow: true,
+        body: `<div class="insight info" style="margin-bottom:12px"><span class="ii">🔐</span><div>Réservé au concepteur de l’application. Saisissez la clé secrète du serveur (<code>GESTISTOCK_EDITOR_KEY</code>) pour accorder une période d’essai.</div></div>
+          <div class="field"><label>Clé concepteur</label><input class="input mono" id="editor-key-input" type="password" autocomplete="off" spellcheck="false" placeholder="Clé secrète du serveur" /></div>`,
+        footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="editor-key-submit">Ouvrir la console</button>',
+      });
+      const input = m.overlay.querySelector('#editor-key-input');
+      const button = m.overlay.querySelector('#editor-key-submit');
+      const submit = async () => {
+        const key = input.value.trim();
+        if (!key) return m.setError('Saisissez la clé concepteur.');
+        button.disabled = true;
+        try {
+          const res = await api.post('/api/subscription/trial/session', { key });
+          const session = { token: res.token, expiresAt: res.expiresAt, maxDays: res.maxDays, codeTtlDays: res.codeTtlDays };
+          saveEditorSession(session);
+          m.close();
+          renderEditorConsole(session);
+        } catch (err) { m.setError(err.message); button.disabled = false; }
+      };
+      button.addEventListener('click', submit);
+      input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+      input.focus();
+    }
+
+    function renderEditorConsole(session) {
+      const maxDays = Number(session.maxDays || 3650);
+      root.innerHTML = `<div class="auth-wrap">${SIDE}
+        <div class="auth-panel">
+          <div class="auth-card auth-card-wide">
+            <span class="pill pill-info" style="margin-bottom:10px">Concepteur · GestiStock</span>
+            <h2 style="font-size:1.3rem;margin-bottom:4px">Console concepteur</h2>
+            <p class="muted small" style="margin-bottom:12px">Accordez une période d’essai à qui vous voulez : choisissez la durée en jours, puis transmettez le code signé obtenu. Le commerçant le saisit dans son application — écran « Abonnement requis » → « J’ai un code d’essai », ou menu Abonnement → Code d’essai. Chaque code est à usage unique par installation.</p>
+            <div id="editor-error" class="small" style="color:var(--red-500);min-height:18px" aria-live="polite"></div>
+            <div class="field"><label>Durée de l’essai (jours)</label>
+              <input class="input" id="editor-days" type="number" inputmode="numeric" min="1" max="${maxDays}" step="1" value="14" /></div>
+            <div class="field"><label>Libellé (optionnel, visible dans l’historique du commerçant)</label>
+              <input class="input" id="editor-label" maxlength="60" placeholder="Ex : Boutique Awa — essai" /></div>
+            <button class="btn btn-primary btn-block" id="editor-generate">Générer le code d’essai</button>
+            <div id="editor-result"></div>
+            <button class="btn btn-ghost btn-block" id="editor-leave" style="margin-top:10px">Quitter la console</button>
+            <p class="small muted" style="margin-top:10px">Session concepteur ouverte jusqu’au ${esc(fmtDate(session.expiresAt))} sur cet appareil. Utilitaire hors navigateur : <code>npm run trial:code -- --days 30</code> (avec <code>GESTISTOCK_EDITOR_KEY</code>).</p>
+          </div>
+        </div>
+      </div>`;
+
+      const daysInput = root.querySelector('#editor-days');
+      const labelInput = root.querySelector('#editor-label');
+      const errorBox = root.querySelector('#editor-error');
+      const result = root.querySelector('#editor-result');
+      const generate = root.querySelector('#editor-generate');
+
+      generate.addEventListener('click', async () => {
+        const days = Number(daysInput.value);
+        const label = labelInput.value.trim();
+        if (!Number.isInteger(days) || days < 1 || days > maxDays) {
+          errorBox.textContent = `Indiquez un nombre entier de jours entre 1 et ${maxDays}.`;
+          return;
+        }
+        errorBox.textContent = '';
+        generate.disabled = true;
+        try {
+          const res = await api.post('/api/subscription/trial/code', { days, label }, {
+            headers: { 'X-Editor-Token': session?.token || '' },
+          });
+          const code = res.code || '';
+          const grant = res.grant || { days, expiry: '' };
+          const expiry = grant.expiresAt ? fmtDate(grant.expiresAt, false) : '—';
+          const message = `Bonjour, voici un code d’essai GestiStock de ${Number(grant.days || days)} jour(s) :\n${code}\n\nDans l’application : sur l’écran « Abonnement requis », bouton « J’ai un code d’essai » (ou menu Abonnement → Code d’essai). Le code est à usage unique et utilisable jusqu’au ${expiry}.`;
+          result.innerHTML = `<div class="insight success" style="margin-top:12px"><span class="ii">🎁</span><div>
+              <strong>Code d’essai de ${Number(grant.days || days)} jour(s)</strong>
+              <div class="small">À usage unique sur une installation · utilisable jusqu’au ${esc(expiry)}.</div>
+            </div></div>
+            <div class="developer-code" id="editor-code">${esc(code)}</div>
+            <button class="btn btn-block" id="editor-copy">Copier le code</button>
+            <button class="btn btn-ghost btn-block" id="editor-copy-message" style="margin-top:6px">Copier le message à envoyer</button>`;
+          result.querySelector('#editor-copy').addEventListener('click', async () => {
+            try { await copyEditorText(code); toast('Code copié', { type: 'success' }); }
+            catch (err) { errorBox.textContent = err.message; }
+          });
+          result.querySelector('#editor-copy-message').addEventListener('click', async () => {
+            try { await copyEditorText(message); toast('Message copié', { type: 'success' }); }
+            catch (err) { errorBox.textContent = err.message; }
+          });
+        } catch (err) {
+          errorBox.textContent = err.message;
+          if (err.status === 401 || err.status === 403) {
+            clearEditorSession();
+            openEditorLogin();
+          }
+        } finally {
+          const button = root.querySelector('#editor-generate');
+          if (button) button.disabled = false;
+        }
+      });
+      root.querySelector('#editor-leave')?.addEventListener('click', () => {
+        clearEditorSession();
+        renderLoginScreen();
+      });
+      daysInput.focus();
+    }
+
     root.querySelector('#support-login')?.addEventListener('click', openSupportLogin);
     root.querySelector('#support-normal')?.addEventListener('click', () => { location.href = new URL('/', location.origin).href; });
+    if (supportOnly) {
+      const editorButton = root.querySelector('#editor-login');
+      try {
+        const status = await api.get('/api/subscription/trial/status');
+        editorConfigured = !!status?.configured;
+      } catch { editorConfigured = false; }
+      if (editorConfigured && editorButton) {
+        editorButton.hidden = false;
+        editorButton.addEventListener('click', openEditorLogin);
+      }
+    }
     if (!supportOnly) await loadUsers();
-    if (supportOnly) openSupportLogin();
+    if (supportOnly) {
+      const savedSession = editorConfigured ? readEditorSession() : null;
+      if (savedSession) renderEditorConsole(savedSession);
+      else openSupportLogin();
+    }
   }
 
   /* ------------------------- Configuration --------------------- */

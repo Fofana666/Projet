@@ -244,8 +244,10 @@ ponctuelle (avec le code du propriétaire).*
   l’API répond **402** sur les routes métier.
 - Deux offres : **mensuelle** (30 jours) et **annuelle** (365 jours, remise affichée),
   prix en devise locale ; les deux donnent accès à **toutes** les fonctions de l’application,
-  pour toutes les boutiques et tous les comptes. **Pas d’essai gratuit par défaut**
-  (`subscriptionTrialDays: 0`), **délai de grâce** (3 jours) après l’échéance.
+  pour toutes les boutiques et tous les comptes. **Pas d’essai gratuit par défaut** :
+  seul le **concepteur** peut accorder une période d’essai (code signé `gse_…`, durée
+  libre à chaque octroi, usage unique par installation) sur l’écran « Abonnement requis »
+  ou dans Abonnement → Code d’essai. **Délai de grâce** (3 jours) après l’échéance.
 - Encaissement **au nom de l’éditeur** : variables `GESTISTOCK_BILLING_*` (prix, clés
   Stripe/Mollie/Paystack de l’éditeur, mode imposé `GESTISTOCK_BILLING=1`) ; les clés du
   commerçant ne servent **jamais** à encaisser l’abonnement. Sans clé éditeur, page de
@@ -258,6 +260,11 @@ ponctuelle (avec le code du propriétaire).*
 - En mode local (sans `GESTISTOCK_BILLING=1`), le propriétaire peut désactiver
   l’abonnement (`GESTISTOCK_BILLING=off` pour une instance gratuite), mais **jamais tant
   que l’abonnement est dû**.
+- **Console concepteur** (`/developpeur` → Espace concepteur, clé `GESTISTOCK_EDITOR_KEY`
+  échangée contre une session de 120 min, ou `npm run trial:code -- --days N`) : génère un
+  code d’essai signé de la durée choisie (1–3650 jours, libellé facultatif), à transmettre
+  au commerçant ; le code est valable 30 jours pour être saisi, puis pour la durée de
+  l’essai accordé. Voir [ABONNEMENT.md](ABONNEMENT.md) § 2 bis.
 - Détail complet : [ABONNEMENT.md](ABONNEMENT.md).
 
 ## 14. 🏷️ Variantes, lots, retours, couverture et réassort (nouveau — priorité 3)

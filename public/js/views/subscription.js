@@ -7,7 +7,7 @@ import {
 
 const STATUS = {
   free: { label: 'Application gratuite', tone: 'pill-info', ico: 'ℹ️' },
-  trial: { label: 'Essai gratuit', tone: 'pill-info', ico: '🎁' },
+  trial: { label: 'Période d’essai', tone: 'pill-info', ico: '🎁' },
   active: { label: 'Abonnement actif', tone: 'pill-success', ico: '✅' },
   grace: { label: 'Paiement en retard', tone: 'pill-warning', ico: '⏳' },
   expired: { label: 'Abonnement requis', tone: 'pill-danger', ico: '⛔' },
@@ -38,7 +38,6 @@ export async function renderSubscription(root, ctx) {
         state.settings = {
           ...state.settings,
           subscriptionEnabled: data.settings.subscriptionEnabled,
-          subscriptionTrialDays: data.settings.subscriptionTrialDays,
           subscriptionGraceDays: data.settings.subscriptionGraceDays,
           subscriptionReminderDays: data.settings.subscriptionReminderDays,
           subscriptionMonthlyPrice: data.settings.subscriptionMonthlyPrice,
@@ -72,7 +71,7 @@ export async function renderSubscription(root, ctx) {
         : s.status === 'active' ? s.paidUntil : null;
     const lines = [];
     if (s.status === 'trial') {
-      lines.push(`Essai gratuit démarré le ${fmtDate(s.startedAt, false)} : il reste <strong>${num(s.daysLeft)} jour(s)</strong> jusqu’au ${fmtDate(s.trialEndsAt, false)}.`);
+      lines.push(`Période d’essai accordée par le concepteur de GestiStock${s.trialLabel ? ` (${esc(s.trialLabel)})` : ''} : il reste <strong>${num(s.daysLeft)} jour(s)</strong> jusqu’au ${fmtDate(s.trialEndsAt, false)}.`);
     } else if (s.status === 'active') {
       lines.push(`Offre <strong>${esc(s.planName || s.planId || '')}</strong> active : prochaine échéance le <strong>${fmtDate(s.paidUntil, false)}</strong> (${num(s.daysLeft)} jour(s) restant(s)).`);
       if (s.cancelAtPeriodEnd) lines.push('Renouvellement désactivé : l’accès restera ouvert jusqu’à l’échéance, puis l’application sera bloquée.');
@@ -80,11 +79,12 @@ export async function renderSubscription(root, ctx) {
       lines.push(`L’abonnement a expiré le ${fmtDate(s.paidUntil, false)}. <strong>Délai de grâce : ${num(s.daysLeft)} jour(s)</strong> (jusqu’au ${fmtDate(s.graceEndsAt, false)}). Sans renouvellement, l’application sera bloquée.`);
     } else if (s.status === 'expired') {
       if (s.paidUntil) lines.push(`L’abonnement a expiré le ${fmtDate(s.paidUntil, false)} : l’application est bloquée pour tous les comptes (propriétaire compris).`);
-      else if (Number(s.trialDays || 0) > 0) lines.push(`L’essai gratuit s’est terminé le ${fmtDate(s.trialEndsAt, false)} : l’application est bloquée pour tous les comptes (propriétaire compris).`);
+      else if (s.trialEndsAt) lines.push(`La période d’essai accordée par le concepteur s’est terminée le ${fmtDate(s.trialEndsAt, false)} : l’application est bloquée pour tous les comptes (propriétaire compris).`);
       else lines.push('L’abonnement n’a pas encore été réglé : les menus de l’application sont fermés jusqu’au paiement.');
     } else if (s.status === 'cancelled') {
       lines.push(`L’abonnement est résilié depuis le ${fmtDate(s.cancelledAt || s.paidUntil, false)} : l’application est bloquée.`);
     }
+    if (s.status === 'expired' && s.trialEndsAt && s.paidUntil) lines.push(`Dernière période d’essai accordée : fin le ${fmtDate(s.trialEndsAt, false)}.`);
     if (s.lastPaidAt) lines.push(`Dernier paiement : ${fmtDate(s.lastPaidAt, false)}${s.lastPaymentNumber ? ` (${esc(s.lastPaymentNumber)})` : ''}.`);
     if (endDate && ['trial', 'active', 'grace'].includes(s.status)) {
       lines.push(`Fin de la période en cours : ${fmtDate(endDate, false)}.`);
@@ -149,6 +149,31 @@ export async function renderSubscription(root, ctx) {
     </table></div>`;
   }
 
+  /* Code d’essai : seul le concepteur de GestiStock peut accorder une
+     période d’essai (durée libre par octroi). Le propriétaire saisit ici
+     le code signé reçu ; l’application s’ouvre jusqu’au terme accordé. */
+  function trialCardHtml() {
+    if (!isOwner || !data?.enabled) return '';
+    const grants = Array.isArray(data.trialGrants) ? data.trialGrants : [];
+    const history = grants.length
+      ? `<div class="small muted" style="margin-top:2px">Périodes d’essai accordées :<br/>${grants.slice(0, 5).map((g) => `· ${num(g.days)} jour(s) le ${fmtDate(g.grantedAt, false)}${g.label ? ` — ${esc(g.label)}` : ''} (fin ${fmtDate(g.endsAt, false)})`).join('<br/>')}</div>`
+      : '';
+    return `<div class="card" id="sub-trial-card">
+      <div class="card-head"><h3>${icon('key')} Code d’essai</h3>
+        <div class="spacer"></div><span class="pill">Concepteur</span></div>
+      <div class="card-pad stack" style="gap:10px">
+        <p class="soft small">Le concepteur de GestiStock peut accorder une période d’essai, d’une durée choisie à chaque fois. Si vous avez reçu un code d’essai, saisissez-le ici : l’accès s’ouvre immédiatement jusqu’au terme de la période accordée.</p>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+          <div class="field" style="flex:1;min-width:220px;margin:0"><label>Code d’essai</label>
+            <input class="input mono" id="sub-trial-code" maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gse_…" /></div>
+          <button class="btn btn-primary" id="sub-trial-redeem">Activer l’essai</button>
+        </div>
+        <span id="sub-trial-result" class="small" aria-live="polite"></span>
+        ${history}
+      </div>
+    </div>`;
+  }
+
   function settingsHtml() {
     if (!isOwner) return '';
     const s = data?.settings || {};
@@ -157,8 +182,9 @@ export async function renderSubscription(root, ctx) {
         <div class="card-head"><h3>${icon('settings')} Réglages de l’abonnement</h3>
           <div class="spacer"></div><span class="pill">Éditeur</span></div>
         <div class="card-pad"><div class="insight info"><span class="ii">🔒</span><div>
-          L’abonnement GestiStock est géré par l’éditeur : les offres, prix, essai et délai de grâce sont définis par l’éditeur
+          L’abonnement GestiStock est géré par l’éditeur : les offres, prix et délai de grâce sont définis par l’éditeur
           (<code>GESTISTOCK_BILLING_*</code>) et ne peuvent pas être modifiés depuis cette boutique.
+          Les périodes d’essai sont accordées uniquement par le concepteur de l’application, sous forme de code à saisir ci-dessous.
           ${esc(data?.seller || 'GestiStock')} encaisse directement les paiements d’abonnement.
         </div></div></div>
       </div>`;
@@ -177,9 +203,6 @@ export async function renderSubscription(root, ctx) {
             <input class="input" id="sub-price-monthly" inputmode="numeric" value="${num(s.subscriptionMonthlyPrice ?? 5000).replace(/\s/g, '')}" /></div>
           <div class="field"><label>Prix de l’offre annuelle (${esc(data?.currency || state.settings.currency || 'FCFA')})</label>
             <input class="input" id="sub-price-annual" inputmode="numeric" value="${num(s.subscriptionAnnualPrice ?? 50000).replace(/\s/g, '')}" /></div>
-          <div class="field"><label>Essai gratuit (jours)</label>
-            <input class="input" id="sub-trial-days" inputmode="numeric" value="${Number(s.subscriptionTrialDays ?? 0)}" />
-            <span class="help">0 = pas d’essai gratuit : l’abonnement est à payer dès l’installation.</span></div>
           <div class="field"><label>Délai de grâce après l’échéance (jours)</label>
             <input class="input" id="sub-grace-days" inputmode="numeric" value="${Number(s.subscriptionGraceDays ?? 3)}" />
             <span class="help">Période pendant laquelle l’application reste ouverte après l’échéance, avant le blocage.</span></div>
@@ -243,6 +266,8 @@ export async function renderSubscription(root, ctx) {
           <div id="sub-payments">${paymentsHtml()}</div>
         </div>` : ''}
 
+        ${trialCardHtml()}
+
         ${settingsHtml()}
       </div>`;
 
@@ -267,6 +292,35 @@ export async function renderSubscription(root, ctx) {
       }));
     });
     root.querySelector('#sub-settings-save')?.addEventListener('click', saveSettings);
+    root.querySelector('#sub-trial-redeem')?.addEventListener('click', redeemTrial);
+    root.querySelector('#sub-trial-code')?.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') redeemTrial();
+    });
+  }
+
+  async function redeemTrial() {
+    const input = root.querySelector('#sub-trial-code');
+    const result = root.querySelector('#sub-trial-result');
+    const button = root.querySelector('#sub-trial-redeem');
+    const code = String(input?.value || '').trim();
+    if (!code) {
+      if (result) result.textContent = 'Saisissez le code d’essai reçu du concepteur.';
+      return;
+    }
+    if (button) button.disabled = true;
+    try {
+      const res = await api.post('/api/subscription/trial/redeem', { code });
+      if (result) result.textContent = 'Période d’essai activée.';
+      toast(`Période d’essai activée jusqu’au ${fmtDate(res.subscription?.trialEndsAt, false)}`, { type: 'success' });
+      await load();
+      if (typeof ctx.refreshShell === 'function') ctx.refreshShell();
+    } catch (err) {
+      if (result) result.textContent = err.message;
+      toast(err.message, { type: 'danger' });
+    } finally {
+      const next = root.querySelector('#sub-trial-redeem');
+      if (next) next.disabled = false;
+    }
   }
 
   async function buy(planId) {
@@ -408,7 +462,6 @@ export async function renderSubscription(root, ctx) {
       subscriptionEnabled: box.querySelector('input[data-key="subscriptionEnabled"]')?.checked ?? false,
       subscriptionMonthlyPrice: Number(String(box.querySelector('#sub-price-monthly').value).replace(/[^\d.]/g, '')) || 0,
       subscriptionAnnualPrice: Number(String(box.querySelector('#sub-price-annual').value).replace(/[^\d.]/g, '')) || 0,
-      subscriptionTrialDays: Number(box.querySelector('#sub-trial-days').value) || 0,
       subscriptionGraceDays: Number(box.querySelector('#sub-grace-days').value) || 0,
       subscriptionReminderDays: Number(box.querySelector('#sub-reminder-days').value) || 7,
     };

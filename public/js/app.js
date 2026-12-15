@@ -358,12 +358,13 @@ function subscriptionWall() {
       <span class="pill pill-danger" id="sub-wall-pill">⛔ ${esc(label)}</span>
       <h1 id="sub-wall-title">${isOwner ? 'Activez votre abonnement pour ouvrir l’application' : 'Abonnement à régler'}</h1>
       <p class="soft small" id="sub-wall-lead">${isOwner
-    ? 'Les menus de GestiStock s’ouvrent dès que l’abonnement est payé. Choisissez l’offre mensuelle ou annuelle ci-dessous : le paiement se fait sur une page sécurisée.'
+    ? 'Les menus de GestiStock s’ouvrent dès que l’abonnement est payé. Choisissez l’offre mensuelle ou annuelle ci-dessous : le paiement se fait sur une page sécurisée. Vous avez reçu un code d’essai du concepteur ? Utilisez « J’ai un code d’essai ».'
     : `L’abonnement GestiStock de « ${esc(business)} » n’est pas réglé : les menus sont fermés. Seul le propriétaire peut payer l’abonnement. Vos ventes et données restent enregistrées.`}</p>
       <div id="sub-wall-body"><div class="center"><div class="spinner"></div></div></div>
       <p class="small muted" id="sub-wall-status" aria-live="polite" style="margin-top:10px"></p>
       <div class="paywall-actions">
         <button class="btn" id="sub-wall-check">${icon('refresh')} ${isOwner ? 'Vérifier le paiement' : 'Vérifier à nouveau'}</button>
+        ${isOwner ? `<button class="btn btn-ghost" id="sub-wall-trial">🎁 J’ai un code d’essai</button>` : ''}
         <button class="btn btn-ghost" id="sub-wall-logout">${icon('logout')} Se déconnecter</button>
       </div>
     </div>
@@ -464,8 +465,39 @@ function subscriptionWall() {
     } catch (err) { say(err.message); }
   }
 
+  /* Code d’essai accordé par le concepteur de GestiStock : le propriétaire
+     le saisit ici sans quitter l’écran de péage ; l’application se rouvre
+     aussitôt jusqu’au terme de la période accordée. */
+  function openTrialCode() {
+    const m = openModal({
+      title: 'Code d’essai', narrow: true,
+      body: `<div class="insight info" style="margin-bottom:12px"><span class="ii">🎁</span><div>Le concepteur de GestiStock peut accorder une période d’essai d’une durée choisie. Saisissez le code reçu : l’application s’ouvre aussitôt jusqu’au terme de l’essai.</div></div>
+        <div class="field"><label>Code d’essai</label><input class="input mono" id="sub-wall-trial-code" maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gse_…" /></div>`,
+      footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="sub-wall-trial-go">Activer l’essai</button>',
+    });
+    const input = m.overlay.querySelector('#sub-wall-trial-code');
+    const button = m.overlay.querySelector('#sub-wall-trial-go');
+    const submit = async () => {
+      const code = input.value.trim();
+      if (!code) return m.setError('Saisissez le code d’essai reçu.');
+      button.disabled = true;
+      try {
+        const res = await api.post('/api/subscription/trial/redeem', { code });
+        m.close();
+        state.subscription = res.subscription || state.subscription;
+        toast(`Période d’essai activée jusqu’au ${fmtDate(state.subscription?.trialEndsAt, false)}`, { type: 'success' });
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+      } catch (err) { m.setError(err.message); button.disabled = false; }
+    };
+    button.addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+    input.focus();
+  }
+
   app.querySelector('#sub-wall-logout')?.addEventListener('click', logout);
   app.querySelector('#sub-wall-check')?.addEventListener('click', check);
+  app.querySelector('#sub-wall-trial')?.addEventListener('click', openTrialCode);
   if (nav.wallTimer) clearInterval(nav.wallTimer);
   nav.wallTimer = setInterval(async () => {
     if (!app.querySelector('#sub-wall') || busy) return;

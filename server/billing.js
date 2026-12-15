@@ -11,14 +11,20 @@
    prix et paramètres sont fixés par l’éditeur :
      - par variables d’environnement GESTISTOCK_BILLING_* (mode éditeur :
        GESTISTOCK_BILLING=1 force l’abonnement obligatoire, clés de
-       paiement de l’éditeur, prix, essai, grâce — le commerçant ne peut
+       paiement de l’éditeur, prix, grâce — le commerçant ne peut
        ni désactiver ni modifier) ;
      - à défaut (développement, démonstration) par les réglages
        subscription* de l’instance.
 
+   Période d’essai : SEUL le concepteur de l’application (éditeur) peut
+   en accorder une, à qui il veut et pour la durée qu’il choisit, à
+   l’aide d’un code signé `gse_…` (GESTISTOCK_EDITOR_KEY, voir
+   server/trial-codes.js). Le propriétaire du commerce ne dispose
+   d’aucun réglage d’essai : il saisit simplement le code reçu.
+
    Cycle de vie (état calculé à partir des dates enregistrées) :
      free      → abonnement désactivé (mode local) : application gratuite
-     trial     → essai gratuit en cours (subscriptionTrialDays > 0)
+     trial     → période d’essai accordée par le concepteur (trialEndsAt)
      active    → période payée en cours (paidUntil)
      grace     → période payée terminée, délai de grâce (subscriptionGraceDays)
      expired   → jamais payé, essai ou période terminée : accès bloqué
@@ -35,11 +41,16 @@ import crypto from 'node:crypto';
 import { getDb, save, uid, nowISO } from './store.js';
 import { audit } from './audit.js';
 import { notify } from './events.js';
+import { firewallCheck, firewallHit, firewallReset } from './firewall.js';
 import {
   createSession, verifySession, providerFor, providerLabel, providerStatus, publicBaseUrl,
   markPaid, markExpired, markFailed, PAYMENT_STATUS_LABELS, isZeroDecimal, isoCurrency,
   registerOrderPurpose,
 } from './payments.js';
+import {
+  editorKeyConfigured, verifyEditorKey, issueTrialGrantCode, verifyTrialGrantCode,
+  issueEditorToken, readEditorToken, MAX_TRIAL_GRANT_DAYS, TRIAL_CODE_TTL_DAYS,
+} from './trial-codes.js';
 
 const DAY = 86400000;
 
@@ -53,7 +64,7 @@ export const PLAN_FEATURES = Object.freeze([
 
 export const STATUS_LABELS = {
   free: 'Sans abonnement (gratuit)',
-  trial: 'Essai gratuit',
+  trial: 'Période d’essai',
   active: 'Abonnement actif',
   grace: 'Paiement en retard',
   expired: 'Abonnement expiré',
@@ -87,7 +98,7 @@ const falsy = (v) => ['0', 'false', 'off', 'no', 'non', 'free', 'disabled'].incl
 const optNum = (v) => (v === undefined || v === null || String(v).trim() === '' ? null : Math.max(0, Number(v) || 0));
 
 /* GESTISTOCK_BILLING=1 active l’abonnement obligatoire ; les autres
-   variables fixent prix, essai, grâce, devise et clés de paiement de
+   variables fixent prix, grâce, devise et clés de paiement de
    l’éditeur (celui qui vend l’abonnement, pas le commerçant). */
 export function billingEnv(env = process.env) {
   const provider = String(env.GESTISTOCK_BILLING_PROVIDER || '').trim().toLowerCase();
@@ -100,7 +111,6 @@ export function billingEnv(env = process.env) {
     currency: String(env.GESTISTOCK_BILLING_CURRENCY || '').trim().toUpperCase(),
     monthlyPrice: optNum(env.GESTISTOCK_BILLING_MONTHLY_PRICE),
     annualPrice: optNum(env.GESTISTOCK_BILLING_ANNUAL_PRICE),
-    trialDays: optNum(env.GESTISTOCK_BILLING_TRIAL_DAYS),
     graceDays: optNum(env.GESTISTOCK_BILLING_GRACE_DAYS),
     reminderDays: optNum(env.GESTISTOCK_BILLING_REMINDER_DAYS),
     provider,
@@ -121,7 +131,6 @@ export function billingSettings(settings = getDb().settings, env = process.env) 
   if (cfg.currency) out.currency = cfg.currency;
   if (cfg.monthlyPrice !== null) out.subscriptionMonthlyPrice = cfg.monthlyPrice;
   if (cfg.annualPrice !== null) out.subscriptionAnnualPrice = cfg.annualPrice;
-  if (cfg.trialDays !== null) out.subscriptionTrialDays = cfg.trialDays;
   if (cfg.graceDays !== null) out.subscriptionGraceDays = cfg.graceDays;
   if (cfg.reminderDays !== null) out.subscriptionReminderDays = cfg.reminderDays;
   const editorKeys = cfg.stripeSecretKey || cfg.mollieApiKey || cfg.paystackSecretKey || cfg.provider;
@@ -190,27 +199,27 @@ export function findPlan(planId, settings = getDb().settings, env = process.env)
 /*  État de l’abonnement                                               */
 /* ------------------------------------------------------------------ */
 /* Calcul pur (aucune écriture) : utilisé par le contrôle d’accès.
-   Sans enregistrement : essai en cours si subscriptionTrialDays > 0,
-   sinon l’abonnement est requis (bloqué). */
+   Sans enregistrement (ou sans code d’essai accordé par le
+   concepteur), l’abonnement est requis (bloqué) : il n’existe aucun
+   essai gratuit par défaut ni réglage d’essai côté commerçant.
+   Ordre : période payée en cours → période d’essai accordée →
+   délai de grâce → résilié/expiré. */
 export function subscriptionStatus(record, settings = getDb().settings, now = Date.now(), env = process.env) {
   const eff = billingSettings(settings, env);
   if (!paywallEnabled(eff, env)) return 'free';
-  if (!record) {
-    const trialDays = Math.max(0, Number(eff.subscriptionTrialDays ?? 0) || 0);
-    return trialDays > 0 ? 'trial' : 'expired';
-  }
+  if (!record) return 'expired';
   const graceDays = Math.max(0, Number(eff.subscriptionGraceDays ?? 3));
   const paidUntilMs = record.paidUntil ? (Date.parse(record.paidUntil) || 0) : 0;
-  const graceEndsMs = record.graceEndsAt
-    ? (Date.parse(record.graceEndsAt) || 0)
-    : paidUntilMs + graceDays * DAY;
   if (paidUntilMs > now) return 'active';
+  const trialMs = record.trialEndsAt ? (Date.parse(record.trialEndsAt) || 0) : 0;
+  if (trialMs > now) return 'trial';
   if (paidUntilMs) {
+    const graceEndsMs = record.graceEndsAt
+      ? (Date.parse(record.graceEndsAt) || 0)
+      : paidUntilMs + graceDays * DAY;
     if (graceEndsMs > now) return 'grace';
     return record.cancelAtPeriodEnd || record.cancelledAt ? 'cancelled' : 'expired';
   }
-  const trialMs = record.trialEndsAt ? (Date.parse(record.trialEndsAt) || 0) : 0;
-  if (trialMs > now) return 'trial';
   return record.cancelAtPeriodEnd || record.cancelledAt ? 'cancelled' : 'expired';
 }
 
@@ -219,15 +228,17 @@ export function isSubscriptionBlocked(db = getDb(), now = Date.now()) {
 }
 
 function newRecord(settings, nowMs) {
-  const eff = billingSettings(settings);
-  const trialDays = Math.max(0, Math.min(90, Number(eff.subscriptionTrialDays ?? 0) || 0));
   const at = new Date(nowMs).toISOString();
   return {
     id: uid('sub_'),
     createdAt: at,
     updatedAt: at,
-    trialDays,
-    trialEndsAt: new Date(nowMs + trialDays * DAY).toISOString(),
+    /* Période d’essai : uniquement accordée par un code du concepteur
+       (aucun essai par défaut, aucun réglage côté propriétaire). */
+    trialDays: 0,
+    trialEndsAt: '',
+    trialLabel: '',
+    trialGrants: [],
     planId: null,
     planName: '',
     period: '',
@@ -249,7 +260,8 @@ function newRecord(settings, nowMs) {
   };
 }
 
-/* Crée l’enregistrement d’abonnement au premier besoin (essai éventuel). */
+/* Crée l’enregistrement d’abonnement au premier besoin. Sans code
+   d’essai accordé par le concepteur, l’accès reste bloqué. */
 export function ensureSubscription(db = getDb(), nowMs = Date.now()) {
   if (!paywallEnabled(db.settings)) return null;
   if (!db.subscription || typeof db.subscription !== 'object') {
@@ -257,25 +269,17 @@ export function ensureSubscription(db = getDb(), nowMs = Date.now()) {
     save();
     audit({
       action: 'subscription_trial', actor: null,
-      label: db.subscription.trialDays > 0
-        ? `Essai gratuit de l’abonnement démarré (${db.subscription.trialDays} jours)`
-        : 'Abonnement activé — paiement requis avant l’accès à l’application',
+      label: 'Abonnement activé — paiement requis avant l’accès à l’application',
       severity: 'info',
     });
-    if (db.subscription.trialDays > 0) {
-      notify({
-        type: 'subscription', severity: 'info',
-        title: 'Essai gratuit démarré',
-        message: `Votre abonnement GestiStock est en essai gratuit jusqu’au ${dateLabel(db.subscription.trialEndsAt)}. Choisissez ensuite l’offre mensuelle ou annuelle pour continuer.`,
-        actor: 'Système', meta: { subscription: true, storeId: db.meta?.currentStoreId || '' },
-      });
-    }
   }
   return db.subscription;
 }
 
 /* Appelé quand le propriétaire active l’abonnement (mode local) :
-   un essai repart si l’ancien abonnement était terminé, sinon l’état est conservé. */
+   un enregistrement neuf repart si l’ancien abonnement était terminé ;
+   l’historique des périodes d’essai accordées (et donc les codes déjà
+   utilisés sur cette installation) est conservé. */
 export function startOrResumeSubscription(db = getDb(), nowMs = Date.now()) {
   if (!paywallEnabled(db.settings)) return null;
   const existing = db.subscription && typeof db.subscription === 'object' ? db.subscription : null;
@@ -283,8 +287,14 @@ export function startOrResumeSubscription(db = getDb(), nowMs = Date.now()) {
     const status = subscriptionStatus(existing, db.settings, nowMs);
     if (!BLOCKED.has(status)) return existing;
   }
+  const grants = Array.isArray(existing?.trialGrants) ? existing.trialGrants : [];
   db.subscription = null;
-  return ensureSubscription(db, nowMs);
+  const record = ensureSubscription(db, nowMs);
+  if (record && grants.length) {
+    record.trialGrants = grants;
+    save();
+  }
+  return record;
 }
 
 export function subscriptionSummary(db = getDb(), now = Date.now(), env = process.env) {
@@ -301,7 +311,7 @@ export function subscriptionSummary(db = getDb(), now = Date.now(), env = proces
     planId: null, planName: '', period: '', paidUntil: null, trialEndsAt: null, graceEndsAt: null,
     cancelAtPeriodEnd: false, autoRenew: true, startedAt: null,
     lastPaidAt: null, lastPaymentNumber: '', currency,
-    trialDays: Math.max(0, Number(eff.subscriptionTrialDays ?? 0) || 0),
+    trialDays: 0, trialLabel: '', trialGrants: [],
     graceDays: Math.max(0, Number(eff.subscriptionGraceDays ?? 3) || 0),
     reminderDays: Math.max(1, Number(eff.subscriptionReminderDays ?? 7) || 7),
     monthlyPrice: Math.max(0, Math.round(Number(eff.subscriptionMonthlyPrice ?? 5000))),
@@ -320,8 +330,7 @@ export function subscriptionSummary(db = getDb(), now = Date.now(), env = proces
     : status === 'grace' ? graceEndsMs
       : status === 'active' ? paidUntilMs : 0;
   const daysLeft = endMs > now ? Math.ceil((endMs - now) / DAY) : 0;
-  const neverPaidNoTrial = status === 'expired' && !record.paidUntil
-    && !(Number(record.trialDays ?? base.trialDays) > 0);
+  const neverPaidNoTrial = status === 'expired' && !record.paidUntil && !record.trialEndsAt;
   return {
     ...base,
     enabled: true,
@@ -336,14 +345,113 @@ export function subscriptionSummary(db = getDb(), now = Date.now(), env = proces
     period: record.period || '',
     paidUntil: record.paidUntil || null,
     trialEndsAt: record.trialEndsAt || null,
+    trialLabel: record.trialLabel || '',
+    trialGrants: (Array.isArray(record.trialGrants) ? record.trialGrants : [])
+      .slice(0, 10)
+      .map((g) => ({
+        id: g.id, days: Number(g.days || 0), label: g.label || '',
+        grantedAt: g.grantedAt || null, endsAt: g.endsAt || null,
+      })),
     graceEndsAt: status === 'grace' ? new Date(graceEndsMs).toISOString() : null,
     cancelAtPeriodEnd: !!record.cancelAtPeriodEnd,
     autoRenew: record.autoRenew !== false,
     startedAt: record.createdAt || null,
     lastPaidAt: record.lastPaidAt || null,
     lastPaymentNumber: record.lastPaymentNumber || '',
-    trialDays: Math.max(0, Number(record.trialDays ?? base.trialDays) || 0),
+    trialDays: Math.max(0, Number(record.trialDays) || 0),
   };
+}
+
+/* ------------------------------------------------------------------ */
+/*  Périodes d’essai accordées par le concepteur (codes signés)        */
+/* ------------------------------------------------------------------ */
+/* Console concepteur disponible si GESTISTOCK_EDITOR_KEY est définie
+   sur le serveur (variable d’environnement, jamais exposée). */
+export function trialEditorStatus(env = process.env) {
+  return {
+    configured: editorKeyConfigured(env),
+    maxDays: MAX_TRIAL_GRANT_DAYS,
+    codeTtlDays: TRIAL_CODE_TTL_DAYS,
+  };
+}
+
+/* Ouvre une session courte pour la console concepteur (le navigateur ne
+   garde que ce jeton, jamais la clé GESTISTOCK_EDITOR_KEY). */
+export function openTrialEditorSession({ key, actor = null, env = process.env, now = Date.now() } = {}) {
+  if (!editorKeyConfigured(env)) {
+    throw httpError(403, 'Console concepteur désactivée : définissez GESTISTOCK_EDITOR_KEY sur le serveur.');
+  }
+  if (!verifyEditorKey(key, env)) throw httpError(403, 'Clé concepteur incorrecte');
+  const session = issueEditorToken({ env, now });
+  audit({
+    action: 'subscription_trial_session', actor: actor || { id: 'editor', name: 'Concepteur', role: 'developer' },
+    label: 'Console concepteur ouverte', severity: 'info',
+  });
+  return session;
+}
+
+/* Émet un code d’essai (durée libre en jours, 1 à MAX_TRIAL_GRANT_DAYS). */
+export function issueTrialGrant({ days, label = '', ttlDays, env = process.env, now = Date.now() } = {}) {
+  const { code, grant } = issueTrialGrantCode({ days, label, ttlDays, env, now });
+  return { code, grant };
+}
+
+export function editorTokenValid(token, { env = process.env, now = Date.now() } = {}) {
+  return !!readEditorToken(token, { env, now });
+}
+
+/* Applique un code d’essai reçu du concepteur sur cette installation :
+   ouvre l’accès jusqu’à la fin de la période accordée. À usage unique
+   par installation (l’identifiant du code est conservé dans
+   db.subscription.trialGrants). */
+export function redeemTrialGrant({ code, actor = null, env = process.env, now = Date.now() } = {}) {
+  const grantCode = verifyTrialGrantCode(code, { env, now });
+  const db = getDb();
+  const record = ensureSubscription(db, now);
+  if (!record) throw httpError(400, 'L’abonnement n’est pas activé sur cette installation');
+  const used = (Array.isArray(record.trialGrants) ? record.trialGrants : []).some((g) => g && g.id === grantCode.id);
+  if (used) throw httpError(409, 'Ce code d’essai a déjà été utilisé sur cette installation.');
+  const settings = db.settings;
+  const status = subscriptionStatus(record, settings, now, env);
+  if (status === 'active') {
+    throw httpError(409, `Un abonnement payé est déjà actif jusqu’au ${dateLabel(record.paidUntil)} : le code d’essai n’est pas nécessaire.`);
+  }
+  const trialMs = record.trialEndsAt ? (Date.parse(record.trialEndsAt) || 0) : 0;
+  const baseMs = status === 'trial' && trialMs > now ? trialMs : now;
+  const endsAt = new Date(baseMs + grantCode.days * DAY).toISOString();
+  const grantedAt = new Date(now).toISOString();
+  record.trialDays = grantCode.days;
+  record.trialEndsAt = endsAt;
+  record.trialLabel = grantCode.label || '';
+  record.cancelAtPeriodEnd = false;
+  record.cancelledAt = '';
+  record.trialGrants = [
+    {
+      id: grantCode.id, days: grantCode.days, label: grantCode.label || '',
+      grantedAt, endsAt, issuedAt: grantCode.issuedAt, by: 'concepteur',
+    },
+    ...(Array.isArray(record.trialGrants) ? record.trialGrants : []),
+  ].slice(0, 50);
+  record.remindersFor = '';
+  record.reminders = {};
+  record.notifiedExpiredFor = '';
+  record.updatedAt = grantedAt;
+  db.subscription = record;
+  save({ immediate: true });
+  audit({
+    action: 'subscription_trial_redeemed', actor, target: grantCode.id,
+    label: `Période d’essai de ${grantCode.days} jour(s) accordée par le concepteur — accès ouvert jusqu’au ${dateLabel(endsAt)}`,
+    severity: 'success',
+    after: { codeId: grantCode.id, days: grantCode.days, endsAt, label: grantCode.label || '' },
+  });
+  notify({
+    type: 'subscription', severity: 'success',
+    title: 'Période d’essai accordée',
+    message: `Le concepteur de GestiStock a accordé une période d’essai de ${grantCode.days} jour(s). L’application est ouverte jusqu’au ${dateLabel(endsAt)}.`,
+    actor: actor?.name || 'Concepteur',
+    meta: { subscription: true, trialEndsAt: endsAt, codeId: grantCode.id, storeId: db.meta?.currentStoreId || '' },
+  });
+  return { grant: grantCode, endsAt, subscription: subscriptionSummary(db, now, env) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -501,6 +609,9 @@ export function activateSubscription(order, { actorName = 'Paiement en ligne', n
   record.lastPaymentNumber = order.number;
   record.lastPaidAt = new Date(now).toISOString();
   record.totalPaid = Number(record.totalPaid || 0) + Number(order.total || 0);
+  record.trialEndsAt = '';
+  record.trialDays = 0;
+  record.trialLabel = '';
   record.graceEndsAt = '';
   record.cancelAtPeriodEnd = false;
   record.cancelledAt = '';
@@ -538,6 +649,8 @@ export function revokeSubscriptionForOrder(order, { actorName = 'Système', reas
   const now = new Date();
   const past = new Date(now.getTime() - 1000).toISOString();
   record.paidUntil = past;
+  record.trialEndsAt = '';
+  record.trialDays = 0;
   record.graceEndsAt = past;
   record.cancelAtPeriodEnd = true;
   record.autoRenew = false;
@@ -623,7 +736,7 @@ export function runSubscriptionCheck(now = new Date()) {
       record.reminders[key] = nowISO();
       const left = Math.max(0, daysLeft);
       const when = left === 0 ? 'aujourd’hui' : `dans ${left} jour${left > 1 ? 's' : ''}`;
-      const lead = summary.status === 'trial' ? 'L’essai gratuit se termine' : 'L’abonnement se termine';
+      const lead = summary.status === 'trial' ? 'La période d’essai accordée se termine' : 'L’abonnement se termine';
       notify({
         type: 'subscription', severity: daysLeft <= 1 ? 'danger' : 'warning',
         title: 'Abonnement bientôt à échéance',
@@ -725,7 +838,7 @@ export function subscriptionGate(req, res, next) {
 /* ------------------------------------------------------------------ */
 /*  Routes HTTP                                                        */
 /* ------------------------------------------------------------------ */
-export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {}) {
+export function mountBilling(app, { requireAuth, requirePerm, writeStore, clientIp } = {}) {
   const raise = (status, message, extra = {}) => { throw httpError(status, message, extra); };
   const safe = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
     if (res.headersSent) return next(e);
@@ -738,6 +851,93 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
   );
   const findOrder = (db, idOrNumber) => subscriptionOrders(db)
     .find((o) => o.id === idOrNumber || o.number === idOrNumber || o.token === idOrNumber);
+  const ipOf = (req) => {
+    try {
+      const value = typeof clientIp === 'function' ? clientIp(req) : (req.headers['x-forwarded-for'] || req.ip || '');
+      return String(value || '').split(',')[0].trim();
+    } catch { return ''; }
+  };
+  const editorTokenFrom = (req) => {
+    const header = String(req.headers.authorization || '');
+    if (header.startsWith('Bearer ')) return header.slice(7).trim();
+    return String(req.headers['x-editor-token'] || '').trim();
+  };
+
+  /* Console concepteur : état public minimal (configurée ou non). */
+  app.get('/api/subscription/trial/status', (req, res) => {
+    res.json(trialEditorStatus());
+  });
+
+  /* Ouverture de la console concepteur : la clé GESTISTOCK_EDITOR_KEY
+     n’est jamais renvoyée ni conservée par le navigateur, seulement un
+     jeton de session signé et de courte durée. */
+  app.post('/api/subscription/trial/session', safe((req, res) => {
+    if (!editorKeyConfigured()) {
+      raise(403, 'Console concepteur désactivée : définissez GESTISTOCK_EDITOR_KEY sur le serveur.');
+    }
+    const key = `editor-key:${ipOf(req)}`;
+    const fw = firewallCheck(key);
+    if (fw.blocked) raise(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+    try {
+      const session = openTrialEditorSession({ key: req.body?.key });
+      firewallReset(key);
+      res.json({ ...session, ...trialEditorStatus() });
+    } catch (err) {
+      if (err?.status === 403 && /incorrecte/i.test(String(err.message))) {
+        firewallHit(key, { limit: 5, blockMs: 10 * 60000 });
+      }
+      throw err;
+    }
+  }));
+
+  /* Émission d’un code d’essai : réservée au concepteur (jeton de
+     session concepteur ou clé éditeur en en-tête X-Editor-Key). */
+  app.post('/api/subscription/trial/code', safe((req, res) => {
+    if (!editorKeyConfigured()) {
+      raise(403, 'Console concepteur désactivée : définissez GESTISTOCK_EDITOR_KEY sur le serveur.');
+    }
+    const key = `editor-code:${ipOf(req)}`;
+    const fw = firewallCheck(key);
+    if (fw.blocked) raise(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+    const directKey = String(req.headers['x-editor-key'] || '').trim();
+    const allowed = directKey ? verifyEditorKey(directKey) : editorTokenValid(editorTokenFrom(req));
+    if (!allowed) {
+      firewallHit(key, { limit: 8, blockMs: 10 * 60000 });
+      raise(403, 'Session concepteur invalide ou expirée : saisissez à nouveau la clé.');
+    }
+    firewallReset(key);
+    let result;
+    try {
+      result = issueTrialGrant({ days: req.body?.days, label: req.body?.label });
+    } catch (err) {
+      raise(Number(err?.status) || 400, err?.message || 'Durée invalide');
+    }
+    audit({
+      action: 'subscription_trial_code_issued', actor: { id: 'editor', name: 'Concepteur', role: 'developer' },
+      target: result.grant.id,
+      label: `Code d’essai de ${result.grant.days} jour(s) émis par le concepteur`,
+      severity: 'info',
+      after: { codeId: result.grant.id, days: result.grant.days, usableUntil: result.grant.expiresAt, label: result.grant.label || '' },
+    });
+    res.status(201).json(result);
+  }));
+
+  /* Le propriétaire du commerce saisit le code reçu du concepteur :
+     la période d’essai accordée ouvre l’accès jusqu’à son terme. */
+  app.post('/api/subscription/trial/redeem', requireAuth, ownerOnly, safe((req, res) => {
+    const key = `trial-redeem:${req.user.id}:${ipOf(req)}`;
+    const fw = firewallCheck(key);
+    if (fw.blocked) raise(429, `Trop de tentatives. Réessayez dans ${Math.ceil(fw.retryAfter / 60)} minute(s).`);
+    let result;
+    try {
+      result = redeemTrialGrant({ code: req.body?.code, actor: req.user });
+    } catch (err) {
+      if (err?.status === 400) firewallHit(key, { limit: 8, blockMs: 10 * 60000 });
+      throw err;
+    }
+    firewallReset(key);
+    res.json({ grant: result.grant, subscription: result.subscription });
+  }));
 
   app.get('/api/subscription', requireAuth, safe((req, res) => {
     /* Le support ne voit jamais l’abonnement du commerçant */
@@ -759,7 +959,6 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
       out.payments = subscriptionOrders(db).map((o) => invoiceOut(o, db));
       out.settings = {
         subscriptionEnabled: summary.enabled,
-        subscriptionTrialDays: summary.trialDays,
         subscriptionGraceDays: summary.graceDays,
         subscriptionReminderDays: summary.reminderDays,
         subscriptionMonthlyPrice: summary.monthlyPrice,
@@ -768,7 +967,6 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
       if (summary.editable) {
         /* Mode local : les réglages affichés sont ceux réellement enregistrés */
         out.settings.subscriptionEnabled = !!settings.subscriptionEnabled;
-        out.settings.subscriptionTrialDays = Math.max(0, Number(settings.subscriptionTrialDays ?? 0) || 0);
       }
     }
     res.json(out);

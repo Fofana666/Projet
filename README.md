@@ -282,7 +282,8 @@ d'accueil »** pour l'utiliser comme une application.
 - payer l’abonnement avant d’accéder aux menus (écran de péage plein écran, propriétaire compris)
 - activer / désactiver l’abonnement en mode local (désactivé = application gratuite, sans échéance) ; verrouillé par l’éditeur si `GESTISTOCK_BILLING=1`
 - prix de l’offre **mensuelle** (30 jours) et de l’offre **annuelle** (365 jours)
-- essai gratuit optionnel (`subscriptionTrialDays`, 0 par défaut), délai de grâce après l’échéance, premier rappel avant échéance
+- **périodes d’essai accordées par le concepteur uniquement** (clé `GESTISTOCK_EDITOR_KEY`, console privée `/developpeur` ou `npm run trial:code -- --days 30`) : code signé `gse_…` de durée libre (1–3650 jours), à usage unique par installation, saisi par le propriétaire depuis l’écran « Abonnement requis » ou Abonnement → Code d’essai — voir [ABONNEMENT.md](ABONNEMENT.md)
+- délai de grâce après l’échéance, premier rappel avant échéance
 - encaissement au nom de l’**éditeur** via `GESTISTOCK_BILLING_*` (Stripe, Mollie, Paystack
   ou page de démonstration), historique des paiements et export CSV — voir [ABONNEMENT.md](ABONNEMENT.md)
 

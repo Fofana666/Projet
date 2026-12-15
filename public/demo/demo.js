@@ -255,7 +255,7 @@ function demoSubscriptionPayload() {
     ...(owner ? {
       payments: demoSubscriptionPayments,
       settings: {
-        subscriptionEnabled: true, subscriptionTrialDays: 0, subscriptionGraceDays: 3,
+        subscriptionEnabled: true, subscriptionGraceDays: 3,
         subscriptionReminderDays: 7, subscriptionMonthlyPrice: monthly, subscriptionAnnualPrice: annual,
       },
     } : {}),
@@ -270,6 +270,9 @@ async function demoRequest(method, path, body) {
   if (method === 'GET' && route === '/api/auth/me') return demoMe();
   if (method === 'GET' && route === '/api/settings') return demoSettings();
   if (method === 'GET' && route === '/api/subscription') return demoSubscriptionPayload();
+  if (method === 'POST' && route === '/api/subscription/trial/redeem') {
+    throw new ApiError('Démonstration : les codes d’essai du concepteur s’utilisent sur une installation réelle.', 403);
+  }
   if (method === 'POST' && route === '/api/subscription/resume') {
     demoSubscription.cancelAtPeriodEnd = false; demoSubscription.autoRenew = true;
     return { ...demoSubscription, subscription: demoSubscription };
@@ -320,7 +323,7 @@ async function demoRequest(method, path, body) {
     order.status = 'expired'; order.statusLabel = 'Expirée';
     return { order, subscription: demoSubscriptionPayload() };
   }
-  if (method === 'PUT' && route === '/api/settings' && body && (body.subscriptionEnabled !== undefined || body.subscriptionMonthlyPrice !== undefined || body.subscriptionAnnualPrice !== undefined || body.subscriptionTrialDays !== undefined || body.subscriptionGraceDays !== undefined || body.subscriptionReminderDays !== undefined)) {
+  if (method === 'PUT' && route === '/api/settings' && body && (body.subscriptionEnabled !== undefined || body.subscriptionMonthlyPrice !== undefined || body.subscriptionAnnualPrice !== undefined || body.subscriptionGraceDays !== undefined || body.subscriptionReminderDays !== undefined)) {
     if (body.subscriptionEnabled !== undefined) demoSubscription.enabled = !!body.subscriptionEnabled;
     return { ...demoSettings(), ...body };
   }

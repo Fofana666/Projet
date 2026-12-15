@@ -51,9 +51,12 @@ test('abonnement requis : l’écran de paiement remplace tous les menus, propri
   const calls = [];
   let blocked = true;
   let role = 'owner';
+  let trial = false;
   const userFor = () => (role === 'owner' ? owner : cashier);
   const settings = () => ({ businessName: 'Pressing Awa', currency: 'FCFA', activity: 'pressing', defaultActivity: 'pressing' });
-  const summary = () => blocked
+  const summary = () => trial
+    ? trialSummary()
+    : blocked
     ? {
       enabled: true, editable: true, seller: 'GestiStock', businessName: 'Pressing Awa', currency: 'FCFA',
       status: 'expired', statusLabel: 'Abonnement requis', active: false, blocked: true, grace: false, daysLeft: 0,
@@ -65,6 +68,13 @@ test('abonnement requis : l’écran de paiement remplace tous les menus, propri
       active: true, blocked: false, daysLeft: 30, planId: 'monthly', planName: 'Abonnement mensuel',
       paidUntil: new Date(Date.now() + 30 * DAY).toISOString(), trialDays: 0,
     };
+  const trialSummary = () => ({
+    enabled: true, editable: true, currency: 'FCFA', status: 'trial', statusLabel: 'Période d’essai',
+    active: true, blocked: false, grace: false, daysLeft: 14, planId: null, planName: '', paidUntil: null,
+    trialEndsAt: new Date(Date.now() + 14 * DAY).toISOString(), trialDays: 14, trialLabel: 'Boutique Awa — essai',
+    trialGrants: [{ id: 'gr_1', days: 14, label: 'Boutique Awa — essai', grantedAt: new Date().toISOString(), endsAt: new Date(Date.now() + 14 * DAY).toISOString() }],
+    graceDays: 3, reminderDays: 7, monthlyPrice: 5000, annualPrice: 50000,
+  });
   const plans = () => [
     { id: 'monthly', name: 'Mensuel', label: 'Abonnement mensuel', period: 'month', periodLabel: 'mois', days: 30, price: 5000, currency: 'FCFA', perMonth: 5000, savingsPercent: 0, description: 'Tous les mois', features: ['Caisse', 'Stock'] },
     { id: 'annual', name: 'Annuel', label: 'Abonnement annuel', period: 'year', periodLabel: 'an', days: 365, price: 50000, currency: 'FCFA', perMonth: 4167, savingsPercent: 17, description: 'À l’année', features: ['Caisse', 'Stock'] },
@@ -83,9 +93,15 @@ test('abonnement requis : l’écran de paiement remplace tous les menus, propri
     if (route === '/api/setup/status') return json({ needsSetup: false, businessName: 'Pressing Awa', currency: 'FCFA', activity: 'pressing' });
     if (route === '/api/settings') return json(settings());
     if (route === '/api/subscription' && method === 'GET') {
-      return json({ ...summary(), plans: plans(), provider: { provider: 'demo', label: 'Démonstration', ready: true, missing: [] }, ...(role === 'owner' ? { payments: [order].filter((o) => o.status !== 'pending' || true), settings: { subscriptionEnabled: true, subscriptionTrialDays: 0 } } : {}) });
+      return json({ ...summary(), plans: plans(), provider: { provider: 'demo', label: 'Démonstration', ready: true, missing: [] }, ...(role === 'owner' ? { payments: [order].filter((o) => o.status !== 'pending' || true), settings: { subscriptionEnabled: true, subscriptionGraceDays: 3, subscriptionReminderDays: 7, subscriptionMonthlyPrice: 5000, subscriptionAnnualPrice: 50000 } } : {}) });
     }
     if (route === '/api/subscription/checkout' && method === 'POST') return json({ order, publicUrl: '/p/tok_demo', checkoutUrl: '', subscription: summary() }, 201);
+    if (route === '/api/subscription/trial/redeem' && method === 'POST') {
+      if (String(body.code || '') !== 'gse_code_essai_valide') return json({ error: 'Code d’essai invalide.' }, 400);
+      trial = true;
+      blocked = false;
+      return json({ grant: { id: 'gr_1', days: 14, label: 'Boutique Awa — essai' }, subscription: trialSummary() });
+    }
     if (route.startsWith('/api/subscription/return/')) {
       if (order.status === 'paid') blocked = false;
       return json({ order, subscription: summary() });
@@ -123,6 +139,28 @@ test('abonnement requis : l’écran de paiement remplace tous les menus, propri
   assert.ok(document.querySelector('#sub-wall-check'));
   assert.ok(document.querySelector('#sub-wall-logout'));
   assert.equal(calls.some((c) => gates.includes(c.path.split('?')[0])), false, 'aucun appel aux routes métier');
+
+  /* Code d’essai accordé par le concepteur : saisi depuis l’écran de péage,
+     il rouvre immédiatement les menus jusqu’au terme de la période accordée */
+  assert.ok(document.querySelector('#sub-wall-trial'), 'bouton « J’ai un code d’essai » pour le propriétaire');
+  document.querySelector('#sub-wall-trial').click();
+  await until(() => document.querySelector('#sub-wall-trial-code'), 'modale du code d’essai');
+  document.querySelector('#sub-wall-trial-code').value = 'gse_code_essai_valide';
+  document.querySelector('#sub-wall-trial-go').click();
+  await until(() => calls.some((c) => c.path === '/api/subscription/trial/redeem'), 'activation du code d’essai');
+  assert.deepEqual(calls.find((c) => c.path === '/api/subscription/trial/redeem').body, { code: 'gse_code_essai_valide' });
+  await until(() => document.querySelector('.shell #main-nav'), 'coquille ouverte après le code d’essai');
+  assert.equal(document.querySelector('#sub-wall'), null);
+  assert.equal(api.state.subscription.status, 'trial');
+  assert.ok(document.querySelector('#main-nav [data-view="dashboard"]'), 'les menus sont accessibles après le code d’essai');
+  /* Retour à l’état bloqué pour la suite du scénario (paiement) */
+  trial = false;
+  blocked = true;
+  document.querySelector('#app').innerHTML = '';
+  api.state.subscription = summary();
+  app.renderShell({ reset: true });
+  await until(() => document.querySelector('#sub-wall'), 'écran de péage affiché à nouveau');
+  await until(() => document.querySelectorAll('#sub-wall [data-buy]').length === 2, 'offres proposées à nouveau');
 
   /* Une navigation vers un menu est refusée et laisse l’écran de paiement */
   app.navigate('pos');

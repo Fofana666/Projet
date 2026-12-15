@@ -240,6 +240,13 @@ L’application normale ne contient aucun lien vers cet espace (connexion, menu 
 3. Transmettez en privé le code et le lien **`/developpeur`** au développeur (boutons séparés dans l’interface). Le code est valable 24 h et à usage unique ; il n’est jamais dans le lien.
 4. Le développeur ouvre ce lien séparé et saisit le code, sans le PIN du commerce. Chaque consultation est tracée et le propriétaire peut fermer l’accès à tout moment depuis `/developpeur/autorisation`. Le code source et le diagnostic ne sont accessibles qu’après authentification.
 
+## 11 ter bis. Abonnement et période d’essai accordée par le concepteur
+
+1. Tant que l’abonnement n’est pas réglé, l’application affiche l’écran **« Abonnement requis »** (propriétaire compris). Choisissez l’offre **mensuelle** ou **annuelle**, puis **Payer**.
+2. Si le **concepteur de GestiStock** vous a accordé une période d’essai, il vous a transmis un **code d’essai** (`gse_…`). Sur l’écran « Abonnement requis », touchez **« J’ai un code d’essai »**, collez le code, puis **Activer l’essai** — ou, une fois connecté, **Abonnement → Code d’essai**.
+3. L’application s’ouvre immédiatement pour **tous les comptes de l’installation** jusqu’au terme accordé (la durée est choisie par le concepteur à chaque fois ; elle peut être prolongée par un autre code). Un code ne sert qu’**une seule fois** sur votre installation, et seulement si aucun abonnement payé n’est en cours.
+4. À la fin de l’essai, sans paiement, l’écran « Abonnement requis » revient. Vous seul (propriétaire) pouvez saisir un code ou payer : les employés voient l’écran bloquant sans pouvoir agir.
+
 ## 11 quater. Si un téléphone est perdu
 **Sécurité → Appareils** → « Déconnecter » sur l'appareil concerné : sa session est fermée
 immédiatement. Changez ensuite votre code PIN et votre mot de passe (*Mon compte*) :

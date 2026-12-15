@@ -1049,7 +1049,6 @@ export async function renderSettings(root, ctx) {
         state.settings = {
           ...state.settings,
           subscriptionEnabled: sub.settings.subscriptionEnabled,
-          subscriptionTrialDays: sub.settings.subscriptionTrialDays,
           subscriptionGraceDays: sub.settings.subscriptionGraceDays,
           subscriptionReminderDays: sub.settings.subscriptionReminderDays,
           subscriptionMonthlyPrice: sub.settings.subscriptionMonthlyPrice,
@@ -1316,13 +1315,13 @@ function describeSubscription(sub) {
   if (!sub || !sub.enabled) {
     return { tone: 'pill-info', label: 'gratuit', text: 'L’abonnement est désactivé : toutes les fonctions sont utilisées gratuitement, sans échéance.' };
   }
-  const required = sub.status === 'expired' && !sub.paidUntil && !(Number(sub.trialDays || 0) > 0);
+  const required = sub.status === 'expired' && !sub.paidUntil && !sub.trialEndsAt;
   const date = (iso) => {
     const ms = Date.parse(iso || '');
     return Number.isFinite(ms) && ms ? new Date(ms).toLocaleDateString('fr-FR') : '—';
   };
   if (sub.status === 'trial') {
-    return { tone: 'pill-info', label: 'essai gratuit', text: `Essai gratuit en cours : ${Number(sub.daysLeft || 0)} jour(s) restant(s) jusqu’au ${date(sub.trialEndsAt)}.` };
+    return { tone: 'pill-info', label: 'période d’essai', text: `Période d’essai accordée par le concepteur : ${Number(sub.daysLeft || 0)} jour(s) restant(s) jusqu’au ${date(sub.trialEndsAt)}.` };
   }
   if (sub.status === 'active') {
     return {

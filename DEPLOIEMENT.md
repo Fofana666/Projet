@@ -72,6 +72,8 @@ publiée est visible dans les paramètres et sur `/api/health`.
 | `PUBLIC_URL` | Adresse publique, utile pour les **photos envoyées sur WhatsApp** | `https://gestistock.onrender.com` |
 | `GESTISTOCK_SOURCE_URL` | *Optionnel* : lien HTTPS vers le dépôt affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *Optionnel* : active l'assistant IA génératif (le moteur local marche sans) | `sk-…` |
+| `GESTISTOCK_BILLING_*` | *Optionnel* : abonnement GestiStock encaissé par l’éditeur (prix, clés Stripe/Mollie/Paystack, `GESTISTOCK_BILLING=1`) — détail dans [ABONNEMENT.md](ABONNEMENT.md) | `GESTISTOCK_BILLING=1` |
+| `GESTISTOCK_EDITOR_KEY` | *Optionnel* : clé secrète du **concepteur** (16 caractères minimum) pour accorder des périodes d’essai depuis `/developpeur` ou `npm run trial:code -- --days 30`. Même clé sur toutes les instances qui doivent accepter les codes. Sans elle, la console concepteur est désactivée | secret aléatoire, jamais dans Git |
 
 ### 4. Rendre les données persistantes (service existant ou nouveau)
 

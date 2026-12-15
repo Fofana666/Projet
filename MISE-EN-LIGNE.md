@@ -47,6 +47,8 @@ Variables utiles (Render → *Environment*) :
 | `PUBLIC_URL` | adresse publique (liens de reçus WhatsApp) | `https://gestistock-xxxx.onrender.com` |
 | `GESTISTOCK_SOURCE_URL` | *option* : dépôt HTTPS affiché uniquement dans l’espace développeur privé | `https://github.com/Fofana666/Projet` |
 | `OPENAI_API_KEY` | *option* : assistant IA génératif | `sk-…` |
+| `GESTISTOCK_BILLING_*` | *option* : abonnement GestiStock encaissé par l’éditeur (voir [ABONNEMENT.md](ABONNEMENT.md)) | `GESTISTOCK_BILLING=1` |
+| `GESTISTOCK_EDITOR_KEY` | *option* : clé secrète du concepteur (16 caractères minimum) pour accorder des périodes d’essai (`/developpeur` → Espace concepteur, `npm run trial:code -- --days 30`) ; même clé sur les instances qui doivent accepter les codes | secret aléatoire, jamais dans Git |
 
 ---
 

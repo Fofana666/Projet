@@ -508,9 +508,9 @@ app.post('/api/setup', wrap(async (req, res) => {
   owner.activeStoreId = db.stores[0].id;
   db.meta.currentStoreId = db.stores[0].id;
   db.meta.schema = 2;
-  /* Abonnement : l’application est un péage — sans essai gratuit
-     (subscriptionTrialDays = 0), la boutique créée doit régler l’abonnement
-     avant d’ouvrir les menus. Si un essai est configuré, il démarre ici. */
+  /* Abonnement : l’application est un péage — sans code d’essai accordé
+     par le concepteur, la boutique créée doit régler l’abonnement avant
+     d’ouvrir les menus. */
   if (paywallEnabled(db.settings)) {
     db.subscription = null;
     startOrResumeSubscription(db);
@@ -3175,9 +3175,13 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
      d’abord — impossible de contourner le péage par l’API. */
   const billingLocked = billingEnv().enforced || isSubscriptionBlocked(db);
   if (billingLocked) {
-    const lockedKeys = ['subscriptionEnabled', 'subscriptionTrialDays', 'subscriptionGraceDays', 'subscriptionReminderDays', 'subscriptionMonthlyPrice', 'subscriptionAnnualPrice'];
+    const lockedKeys = ['subscriptionEnabled', 'subscriptionGraceDays', 'subscriptionReminderDays', 'subscriptionMonthlyPrice', 'subscriptionAnnualPrice'];
     for (const key of lockedKeys) delete req.body?.[key];
   }
+  /* Aucun réglage d’essai côté propriétaire : seule une période d’essai
+     accordée par le concepteur (code signé) ouvre l’application sans
+     paiement. Toute tentative d’envoi de subscriptionTrialDays est ignorée. */
+  if (req.body && 'subscriptionTrialDays' in req.body) delete req.body.subscriptionTrialDays;
   const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency, activity: normalizeActivity(db.settings.activity) };
   const activity = req.body?.activity === undefined ? undefined : requestedActivity(req.body.activity);
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
@@ -3186,7 +3190,7 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     'sessionHours', 'maxLoginAttempts', 'lockoutMinutes', 'ownerUnlockMinutes',
     'minPinLength', 'passwordRequiredForOwner', 'twoFactorRequired', 'autoBackupHours',
     'thermalCopies', 'paymentAutoExpireMinutes', 'expiryAlertDays',
-    'subscriptionTrialDays', 'subscriptionGraceDays', 'subscriptionReminderDays',
+    'subscriptionGraceDays', 'subscriptionReminderDays',
     'subscriptionMonthlyPrice', 'subscriptionAnnualPrice'];
   const bools = ['lowStockAlerts', 'notifyOnEverySale', 'notifyOnCredit', 'notifyOnExpense',
     'notifyOnLogin', 'dailyReportEnabled', 'allowNegativeStock', 'requirePinForCancel',
@@ -3220,12 +3224,11 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     else if (bools.includes(key)) db.settings[key] = !!req.body[key];
     else db.settings[key] = String(req.body[key]).slice(0, 400);
   }
-  db.settings.subscriptionTrialDays = Math.max(0, Math.min(90, Number(db.settings.subscriptionTrialDays) || 0));
   db.settings.subscriptionGraceDays = Math.max(0, Math.min(60, Number(db.settings.subscriptionGraceDays) || 0));
   db.settings.subscriptionReminderDays = Math.max(1, Math.min(60, Number(db.settings.subscriptionReminderDays) || 7));
-  /* Activation de l’abonnement (passage de désactivé à activé) : un essai
-     gratuit démarre s’il est configuré, sinon l’abonnement est à payer.
-     Modifier les prix ou l’échéance ne relance jamais un essai. */
+  /* Activation de l’abonnement (passage de désactivé à activé) :
+     l’abonnement est à payer (aucun essai automatique) ; une période
+     d’essai ne s’obtient que par un code du concepteur. */
   if (paywallEnabled(db.settings) && !hadSubscription && req.body?.subscriptionEnabled !== undefined) {
     startOrResumeSubscription(db);
   }
@@ -3495,7 +3498,7 @@ mountLive(app, { requireAuth, requirePerm, storesOf });
 /* Paiements en ligne (commandes hébergées, webhooks signés, rapprochement) */
 mountPayments(app, { requireAuth, requirePerm, writeStore, scopeOf, ownerAuthorization });
 /* Abonnement mensuel / annuel (offres, paiement, échéances, accès) */
-mountBilling(app, { requireAuth, requirePerm, writeStore });
+mountBilling(app, { requireAuth, requirePerm, writeStore, clientIp });
 /* Réassort inter-boutiques (demandes, approbation, transfert automatique) */
 mountReplenish(app, { requireAuth, requirePerm, scopeOf, writeStore });
 /* Catalogue avancé : variantes, lots & péremption, retours, KPI stock */

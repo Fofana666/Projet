@@ -128,7 +128,6 @@ export function defaultSettings() {
     paystackSecretKey: '',
     // Abonnement GestiStock (offres mensuelle et annuelle)
     subscriptionEnabled: true,      // true = péage : payer l'abonnement avant d'ouvrir les menus
-    subscriptionTrialDays: 0,       // 0 = aucun essai gratuit : l'abonnement est à payer dès l'installation
     subscriptionGraceDays: 3,       // délai de grâce après l'échéance
     subscriptionReminderDays: 7,    // premier rappel avant l'échéance (jours)
     subscriptionMonthlyPrice: 5000, // prix de l'offre mensuelle (30 jours)
@@ -273,12 +272,13 @@ export function migrate(database) {
   db2.meta = db2.meta || {};
   db2.settings = db2.settings || {};
   db2.settings.activity = normalizeActivity(db2.settings.activity);
-  /* Abonnement : depuis la version paywall, l’essai gratuit par défaut (14 j)
-     est supprimé — l’abonnement se paie avant l’accès. Une base existante qui
-     portait encore l’ancienne valeur par défaut repasse à 0 (une seule fois). */
-  if (!db2.meta.subscriptionPaywall) {
-    if (Number(db2.settings.subscriptionTrialDays) === 14) db2.settings.subscriptionTrialDays = 0;
-    db2.meta.subscriptionPaywall = 2;
+  /* Abonnement : l’essai gratuit par défaut n’existe plus — l’abonnement se
+     paie avant l’accès, et seule une période d’essai accordée par le
+     concepteur (code signé) ouvre l’application sans paiement. Le réglage
+     propriétaire subscriptionTrialDays est retiré une fois pour toutes. */
+  if (Number(db2.meta.subscriptionPaywall || 0) < 3) {
+    delete db2.settings.subscriptionTrialDays;
+    db2.meta.subscriptionPaywall = 3;
   }
   if (!Array.isArray(db2.stores)) db2.stores = [];
 

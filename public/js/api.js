@@ -75,6 +75,12 @@ async function request(method, path, body, opts = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (state.store) headers['X-Store-Id'] = state.store;
+  /* En-têtes ponctuels (ex. session concepteur) fournis par l’appelant */
+  if (opts.headers && typeof opts.headers === 'object') {
+    for (const [name, value] of Object.entries(opts.headers)) {
+      if (value !== undefined && value !== null && value !== '') headers[name] = String(value);
+    }
+  }
   let res;
   try {
     res = await fetch(path, {

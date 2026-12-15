@@ -13,7 +13,9 @@ vend l’application), et non avec les clés de paiement du commerçant : les cl
 commerçant servent uniquement à encaisser **ses** ventes en ligne.
 
 L’abonnement est **actif par défaut** (`subscriptionEnabled: true`) et **sans essai
-gratuit** (`subscriptionTrialDays: 0`) : dès l’installation, l’abonnement est « à payer ».
+gratuit automatique** : dès l’installation, l’abonnement est « à payer ». Seul le
+**concepteur de l’application** peut accorder, à qui il veut et pour la durée qu’il
+choisit, une **période d’essai** sous forme de code signé (voir § 2 bis).
 
 ---
 
@@ -36,11 +38,11 @@ L’éditeur configure l’abonnement et **encaisse lui-même** via des variable
 
 | Variable | Rôle | Défaut |
 |---|---|---|
-| `GESTISTOCK_BILLING` | `1` = abonnement **imposé** par l’éditeur (config verrouillée côté commerçant : ni désactivation, ni changement de prix/essai/grâce) ; `off` = application gratuite (installation locale sans péage) ; absent = péage par défaut, réglages modifiables tant qu’ils restent payés/actifs | absent |
+| `GESTISTOCK_BILLING` | `1` = abonnement **imposé** par l’éditeur (config verrouillée côté commerçant : ni désactivation, ni changement de prix/grâce) ; `off` = application gratuite (installation locale sans péage) ; absent = péage par défaut, réglages modifiables tant qu’ils restent payés/actifs | absent |
 | `GESTISTOCK_BILLING_SELLER` | Nom de l’éditeur affiché sur la page de paiement | `GestiStock` |
 | `GESTISTOCK_BILLING_CURRENCY` | Devise des offres (`FCFA`, `EUR`…) | devise de l’instance |
 | `GESTISTOCK_BILLING_MONTHLY_PRICE` / `GESTISTOCK_BILLING_ANNUAL_PRICE` | Prix des offres | `5000` / `50000` |
-| `GESTISTOCK_BILLING_TRIAL_DAYS` | Jours d’essai gratuit (0 = aucun) | `0` |
+| `GESTISTOCK_EDITOR_KEY` | Clé secrète du **concepteur** (16 caractères minimum, identique sur l’instance émettrice et sur celles qui acceptent les codes) : active la console `/developpeur` et l’émission de codes d’essai signés. Sans elle, la console est désactivée et aucun essai ne peut être accordé. | — |
 | `GESTISTOCK_BILLING_GRACE_DAYS` | Délai de grâce après l’échéance avant blocage | `3` |
 | `GESTISTOCK_BILLING_REMINDER_DAYS` | Premier rappel avant l’échéance (puis J-3 et J-1) | `7` |
 | `GESTISTOCK_BILLING_PROVIDER` | `stripe`, `mollie`, `paystack` ou `demo` (page locale de test) | `demo` si aucune clé |
@@ -62,14 +64,15 @@ En l’absence de `GESTISTOCK_BILLING=1`, l’instance garde des réglages modif
 | `subscriptionEnabled` | `true` | `false` = application gratuite (hors date où l’abonnement est dû) |
 | `subscriptionMonthlyPrice` | `5000` | Prix de l’offre mensuelle |
 | `subscriptionAnnualPrice` | `50000` | Prix de l’offre annuelle |
-| `subscriptionTrialDays` | `0` | Jours d’essai gratuit (`0` = l’abonnement est à payer dès l’installation) |
 | `subscriptionGraceDays` | `3` | Délai de grâce après l’échéance avant blocage |
 | `subscriptionReminderDays` | `7` | Premier rappel avant l’échéance (puis J-3 et J-1) |
 
 > Tant que l’abonnement est **bloqué**, ces réglages ne peuvent pas être modifiés par
 > l’API (impossible de désactiver le péage ou de mettre le prix à 1 pour contourner) :
-> il faut d’abord payer l’abonnement. Une base existante qui portait l’ancien essai par
-> défaut (14 jours) est migrée une seule fois vers `0`.
+> il faut d’abord payer l’abonnement. Il n’existe **plus de réglage d’essai** côté
+> propriétaire : l’ancien `subscriptionTrialDays` est supprimé (migration unique au
+> démarrage, toute valeur envoyée à `PUT /api/settings` est ignorée). Les périodes
+> d’essai sont accordées uniquement par le concepteur (§ 2 bis).
 
 ---
 
@@ -81,7 +84,7 @@ n’est nécessaire pour bloquer l’application à l’échéance.
 | État | Signification | Accès aux menus |
 |---|---|---|
 | `free` | Abonnement désactivé (mode local / `GESTISTOCK_BILLING=off`) | Ouvert (gratuit) |
-| `trial` | Essai gratuit en cours (`trialEndsAt`, seulement si `subscriptionTrialDays > 0`) | Ouvert |
+| `trial` | Période d’essai accordée par le concepteur en cours (`trialEndsAt`, `trialLabel`) | Ouvert |
 | `active` | Période payée en cours (`paidUntil`) | Ouvert |
 | `grace` | Échéance dépassée, délai de grâce (`graceEndsAt`) | Ouvert + rappel |
 | `expired` | **Jamais payé** (`statusLabel: « Abonnement requis »`), ou période payée terminée sans renouvellement | **Bloqué (402)** |
@@ -93,14 +96,75 @@ Règles :
   juste après `POST /api/setup`.
 - **Les paiements s’additionnent** : une nouvelle souscription ajoute sa période à
   l’échéance en cours (`paidUntil`) si elle est encore future, sinon à la date du paiement.
-- À l’**activation** de l’abonnement (passage de désactivé à activé, mode local), un essai
-  démarre uniquement si `subscriptionTrialDays > 0`, sinon l’abonnement est à payer.
-  Modifier les prix ou l’échéance ne relance jamais un essai.
+- **Aucun essai automatique** : à l’activation de l’abonnement (passage de désactivé à
+  activé, mode local) comme à l’installation, l’abonnement est à payer. Seul un **code
+  d’essai émis par le concepteur** ouvre une période d’essai (§ 2 bis).
+- Un **paiement confirmé** ou un **remboursement** solde/efface la période d’essai en
+  cours ; les codes déjà utilisés restent inscrits dans l’historique (`trialGrants`).
 - **Désactiver le renouvellement** (`POST /api/subscription/cancel`) laisse l’accès ouvert
   jusqu’à l’échéance, puis l’état passe à `cancelled`. `POST /api/subscription/resume`
   réactive le renouvellement.
 - **Remboursement** d’un paiement d’abonnement : suspension immédiate (sans délai de
   grâce), état `cancelled`, application bloquée.
+
+### 2 bis. Périodes d’essai accordées par le concepteur
+
+Seul le **concepteur de l’application** — celui qui exploite GestiStock et détient
+`GESTISTOCK_EDITOR_KEY` — peut accorder une période d’essai. Ni le propriétaire du
+commerce, ni un employé, ni un compte `developer` invité par le propriétaire ne peuvent
+le faire. Le concepteur l’accorde **à qui il veut** (à distance, par un code) et choisit
+**la durée à chaque octroi** (1 à 3650 jours, aucune liste fixe).
+
+**Côté concepteur**
+
+- Variables : `GESTISTOCK_EDITOR_KEY` (≥ 16 caractères, aléatoire, jamais dans Git),
+  **identique** sur l’instance qui émet le code et sur celle qui l’accepte (signature
+  HMAC-SHA256). Sans clé : console désactivée, émission et saisie de code refusées (403).
+- Console : ouvrir **`/developpeur`**, bouton **Espace concepteur** → saisir la clé.
+  Elle est échangée contre un **jeton de session de 120 minutes** (jamais conservée dans
+  le navigateur), puis la console demande la **durée en jours** et un libellé facultatif
+  (≤ 60 caractères, visible dans l’historique du commerçant) et affiche le code signé
+  avec un message prêt à envoyer. `GET /api/subscription/trial/status` indique
+  publiquement seulement si la console est configurée (`configured`), la durée maximale
+  (`3650`) et la validité d’un code (`30` jours).
+- Hors navigateur : `GESTISTOCK_EDITOR_KEY=… npm run trial:code -- --days 30 --label "Boutique Awa"`
+  (options `--ttl-days` pour la validité du code à émettre).
+
+**Le code d’essai**
+
+- Format : `gse_<charge base64url>.<signature HMAC-SHA256>` ; la charge contient
+  l’identifiant du code, la durée en jours, la date d’émission et de péremption (30 jours
+  par défaut). Un code modifié, mal formé ou expiré est refusé (400).
+- **Usage unique par installation** : une fois saisi avec succès, le code est inscrit dans
+  `db.subscription.trialGrants` ; le saisir à nouveau répond 409. Chaque octroi produit
+  donc un code par bénéficiaire.
+- Refusé (409) tant qu’un **abonnement payé est actif** (le code n’est pas consommé : il
+  reste utilisable plus tard).
+- S’il est saisi pendant une période d’essai en cours, les jours **s’ajoutent** au terme
+  en cours (`trialEndsAt`).
+
+**Côté commerçant**
+
+- Depuis l’**écran « Abonnement requis »** (bouton **« J’ai un code d’essai »** → saisie
+  du code → activation) ou depuis **Abonnement → carte « Code d’essai »**.
+  `POST /api/subscription/trial/redeem` (propriétaire seul) → `200 { grant, subscription }`.
+- Effets : état `trial`, `trialEndsAt = base + jours` (base = fin de l’essai en cours si
+  elle est future, sinon maintenant), `trialLabel`, entrée dans `trialGrants` (50
+  derniers conservés), annulation des rappels/grâces en attente, notification
+  « Période d’essai accordée », audit `subscription_trial_redeemed`.
+- Pendant l’essai, **les menus sont ouverts comme avec un abonnement actif** pour tous les
+  comptes de l’installation. À l’échéance, sans paiement, l’état repasse à `expired`
+  (« Abonnement requis ») et l’écran de paiement revient ; les rappels avant échéance
+  s’appliquent comme pour un abonnement payé (dont « La période d’essai accordée se
+  termine »).
+
+Routes : `GET /api/subscription/trial/status` (public), `POST /api/subscription/trial/session`
+`{ key }` (clé → jeton éditeur 120 min), `POST /api/subscription/trial/code`
+`{ days, label? }` (en-tête `X-Editor-Key` ou `Authorization: Bearer <jeton>` /
+`X-Editor-Token`) → `201 { code, grant }`, `POST /api/subscription/trial/redeem`
+`{ code }` (propriétaire). Limitation de débit : 5 échecs de clé par IP / 10 min,
+8 échecs de code émis ou saisi par IP / 10 min. Audits : `subscription_trial_session`,
+`subscription_trial_code_issued`, `subscription_trial_redeemed`.
 
 ---
 
@@ -154,8 +218,10 @@ Quand l’état est `expired` ou `cancelled` :
   ouvrir l’application ») remplace toute la coquille — **pour le propriétaire aussi** :
   cartes **Mensuel / Annuel**, bouton **Payer** (ouvre `/p/<jeton>` ou le lien du
   prestataire), bouton **Vérifier le paiement**, **Se déconnecter** ; vérification
-  automatique toutes les 15 s et réouverture dès que le paiement est confirmé. Les employés
-  voient le même écran sans les offres (« Seul le propriétaire peut régler l’abonnement »).
+  automatique toutes les 15 s et réouverture dès que le paiement est confirmé. Le
+  propriétaire dispose aussi du bouton **« J’ai un code d’essai »** (code reçu du
+  concepteur) qui rouvre les menus jusqu’au terme accordé. Les employés voient le même
+  écran sans les offres (« Seul le propriétaire peut régler l’abonnement »).
 - Une réponse **402** reçue en cours d’utilisation (abonnement expiré pendant une session)
   bascule immédiatement sur l’écran de paiement.
 - Le **support** (rôle `developer`) n’est jamais bloqué et ne voit jamais l’abonnement
@@ -174,14 +240,19 @@ Quand l’état est `expired` ou `cancelled` :
 | `POST` | `/api/subscription/payments/:id/cancel` | propriétaire | Annule une demande en attente |
 | `POST` | `/api/subscription/cancel` | propriétaire | Désactive le renouvellement |
 | `POST` | `/api/subscription/resume` | propriétaire | Réactive le renouvellement |
+| `GET` | `/api/subscription/trial/status` | public | Console concepteur configurée ?, durée max (3650 j), validité d’un code (30 j) |
+| `POST` | `/api/subscription/trial/session` | clé éditeur | `{ key }` → jeton de session concepteur (120 min) |
+| `POST` | `/api/subscription/trial/code` | concepteur (jeton ou `X-Editor-Key`) | `{ days, label? }` → code d’essai signé `gse_…` |
+| `POST` | `/api/subscription/trial/redeem` | propriétaire | `{ code }` → période d’essai accordée |
 
 L’état abonnement est aussi exposé dans `GET /api/auth/me` (`subscription`) et les clés
 `subscriptionEnabled` / `subscription*` dans `GET /api/settings`.
 
 Audit (`server/audit.js`) : `subscription_checkout`, `subscription_paid`,
-`subscription_trial`, `subscription_reminder`, `subscription_grace`, `subscription_expired`,
+`subscription_reminder`, `subscription_grace`, `subscription_expired`,
 `subscription_cancel`, `subscription_resume`, `subscription_revoked`,
-`subscription_payment_expire`.
+`subscription_payment_expire`, `subscription_trial_session`,
+`subscription_trial_code_issued`, `subscription_trial_redeemed`.
 
 ---
 
@@ -189,10 +260,12 @@ Audit (`server/audit.js`) : `subscription_checkout`, `subscription_paid`,
 
 - **Écran de paiement (péage) plein écran** : affiché avant toute coquille quand
   l’abonnement est requis/expiré/résilié (propriétaire et employés). Pour le propriétaire :
-  offres mensuelle et annuelle, paiement, « Vérifier le paiement », déconnexion.
+  offres mensuelle et annuelle, paiement, « Vérifier le paiement », **« J’ai un code
+  d’essai »**, déconnexion.
 - **Abonnement** (menu → Alertes & réglages → Abonnement, propriétaire) : état en cours,
   deux cartes d’offre, liste des paiements (lien à copier, vérifier, annuler, export CSV),
-  et réglages locaux (verrouillés et remplacés par un encart « Éditeur » quand
+  carte **« Code d’essai »** (saisie d’un code reçu du concepteur, historique des périodes
+  accordées) et réglages locaux (verrouillés et remplacés par un encart « Éditeur » quand
   `GESTISTOCK_BILLING=1`). Une pastille d’échéance est affichée dans la barre latérale du
   propriétaire et ouvre cet écran.
 - **Paramètres** (propriétaire) : carte **Abonnement** avec l’état lisible (« à payer »,
@@ -203,7 +276,11 @@ Audit (`server/audit.js`) : `subscription_checkout`, `subscription_paid`,
   actif jusqu’au … »).
 - **Démo publique** : l’instance de démonstration est abonnée (offre annuelle) pour que les
   menus restent explorables ; un achat simulé depuis l’écran Abonnement reste local au
-  navigateur.
+  navigateur ; la saisie d’un code d’essai y répond « Démonstration : les codes d’essai du
+  concepteur s’utilisent sur une installation réelle ».
+- **Console concepteur** (`/developpeur` → Espace concepteur) : saisie de la clé
+  `GESTISTOCK_EDITOR_KEY` (jamais conservée), durée en jours, libellé facultatif, code
+  signé à copier avec message prêt à envoyer.
 
 ---
 
@@ -216,11 +293,14 @@ Audit (`server/audit.js`) : `subscription_checkout`, `subscription_paid`,
   `credentialsFor`) — une commande `subscription` utilise les **clés éditeur** pour la
   session, la vérification, les signatures de webhook et le remboursement, et déclenche
   l’activation au paiement / la suspension au remboursement, sans créer de vente.
-- `server/store.js` : réglages `subscription*` dans `defaultSettings()` (essai `0`),
-  enregistrement `db.subscription` dans `defaultDb()`, migration de l’ancien essai 14 j.
+- `server/store.js` : réglages `subscription*` dans `defaultSettings()` (sans essai),
+  enregistrement `db.subscription` dans `defaultDb()`, migration qui supprime l’ancien
+  `subscriptionTrialDays` (`subscriptionPaywall` 2 → 3).
+- `server/trial-codes.js` : primitives du concepteur (clé éditeur, code signé `gse_…`,
+  vérification, jeton de session, CLI `npm run trial:code`).
 - `server/index.js` : contrôle d’accès dans `requireAuth` et sur `/api/events`, verrou des
-  clés d’abonnement dans `PUT /api/settings` (éditeur ou abonnement dû), `subscription`
-  dans `/api/auth/me`, montage des routes, page `/p/:token`, tâche planifiée
+  clés d’abonnement dans `PUT /api/settings` (éditeur ou abonnement dû ; `subscriptionTrialDays`
+  ignoré), `subscription` dans `/api/auth/me`, montage des routes, page `/p/:token`, tâche planifiée
   `runSubscriptionCheck()` (rappels, grâce, expiration — idempotente, inactive avant
   l’installation) appelée par `startBriefingScheduler()` et `runCloudflareScheduledTasks()`.
 - `server/seed.js` : la démo est abonnée (annuel `ABO-DEMO-0001`).
@@ -229,4 +309,7 @@ Audit (`server/audit.js`) : `subscription_checkout`, `subscription_paid`,
   `public/styles.css`, `public/demo/demo.js`.
 - Tests : `server/subscription-api.test.js` (parcours HTTP complet : blocage propriétaire,
   paiement, ouverture, remboursement ; mode éditeur `GESTISTOCK_BILLING=1` ; calcul
-  d’états dans le temps et clés éditeur).
+  d’états dans le temps, clés éditeur et codes d’essai du concepteur),
+  `server/trial-codes.test.js` (signature, durée libre, expiration, jeton, CLI),
+  `server/trial-dom.test.js` (console concepteur, carte « Code d’essai », aucun réglage
+  d’essai propriétaire).

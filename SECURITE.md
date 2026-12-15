@@ -110,6 +110,45 @@ Le lien source par défaut est le dépôt du projet. Un hébergeur peut le rempl
 
 ---
 
+## 5 ter. Périodes d’essai accordées par le concepteur
+
+Seul le **concepteur** de GestiStock peut accorder une période d’essai, à qui il veut et
+pour la durée qu’il choisit (1 à 3650 jours). Ni le propriétaire du commerce ni un
+employé ne peuvent en accorder, et il n’existe **aucun réglage d’essai** dans
+l’application du commerçant (l’ancien `subscriptionTrialDays` est supprimé et ignoré s’il
+est renvoyé).
+
+1. Le concepteur définit `GESTISTOCK_EDITOR_KEY` sur le serveur : secret d’au moins
+   **16 caractères**, aléatoire, jamais dans Git. La **même clé** doit être présente sur
+   l’instance qui émet le code et sur celle qui doit l’accepter (la signature est un
+   HMAC-SHA256 partagé). Sans cette variable, la console concepteur est désactivée et
+   l’émission comme la saisie de code sont refusées (403).
+2. La console est réservée à l’adresse privée **`/developpeur`** (jamais liée depuis
+   l’application). Le concepteur y saisit la clé une fois ; elle est **échangée contre un
+   jeton de session de 120 minutes** (signé par la même clé) et n’est **jamais conservée**
+   dans le navigateur (`sessionStorage` ne contient que le jeton court). La clé n’est pas
+   demandée au propriétaire ni aux employés. L’émission est aussi possible en ligne de
+   commande sur le serveur : `GESTISTOCK_EDITOR_KEY=… npm run trial:code -- --days 30`.
+3. Chaque octroi produit un **code signé** `gse_…` contenant la durée choisie et une date
+   de péremption (30 jours par défaut, `--ttl-days` / `codeTtlDays`). Toute altération de
+   la charge est détectée par la signature (refus 400).
+4. Le code est **à usage unique par installation** : une fois validé par le propriétaire,
+   son identifiant est enregistré dans `db.subscription.trialGrants` et toute nouvelle
+   tentative est refusée (409). Un usage ne consomme pas le code ; l’historique des
+   octrois (50 derniers) reste consultable par le propriétaire.
+5. Le code ne peut pas être saisi par un employé ni par le biais d’une invitation
+   `developer` : `POST /api/subscription/trial/redeem` exige une session de propriétaire.
+6. Limitations de débit : 5 échecs de clé par IP / 10 min, 8 échecs d’émission ou de
+   saisie de code par IP / 10 min (blocage temporaire 429). Toute ouverture de session
+   concepteur, émission et utilisation d’un code est inscrite au journal d’audit
+   (`subscription_trial_session`, `subscription_trial_code_issued`,
+   `subscription_trial_redeemed`), sans jamais y écrire la clé.
+7. La période accordée ne crée aucun paiement : elle ouvre les menus jusqu’à
+   `trialEndsAt`, puis l’application redevient bloquée (« Abonnement requis ») si aucun
+   abonnement n’est payé. Un paiement ou un remboursement solde l’essai en cours.
+
+---
+
 ## 6. Réseau et hébergement
 
 - **HTTPS** est détecté automatiquement (en-tête `Strict-Transport-Security` ajouté).

@@ -27,6 +27,7 @@ export const state = {
   stores: [],
   store: portal() === 'developer' ? '' : (storage.get(STORE_KEY) || ''),   // boutique active
   settings: {},
+  subscription: null,
   roles: {},
   products: [],
   categories: [],
@@ -64,11 +65,22 @@ export class ApiError extends Error {
 let onUnauthorized = () => {};
 export function setUnauthorizedHandler(fn) { onUnauthorized = fn; }
 
+/* Abonnement requis (402) : prévient l'application pour afficher l'écran
+   de paiement sans attendre le prochain rechargement. */
+let onSubscriptionBlocked = () => {};
+export function setSubscriptionBlockedHandler(fn) { onSubscriptionBlocked = fn; }
+
 async function request(method, path, body, opts = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
   if (state.store) headers['X-Store-Id'] = state.store;
+  /* En-têtes ponctuels (ex. session concepteur) fournis par l’appelant */
+  if (opts.headers && typeof opts.headers === 'object') {
+    for (const [name, value] of Object.entries(opts.headers)) {
+      if (value !== undefined && value !== null && value !== '') headers[name] = String(value);
+    }
+  }
   let res;
   try {
     res = await fetch(path, {
@@ -84,6 +96,7 @@ async function request(method, path, body, opts = {}) {
   const data = isJson ? await res.json() : null;
   if (!res.ok) {
     if (res.status === 401 && state.token && !['/api/auth/login', '/api/setup', '/api/support/redeem'].includes(path)) onUnauthorized();
+    if (res.status === 402 && data?.code?.startsWith('SUBSCRIPTION')) onSubscriptionBlocked(data.subscription || null);
     throw new ApiError(data?.error || `Erreur ${res.status}`, res.status, data);
   }
   return data;

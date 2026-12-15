@@ -2,12 +2,12 @@
    GestiStock — Service Worker
    Coquille hors ligne seulement ; jamais d'API, de reçu public ni de démo.
    ================================================================= */
-const VERSION = 'gestistock-v1.13.0';
+const VERSION = 'gestistock-v1.18.0';
 const CACHE_PREFIX = 'gestistock-v';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/manifest.webmanifest',
   '/js/app.js', '/js/api.js', '/js/ui.js', '/js/storage.js', '/js/activities.js',
-  '/js/version.js', '/js/updates.js', '/js/offline.js', '/js/support-access.js',
+  '/js/version.js', '/js/updates.js', '/js/offline.js', '/js/support-access.js', '/js/push.js',
   '/js/views/auth.js', '/js/views/dashboard.js', '/js/views/live.js', '/js/views/pos.js',
   '/js/views/products.js', '/js/views/sales.js', '/js/views/notifications.js',
   '/js/views/clients.js', '/js/views/purchases.js', '/js/views/transfers.js',
@@ -15,6 +15,8 @@ const SHELL = [
   '/js/views/developer.js', '/js/views/finance.js', '/js/views/cash.js', '/js/views/loyalty.js',
   '/js/views/stockcount.js', '/js/views/promotions.js', '/js/views/expenses.js',
   '/js/views/accounting.js', '/js/views/team.js', '/js/views/shop.js', '/js/views/pressing.js',
+  '/js/views/payments.js', '/js/views/replenish.js', '/js/views/lots.js', '/js/views/inventory.js',
+  '/js/views/subscription.js',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-maskable-512.png',
 ];
 
@@ -110,12 +112,43 @@ self.addEventListener('message', (event) => {
   }
 });
 
+/* Notifications push (Web Push) reçues même lorsque l’application est fermée. */
+self.addEventListener('push', (event) => {
+  let data = {};
+  try { data = event.data ? event.data.json() : {}; } catch { data = { body: event.data ? event.data.text() : '' }; }
+  const title = data.title || 'GestiStock';
+  const options = {
+    body: data.body || '',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag || 'gestistock-push',
+    data: { url: data.url || '/?view=notifications' },
+    vibrate: [80, 40, 80],
+  };
+  event.waitUntil((async () => {
+    await self.registration.showNotification(title, options);
+  })());
+});
+
+self.addEventListener('pushsubscriptionchange', (event) => {
+  // Le navigateur a renouvelé l’abonnement : on prévient les onglets ouverts
+  // (ils se réabonnent automatiquement via push.js au prochain chargement).
+  event.waitUntil((async () => {
+    const list = await self.clients.matchAll({ type: 'window' });
+    for (const client of list) client.postMessage({ type: 'PUSH_SUBSCRIPTION_CHANGED' });
+  })().catch(() => {}));
+});
+
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const target = event.notification.data?.url || '/';
   event.waitUntil(self.clients.matchAll({ type: 'window' }).then((list) => {
     for (const client of list) {
-      if (client.url.includes(self.location.origin)) return client.focus();
+      if (client.url.includes(self.location.origin)) {
+        client.focus();
+        try { client.postMessage({ type: 'GESTISTOCK_OPEN', url: target }); } catch { /* ignore */ }
+        return client;
+      }
     }
     return self.clients.openWindow(target);
   }));

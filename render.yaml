@@ -33,3 +33,12 @@ services:
       # Autres variables facultatives :
       #   PUBLIC_URL = https://<votre-service>.onrender.com
       #   OPENAI_API_KEY = sk-...   (assistant IA génératif)
+      # Abonnement GestiStock : l’éditeur impose l’abonnement et encaisse avec ses clés
+      #   GESTISTOCK_BILLING = 1
+      #   GESTISTOCK_BILLING_PROVIDER = stripe | mollie | paystack | demo
+      #   GESTISTOCK_BILLING_STRIPE_SECRET_KEY / GESTISTOCK_BILLING_STRIPE_WEBHOOK_SECRET
+      #   GESTISTOCK_BILLING_PAYSTACK_SECRET_KEY / GESTISTOCK_BILLING_MOLLIE_API_KEY
+      #   GESTISTOCK_BILLING_MONTHLY_PRICE / GESTISTOCK_BILLING_ANNUAL_PRICE
+      # Périodes d’essai accordées par le concepteur (code signé à usage unique par installation) :
+      #   GESTISTOCK_EDITOR_KEY = <secret aléatoire de 16 caractères minimum, jamais dans Git>
+      # (détail : ABONNEMENT.md)

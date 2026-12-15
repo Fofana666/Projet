@@ -98,6 +98,27 @@ function shiftDates(node) {
 
 /* Endpoints jamais enregistrés : on renvoie une réponse vide cohérente
    (l'écran s'affiche avec un état vide, au lieu d'une erreur). */
+/* Nouveaux endpoints de la démo (lots, retours, couverture, paiements en ligne,
+   réassort) : réponse vide typée quand l'instantané ne les contient pas. */
+const NEW_ENDPOINTS = {
+  '/api/lots': { lots: [], counts: { active: 0, expiring: 0, expired: 0, disposed: 0 } },
+  '/api/returns': { returns: [], counts: {} },
+  '/api/payment-orders': { orders: [], counts: { total: 0, pending: 0, paid: 0, failed: 0, expired: 0, refunded: 0 } },
+  '/api/payments/providers': {
+    provider: 'demo', label: 'Démonstration', ready: true, enabled: true, missing: [], country: 'FR', currency: 'FCFA',
+    webhookUrls: {}, patterns: [],
+  },
+  '/api/payments/reconciliation': { day: new Date().toISOString().slice(0, 10), counts: {}, totals: {}, byProvider: [], orders: [], inconsistent: [], lastRunAt: null },
+  '/api/replenishments': { requests: [], counts: { total: 0, pending: 0, approved: 0, rejected: 0, cancelled: 0 } },
+  '/api/replenishments/suggestions': { products: [], others: [] },
+  '/api/stats/inventory': {
+    days: 30, generatedAt: new Date().toISOString(),
+    totals: { products: 0, stockValue: 0, stockSaleValue: 0, costOfGoodsSold: 0, soldQty: 0, revenue: 0 },
+    kpi: { coverageDays: null, rotation: null, rotationAnnualized: null, ruptureRate: 0, outOfStock: 0, lowStock: 0, trackedWithSales: 0, avgCoverageDays: null, leadDays: 7, toOrder: 0 },
+    products: [], stockouts: [], risky: [],
+  },
+};
+
 const EMPTY = {
   '/api/autocomplete': [],
   '/api/invoices/settings': {},
@@ -119,6 +140,17 @@ function emptyFor(clean) {
   const pathOnly = clean.split('?')[0];
   if (EMPTY[clean] !== undefined) return EMPTY[clean];
   if (EMPTY[pathOnly] !== undefined) return EMPTY[pathOnly];
+  if (NEW_ENDPOINTS[pathOnly] !== undefined) {
+    const blank = NEW_ENDPOINTS[pathOnly];
+    /* Couverture : si un instantané existe, on le sert même pour un autre filtre */
+    if (pathOnly === '/api/stats/inventory') {
+      const nearInv = Object.keys(boot.users[demo.accountKey] || {})
+        .filter((k) => k.split('?')[0] === pathOnly)
+        .sort((a, b) => b.length - a.length)[0];
+      if (nearInv) return boot.users[demo.accountKey][nearInv];
+    }
+    return blank;
+  }
   if (pathOnly.startsWith('/api/cash-sessions')) return { items: [], open: null };
   /* Filtres exotiques : on sert l'enregistrement le plus proche du même chemin */
   const near = Object.keys(boot.users[demo.accountKey] || {})
@@ -163,7 +195,7 @@ function demoMe() {
   const user = { ...(base.user || {}), perms: [...(base.user?.perms || [])] };
   if (user.role === 'gerant' && !user.perms.includes('pressing.manage')) user.perms.push('pressing.manage');
   const stores = (base.stores || boot.accounts[demo.accountKey]?.stores || []).map(demoStore);
-  return { ...base, user, stores, activity: demoActivity(base.currentStore || stores[0]?.id) };
+  return { ...base, user, stores, subscription: { ...demoSubscription }, activity: demoActivity(base.currentStore || stores[0]?.id) };
 }
 function demoStores() {
   const base = boot.users.owner?.['/api/stores'] || { stores: boot.accounts.owner.stores, stats: [] };
@@ -188,6 +220,48 @@ function bindActivities(root, after) {
   }));
 }
 
+/* Abonnement en démonstration : instance abonnée (offre annuelle) pour que
+   la vue « Abonnement » soit lisible sans calculatrice ; tout achat est
+   simulé côté navigateur, rien n'est envoyé. */
+const demoSubscriptionPayments = [
+  { id: 'demo-pay-sub-1', number: `ABO-${boot.year}-0001`, purpose: 'subscription', planId: 'annual', planName: 'Abonnement annuel', period: 'year', periodDays: 365, total: 50000, currency: 'FCFA', status: 'paid', statusLabel: 'Payée', provider: 'demo', providerLabel: 'Démonstration', createdAt: new Date(Date.now() - 40 * 86400000).toISOString(), paidAt: new Date(Date.now() - 40 * 86400000).toISOString(), subscriptionUntil: new Date(Date.now() + 325 * 86400000).toISOString() },
+];
+const demoSubscription = {
+  enabled: true, status: 'active', statusLabel: 'Abonnement actif', active: true, blocked: false, grace: false,
+  daysLeft: 325, planId: 'annual', planName: 'Abonnement annuel', period: 'year',
+  paidUntil: new Date(Date.now() + 325 * 86400000).toISOString(),
+  trialEndsAt: new Date(Date.now() - 26 * 86400000).toISOString(), graceEndsAt: null,
+  cancelAtPeriodEnd: false, autoRenew: true, startedAt: new Date(Date.now() - 40 * 86400000).toISOString(),
+  lastPaidAt: new Date(Date.now() - 40 * 86400000).toISOString(), lastPaymentNumber: `ABO-${boot.year}-0001`,
+  currency: 'FCFA', trialDays: 0, graceDays: 3, reminderDays: 7, editable: true,
+};
+function demoSubscriptionPayload() {
+  const currency = state.settings.currency || 'FCFA';
+  const monthly = 5000; const annual = 50000;
+  const planFeatures = [
+    'Caisse, ventes, stock et clients sans limite',
+    'Multi-boutiques, équipe, transferts et réassort',
+    'Rapports, comptabilité, dépenses et intelligence locale',
+    'Paiements en ligne, notifications push et sauvegardes',
+  ];
+  const plans = [
+    { id: 'monthly', name: 'Mensuel', label: 'Abonnement mensuel', period: 'month', periodLabel: 'mois', days: 30, price: monthly, currency, perMonth: monthly, savingsPercent: 0, description: 'Toutes les fonctions de GestiStock, sans engagement, renouvelable chaque mois.', features: planFeatures },
+    { id: 'annual', name: 'Annuel', label: 'Abonnement annuel', period: 'year', periodLabel: 'an', days: 365, price: annual, currency, perMonth: Math.round(annual / 12), savingsPercent: Math.round((1 - annual / (monthly * 12)) * 100), description: 'Douze mois d’accès en un seul paiement : 17 % économisés par rapport au mensuel.', features: planFeatures },
+  ];
+  const owner = demo.accountKey === 'owner';
+  return {
+    ...demoSubscription, currency, plans, editable: true,
+    provider: { provider: 'demo', label: 'Démonstration', ready: true, enabled: true, missing: [] },
+    ...(owner ? {
+      payments: demoSubscriptionPayments,
+      settings: {
+        subscriptionEnabled: true, subscriptionGraceDays: 3,
+        subscriptionReminderDays: 7, subscriptionMonthlyPrice: monthly, subscriptionAnnualPrice: annual,
+      },
+    } : {}),
+  };
+}
+
 async function demoRequest(method, path, body) {
   await new Promise((r) => setTimeout(r, 90));   // petit délai, comme en vrai
   const clean = path.replace(/^https?:\/\/[^/]+/, '');
@@ -195,6 +269,64 @@ async function demoRequest(method, path, body) {
   const query = new URLSearchParams(clean.split('?')[1] || '');
   if (method === 'GET' && route === '/api/auth/me') return demoMe();
   if (method === 'GET' && route === '/api/settings') return demoSettings();
+  if (method === 'GET' && route === '/api/subscription') return demoSubscriptionPayload();
+  if (method === 'POST' && route === '/api/subscription/trial/redeem') {
+    throw new ApiError('Démonstration : les codes d’essai du concepteur s’utilisent sur une installation réelle.', 403);
+  }
+  if (method === 'POST' && route === '/api/subscription/resume') {
+    demoSubscription.cancelAtPeriodEnd = false; demoSubscription.autoRenew = true;
+    return { ...demoSubscription, subscription: demoSubscription };
+  }
+  if (method === 'POST' && route === '/api/subscription/cancel') {
+    demoSubscription.cancelAtPeriodEnd = true; demoSubscription.autoRenew = false;
+    return { ...demoSubscription, subscription: demoSubscription };
+  }
+  if (method === 'POST' && route === '/api/subscription/checkout') {
+    const plan = String(body?.planId || body?.plan || 'monthly');
+    if (!['monthly', 'annual'].includes(plan)) throw new ApiError('Offre inconnue : choisissez l’abonnement mensuel ou annuel.', 400);
+    const now = new Date();
+    const days = plan === 'annual' ? 365 : 30;
+    const order = {
+      id: `demo-pay-sub-${Date.now()}`, number: `ABO-${boot.year}-${String(demoSubscriptionPayments.length + 1).padStart(4, '0')}`,
+      purpose: 'subscription', planId: plan, planName: plan === 'annual' ? 'Abonnement annuel' : 'Abonnement mensuel',
+      period: plan === 'annual' ? 'year' : 'month', periodDays: days, total: plan === 'annual' ? 50000 : 5000,
+      currency: state.settings.currency || 'FCFA', status: 'pending', statusLabel: 'En attente',
+      provider: 'demo', providerLabel: 'Démonstration', createdAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + 30 * 60000).toISOString(), subscriptionUntil: null,
+      publicUrl: '', checkoutUrl: '',
+    };
+    demoSubscriptionPayments.unshift(order);
+    return { order, publicUrl: '', checkoutUrl: '', subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'POST' && /^\/api\/subscription\/payments\/[^/]+\/verify$/.test(route)) {
+    const id = route.split('/')[4];
+    const order = demoSubscriptionPayments.find((p) => p.id === id);
+    if (!order) throw new ApiError('Paiement d’abonnement introuvable.', 404);
+    if (order.status === 'pending') {
+      const now = new Date(); const days = Number(order.periodDays || 30);
+      order.status = 'paid'; order.statusLabel = 'Payée'; order.paidAt = now.toISOString();
+      const base = Math.max(Date.now(), Date.parse(demoSubscription.paidUntil || 0) || 0);
+      order.subscriptionUntil = new Date(base + days * 86400000).toISOString();
+      demoSubscription.status = 'active'; demoSubscription.statusLabel = 'Abonnement actif'; demoSubscription.blocked = false; demoSubscription.active = true;
+      demoSubscription.planId = order.planId; demoSubscription.planName = order.planName; demoSubscription.period = order.period;
+      demoSubscription.paidUntil = order.subscriptionUntil;
+      demoSubscription.daysLeft = Math.ceil((Date.parse(order.subscriptionUntil) - Date.now()) / 86400000);
+      demoSubscription.lastPaidAt = order.paidAt; demoSubscription.lastPaymentNumber = order.number;
+    }
+    return { order, subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'POST' && /^\/api\/subscription\/payments\/[^/]+\/cancel$/.test(route)) {
+    const id = route.split('/')[4];
+    const order = demoSubscriptionPayments.find((p) => p.id === id);
+    if (!order) throw new ApiError('Paiement d’abonnement introuvable.', 404);
+    if (order.status !== 'pending') throw new ApiError(`Ce paiement est déjà « ${order.statusLabel || order.status} »`, 409);
+    order.status = 'expired'; order.statusLabel = 'Expirée';
+    return { order, subscription: demoSubscriptionPayload() };
+  }
+  if (method === 'PUT' && route === '/api/settings' && body && (body.subscriptionEnabled !== undefined || body.subscriptionMonthlyPrice !== undefined || body.subscriptionAnnualPrice !== undefined || body.subscriptionGraceDays !== undefined || body.subscriptionReminderDays !== undefined)) {
+    if (body.subscriptionEnabled !== undefined) demoSubscription.enabled = !!body.subscriptionEnabled;
+    return { ...demoSettings(), ...body };
+  }
   if (method === 'GET' && route === '/api/stores') return demoStores();
   if (method === 'GET' && route === '/api/pressing-orders') {
     const storeId = currentDemoStore(); seedOrders(storeId);
@@ -247,6 +379,31 @@ async function demoRequest(method, path, body) {
     if (body?.status && !canMovePressingStatus(order.status, body.status)) throw new ApiError('Changement impossible.', 400);
     if (body?.status) order.status = body.status;
     order.updatedAt = new Date().toISOString(); return order;
+  }
+  if (method === 'GET' && route === '/api/returns') {
+    const recorded = findRecorded(demo.accountKey, '/api/returns');
+    if (recorded) return shiftDates(recorded);
+    return { returns: [], counts: {} };
+  }
+  if (method === 'POST' && route === '/api/returns') {
+    throw new ApiError('Démonstration : enregistrez un retour depuis une vente réelle dans l’application serveur.', 403);
+  }
+  if (method === 'GET' && route === '/api/payment-orders') {
+    const recorded = findRecorded(demo.accountKey, clean);
+    if (recorded) return shiftDates(recorded);
+    return NEW_ENDPOINTS['/api/payment-orders'];
+  }
+  if (method === 'GET' && route === '/api/payments/providers') {
+    const recorded = findRecorded(demo.accountKey, clean);
+    return recorded ? shiftDates(recorded) : NEW_ENDPOINTS['/api/payments/providers'];
+  }
+  if (method === 'POST' && route === '/api/payments/reconcile') {
+    const recorded = findRecorded(demo.accountKey, '/api/payments/reconciliation');
+    if (recorded) return shiftDates(recorded);
+    return { ...NEW_ENDPOINTS['/api/payments/reconciliation'], lastRunAt: new Date().toISOString() };
+  }
+  if (method === 'POST' && route === '/api/replenishments') {
+    throw new ApiError('Démonstration : les demandes de réassort sont enregistrées uniquement dans l’application serveur.', 403);
   }
   if (method === 'POST' && route === '/api/products' && body?.kind === 'service') {
     const service = { ...body, id: `demo-service-${Date.now()}`, stock: 0, state: 'ok', active: true }; demoServices.push(service); return service;

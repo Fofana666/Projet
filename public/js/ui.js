@@ -47,6 +47,7 @@ const P = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3l2 2-1.5 1.5L22 8l-2 2-1.5-1.5L17 10l1.5 1.5"/>',
   code: '<path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 14"/>',
   external: '<path d="M14 3h7v7m0-7L10 14"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>',
+  credit: '<rect x="2" y="5" width="20" height="14" rx="2.5"/><path d="M2 10h20"/><path d="M6 15h4"/>',
 };
 
 export function icon(name, cls = '') {

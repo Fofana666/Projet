@@ -3,6 +3,7 @@ import { hashPin } from './auth.js';
 import { notify } from './events.js';
 import { AUDIT_LABELS } from './audit.js';
 import { chainAudit } from './firewall.js';
+import { ensureSubscription, activateSubscription, paywallEnabled } from './billing.js';
 
 /* ------------------------------------------------------------------ */
 /*  Générateur de démonstration                                        */
@@ -19,6 +20,7 @@ const daysAgo = (d, h = 10, m = 0) => {
   x.setHours(h, m, rand(60), 0);
   return x.toISOString();
 };
+const dateOnly = (x) => x.toISOString().slice(0, 10);
 
 export function seedDemo({ blank = false } = {}) {
   const db = getDb();
@@ -71,6 +73,17 @@ export function seedDemo({ blank = false } = {}) {
     ownerUnlockMinutes: 10,
     minPinLength: 4,
     lastBackupAt: new Date(Date.now() - 2 * 86400000).toISOString(),
+    /* Nouveautés 1.14 : paiements en ligne (mode démonstration pour la vitrine),
+       alertes de péremption, résumé quotidien et notifications push. */
+    onlinePaymentsEnabled: true,
+    paymentProvider: 'demo',
+    paymentCountry: 'CI',
+    paymentReserveStock: true,
+    paymentAutoExpireMinutes: 30,
+    paymentBaseUrl: '',
+    expiryAlertDays: 7,
+    pushEnabled: true,
+    dailyReportHour: '20:00',
   };
 
   /* Deux boutiques pour la démonstration multi-boutiques */
@@ -101,6 +114,7 @@ export function seedDemo({ blank = false } = {}) {
 
   const users = [
     mkUser('Awa', '1234', 'owner', '+225 07 00 00 00'),
+    mkUser('Adama', '5555', 'gerant', '+225 03 00 00 00'),
     mkUser('Koffi', '1111', 'caissier', '+225 05 00 00 00'),
     mkUser('Fatou', '2222', 'magasinier', '+225 01 00 00 00'),
   ];
@@ -108,10 +122,12 @@ export function seedDemo({ blank = false } = {}) {
   users.forEach((u) => { u.pinWeak = true; });
   users[0].storeIds = [mainStore.id, secondStore.id];
   users[0].activeStoreId = mainStore.id;
-  users[1].storeIds = [mainStore.id];          // Koffi tient la caisse principale
+  users[1].storeIds = [mainStore.id, secondStore.id]; // Adama gère les deux boutiques
   users[1].activeStoreId = mainStore.id;
-  users[2].storeIds = [mainStore.id, secondStore.id];
-  users[2].activeStoreId = secondStore.id;     // Fatou s'occupe du dépôt
+  users[2].storeIds = [mainStore.id];          // Koffi tient la caisse principale
+  users[2].activeStoreId = mainStore.id;
+  users[3].storeIds = [mainStore.id, secondStore.id];
+  users[3].activeStoreId = secondStore.id;     // Fatou s'occupe du dépôt
 
   const cats = [
     { id: uid('cat_'), name: 'Alimentation', color: '#f59e0b' },
@@ -190,6 +206,60 @@ export function seedDemo({ blank = false } = {}) {
     });
   });
 
+  /* Variantes de démonstration : tailles / contenances, avec leur propre prix et stock */
+  const variantDefs = [
+    ['Coca-Cola 1,5 L', [['Bouteille 1,5 L', 1200, 30], ['Canette 33 cl', 500, 12]]],
+    ['Spaghetti 500 g', [['500 g', 500, 40], ['1 kg', 950, 24]]],
+    ['Savon Orpaillage', [['Petit format 100 g', 200, 50], ['Grand format 250 g', 300, 30]]],
+  ];
+  for (const [name, variants] of variantDefs) {
+    const product = products.find((p) => p.name === name && p.storeId === mainStore.id);
+    if (!product) continue;
+    product.variants = variants.map(([vname, price, stock]) => ({
+      id: uid('var_'), name: vname, sku: '', barcode: '', price, cost: product.cost,
+      stock, active: true,
+    }));
+  }
+
+  /* Lots de marchandises : certains sans souci, un bientôt périmé, un périmé */
+  const mkLot = (productName, number, expiresInDays, qty, supplierName) => {
+    const product = products.find((p) => p.name === productName && p.storeId === mainStore.id);
+    if (!product) return null;
+    return {
+      id: uid('lot_'), productId: product.id, productName: product.name, storeId: product.storeId,
+      number, expiresAt: expiresInDays === null ? '' : dateOnly(new Date(Date.now() + expiresInDays * 86400000)),
+      qty, remainingQty: qty, cost: product.cost, supplierName,
+      receivedAt: daysAgo(10, 9), actor: 'Awa', status: 'active',
+    };
+  };
+  const lots = [
+    mkLot('Lait Nido 400 g', 'L-2601', 4, 12, 'Grossiste Adjamé'),
+    mkLot('Pain de mie', 'L-2602', -2, 6, 'Grossiste Adjamé'),
+    mkLot('Dentifrice Signal', 'L-2603', 120, 20, 'Brasco Distribution'),
+    mkLot('Spaghetti 500 g', 'L-2604', 45, 50, 'Marché de gros'),
+    mkLot('Thon Petit Navire', 'L-2605', 12, 10, 'Grossiste Adjamé'),
+  ].filter(Boolean);
+
+  /* Demandes de réassort de démonstration (le dépôt demande à la boutique principale) */
+  const replenishments = [
+    {
+      id: uid('rep_'), number: 'RA-2026-0001', fromStoreId: mainStore.id, fromStoreName: mainStore.name,
+      toStoreId: secondStore.id, toStoreName: secondStore.name, status: 'pending',
+      items: (() => {
+        const p = products.find((x) => x.name === 'Bougie' && x.storeId === secondStore.id);
+        if (!p) return [];
+        return [{
+          productId: p.id, name: p.name, sku: p.sku || '', barcode: p.barcode || '', unit: p.unit || 'pièce',
+          price: Number(p.price || 0), cost: Number(p.cost || 0), quantity: 20,
+          sourceProductId: products.find((x) => x.name === 'Bougie' && x.storeId === mainStore.id)?.id || null,
+          sourceProductName: 'Bougie', sourceAvailable: 60,
+        }];
+      })(),
+      note: 'Ventes du week-end', priority: 'normale', createdBy: 'Fatou', createdById: users[3].id,
+      createdAt: daysAgo(1, 10), decidedAt: null, decidedBy: '', decisionNote: '', transferId: null,
+    },
+  ].filter((r) => r.items.length);
+
   const clients = [
     { id: uid('cli_'), name: 'Mariam Koné', phone: '+225 07 11 22 33', note: 'Voisine du quartier' },
     { id: uid('cli_'), name: 'Ibrahim Diallo', phone: '+225 05 44 55 66', note: 'Achète souvent à crédit' },
@@ -206,7 +276,7 @@ export function seedDemo({ blank = false } = {}) {
   /* ---- ventes historiques ---- */
   const sales = [];
   const movements = [];
-  const cashiers = [users[1], users[0]];
+  const cashiers = [users[2], users[0]];
   const methods = ['espèces', 'espèces', 'espèces', 'mobile money', 'crédit'];
   let seq = 0;
   let seqSecond = 0;
@@ -365,10 +435,24 @@ export function seedDemo({ blank = false } = {}) {
     clients,
     expenses,
     notifications,
+    lots,
+    replenishments,
     audit: seedAudit({ users, mainStore, products, sales }),
   };
   Object.assign(db, next);
   chainAudit();   // scelle le journal de démonstration (chaîne d'empreintes)
+  /* Abonnement de démonstration : instance abonnée (offre annuelle), donc
+     l’application de démo s’ouvre directement sur les menus. */
+  if (paywallEnabled(db.settings)) {
+    db.subscription = null;
+    ensureSubscription(db);
+    activateSubscription({
+      id: 'pay_seed_sub_annual', purpose: 'subscription', number: 'ABO-DEMO-0001',
+      planId: 'annual', planName: 'Abonnement annuel', period: 'year', periodDays: 365,
+      total: Number(db.settings.subscriptionAnnualPrice ?? 50000), currency: db.settings.currency || 'FCFA',
+      status: 'paid', paidAt: nowISO(), storeId: mainStore.id,
+    }, { actorName: 'Démonstration' });
+  }
   save({ immediate: true });
   return true;
 }
@@ -454,7 +538,7 @@ if (process.argv[1] && process.argv[1].endsWith('seed.js')) {
       const ok = seedDemo();
       await persistStore();
       console.log(ok
-        ? '✅ Données de démonstration chargées.\n   Propriétaire : Awa / PIN 1234\n   Caissier : Koffi / PIN 1111\n   Magasinier : Fatou / PIN 2222'
+        ? '✅ Données de démonstration chargées.\n   Propriétaire : Awa / PIN 1234\n   Gérant : Adama / PIN 5555\n   Caissier : Koffi / PIN 1111\n   Magasinier : Fatou / PIN 2222'
         : 'ℹ️  La base contient déjà des utilisateurs, rien n’a été modifié.');
     }
   } catch (error) {

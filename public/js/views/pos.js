@@ -190,33 +190,79 @@ export async function renderPos(root, ctx) {
         </button>`).join('')}
     </div>`;
     productArea.querySelectorAll('[data-pid]').forEach((btn) => {
-      btn.addEventListener('click', () => addToCart(btn.dataset.pid));
+      btn.addEventListener('click', () => {
+        const product = products.find((p) => p.id === btn.dataset.pid);
+        if (!product) return;
+        const variants = (product.variants || []).filter((v) => v.active !== false);
+        if (variants.length > 1 || (variants.length === 1 && variants[0].name)) return openVariantPick(product);
+        if (variants.length === 1) return addToCart(product.id, 1, variants[0].id);
+        addToCart(product.id);
+      });
     });
   }
 
+  /* Choix de la variante (taille, couleur, contenance…) avant la mise au panier */
+  function openVariantPick(product) {
+    const variants = (product.variants || []).filter((v) => v.active !== false);
+    const m = openModal({
+      title: `${product.name} — choisir une variante`,
+      narrow: true,
+      body: `
+        <div class="user-pick">
+          ${variants.map((v) => {
+            const price = v.price !== null && v.price !== undefined ? Number(v.price) : Number(product.price || 0);
+            const stock = v.stock !== null && v.stock !== undefined ? Number(v.stock) : Number(product.stock || 0);
+            return `<button class="user-option" data-variant="${esc(v.id)}" ${stock <= 0 ? 'disabled' : ''}>
+              <div style="flex:1;min-width:0">
+                <div class="strong" style="font-size:.9rem">${esc(v.name)}</div>
+                <div class="small muted">${money(price)}${product.kind === 'service' ? '' : ` · ${stock > 0 ? `stock ${num(stock)}` : 'rupture'}`}</div>
+              </div>
+              ${stock <= 0 ? '<span class="pill pill-danger">rupture</span>' : ''}
+            </button>`;
+          }).join('')}
+          ${product.kind === 'service' ? '' : `<button class="user-option" data-variant="">
+            <div style="flex:1"><div class="strong" style="font-size:.9rem">Sans préciser</div>
+              <div class="small muted">${money(product.price)} · stock ${num(product.stock)}</div></div>
+          </button>`}
+        </div>`,
+      footer: `<button class="btn" data-close>Annuler</button>`,
+    });
+    m.overlay.querySelectorAll('[data-variant]').forEach((b) => b.addEventListener('click', () => {
+      m.close();
+      addToCart(product.id, 1, b.dataset.variant || undefined);
+    }));
+  }
+
   /* ------------------------- Panier -------------------------- */
-  function addToCart(productId, qty = 1) {
+  function lineKey(productId, variantId) { return variantId ? `${productId}::${variantId}` : productId; }
+
+  function addToCart(productId, qty = 1, variantId = undefined) {
     const product = products.find((p) => p.id === productId);
     if (!product) return;
-    const line = cart.get(productId);
+    const variant = variantId ? (product.variants || []).find((v) => v.id === variantId) : null;
+    const key = lineKey(productId, variant?.id);
+    const line = cart.get(key);
     const allowNegative = state.settings.allowNegativeStock;
+    const maxQty = variant && variant.stock !== null && variant.stock !== undefined ? Number(variant.stock) : Number(product.stock || 0);
     const nextQty = (line?.qty || 0) + qty;
-    if (product.kind !== 'service' && !allowNegative && nextQty > Number(product.stock || 0)) {
-      toast(`Stock insuffisant : ${product.stock} ${product.unit || ''} disponible(s)`, { type: 'warning' });
+    if (product.kind !== 'service' && !allowNegative && nextQty > maxQty) {
+      toast(`Stock insuffisant : ${maxQty} ${product.unit || ''} disponible(s)`, { type: 'warning' });
       return;
     }
+    const price = variant && variant.price !== null && variant.price !== undefined ? Number(variant.price) : Number(product.price || 0);
     if (line) line.qty = nextQty;
-    else cart.set(productId, { product, qty, price: product.price });
+    else cart.set(key, { product, variant, qty, price, key });
     renderCart();
     renderProducts();
   }
 
-  function setQty(productId, qty) {
-    const line = cart.get(productId);
+  function setQty(lineKeyValue, qty) {
+    const line = cart.get(lineKeyValue);
     if (!line) return;
-    if (qty <= 0) { cart.delete(productId); renderCart(); renderProducts(); return; }
+    if (qty <= 0) { cart.delete(lineKeyValue); renderCart(); renderProducts(); return; }
     const product = line.product;
-    const max = Number(product.stock || 0);
+    const variant = line.variant;
+    const max = variant && variant.stock !== null && variant.stock !== undefined ? Number(variant.stock) : Number(product.stock || 0);
     const allowNegative = state.settings.allowNegativeStock;
     if (product.kind !== 'service' && !allowNegative && qty > max) {
       /* Ne jamais contourner le stock : un employé ne peut pas vendre plus que le stock connu.
@@ -272,12 +318,12 @@ export async function renderPos(root, ctx) {
     } else {
       cartItems.innerHTML = [...cart.values()].map((line) => `
         <div class="cart-line">
-          <div class="name truncate">${esc(line.product.name)}</div>
+          <div class="name truncate">${esc(line.product.name)}${line.variant ? ` <span class="muted">— ${esc(line.variant.name)}</span>` : ''}</div>
           <div class="price">${money(line.price)} × ${line.qty}</div>
           <div class="qty-ctrl">
-            <button data-dec="${esc(line.product.id)}" aria-label="Retirer un ${esc(line.product.name)}">−</button>
+            <button data-dec="${esc(line.key || line.product.id)}" aria-label="Retirer un ${esc(line.product.name)}">−</button>
             <span class="q">${line.qty}</span>
-            <button data-inc="${esc(line.product.id)}" aria-label="Ajouter un ${esc(line.product.name)}">+</button>
+            <button data-inc="${esc(line.key || line.product.id)}" aria-label="Ajouter un ${esc(line.product.name)}">+</button>
           </div>
           <div class="lt">${money(line.qty * line.price)}</div>
         </div>`).join('');
@@ -552,7 +598,7 @@ export async function renderPos(root, ctx) {
     const btn = cartFoot.querySelector('#checkout-btn');
     if (btn) { btn.disabled = true; btn.textContent = 'Encaissement…'; }
     const payload = {
-      items: [...cart.values()].map((l) => ({ productId: l.product.id, qty: l.qty, price: l.price, name: l.product.name })),
+      items: [...cart.values()].map((l) => ({ productId: l.product.id, qty: l.qty, price: l.price, name: l.product.name, ...(l.variant ? { variantId: l.variant.id } : {}) })),
       discount: t.discount,
       paymentMethod: isCredit ? 'crédit' : paymentMethod,
       paid: Math.min(paid, t.total),

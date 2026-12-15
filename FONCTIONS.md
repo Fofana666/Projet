@@ -223,6 +223,66 @@ ponctuelle (avec le code du propriétaire).*
   s'affiche dans les réglages et sur les reçus.
 - Utile si une partie de votre clientèle paie en euros ou en dollars.
 
+## 13. 💳 Paiements en ligne (nouveau — priorité 2)
+
+**Menu → Caisse & ventes → Paiements en ligne**
+
+- Commande **distincte de la vente caisse** : `pending → paid / failed / expired / refunded`.
+- Lien hébergé **Stripe**, **Mollie** ou **Paystack** selon le pays et la devise, ou page locale de
+  **démonstration** `/p/<jeton>` pour essayer sans compte.
+- **Webhook signé et idempotent**, **réservation du stock** avec expiration automatique,
+  vente + comptabilité créées au paiement, **remboursement** et **rapprochement quotidien**.
+- Détail complet : [PAIEMENTS.md](PAIEMENTS.md).
+
+## 13 bis. 📅 Abonnement mensuel et annuel (paiement avant l’accès)
+
+**Écran de paiement plein écran → puis Menu → Alertes & réglages → Abonnement**
+
+- **L’abonnement est un prérequis d’accès** : le propriétaire (pressing, boutique, commerce)
+  paie d’abord, puis accède aux menus. Tant que l’abonnement n’est pas réglé, l’application
+  n’affiche qu’un écran de paiement — **pour tous les rôles, propriétaire compris** — et
+  l’API répond **402** sur les routes métier.
+- Deux offres : **mensuelle** (30 jours) et **annuelle** (365 jours, remise affichée),
+  prix en devise locale ; les deux donnent accès à **toutes** les fonctions de l’application,
+  pour toutes les boutiques et tous les comptes. **Pas d’essai gratuit par défaut** :
+  seul le **concepteur** peut accorder une période d’essai (code signé `gse_…`, durée
+  libre à chaque octroi, usage unique par installation) sur l’écran « Abonnement requis »
+  ou dans Abonnement → Code d’essai. **Délai de grâce** (3 jours) après l’échéance.
+- Encaissement **au nom de l’éditeur** : variables `GESTISTOCK_BILLING_*` (prix, clés
+  Stripe/Mollie/Paystack de l’éditeur, mode imposé `GESTISTOCK_BILLING=1`) ; les clés du
+  commerçant ne servent **jamais** à encaisser l’abonnement. Sans clé éditeur, page de
+  paiement de démonstration `/p/<jeton>`.
+- **Écran de péage** : cartes Mensuel / Annuel, bouton « Payer » (lien du prestataire ou
+  page `/p/<jeton>`), « Vérifier le paiement », « Se déconnecter » ; réouverture automatique
+  dès que le paiement est confirmé. Les employés voient un message sans les offres.
+- **Rappels automatiques** avant l’échéance (J-7, J-3, J-1), pendant la grâce et à
+  l’expiration ; paiements **cumulables** et **remboursement = suspension** immédiate.
+- En mode local (sans `GESTISTOCK_BILLING=1`), le propriétaire peut désactiver
+  l’abonnement (`GESTISTOCK_BILLING=off` pour une instance gratuite), mais **jamais tant
+  que l’abonnement est dû**.
+- **Console concepteur** (`/developpeur` → Espace concepteur, clé `GESTISTOCK_EDITOR_KEY`
+  échangée contre une session de 120 min, ou `npm run trial:code -- --days N`) : génère un
+  code d’essai signé de la durée choisie (1–3650 jours, libellé facultatif), à transmettre
+  au commerçant ; le code est valable 30 jours pour être saisi, puis pour la durée de
+  l’essai accordé. Voir [ABONNEMENT.md](ABONNEMENT.md) § 2 bis.
+- Détail complet : [ABONNEMENT.md](ABONNEMENT.md).
+
+## 14. 🏷️ Variantes, lots, retours, couverture et réassort (nouveau — priorité 3)
+
+- **Variantes** (Produits → 🏷️) : taille, couleur, contenance… avec prix, code-barres et stock
+  propres ; choix de la variante en caisse.
+- **Lots & péremption** (Stock → Lots & péremption) : numéro, date limite, alertes avant
+  expiration, retrait tracé des lots périmés (réception d’achat : champs lot/DLUO).
+- **Retours & échanges** (Ventes → fiche vente → Retour) : quantités restantes, remise en stock,
+  remboursement plafonné, code propriétaire, numéro `RT-AAAA-NNNN`.
+- **Couverture & rotation** (Stock → Couverture) : jours de couverture, rotation, taux de
+  rupture, stock dormant, date de rupture prévue — export CSV.
+- **Réassort inter-boutiques** (Stock → Réassort) : demande d’une boutique à une autre,
+  approbation → transfert brouillon, suggestions selon le stock des autres boutiques.
+- **Push PWA & résumé quotidien** (Paramètres) : abonnement par appareil, résumé à l’heure
+  choisie, alertes de péremption.
+- **Miroir PostgreSQL relationnel** : voir [SUPABASE.md](SUPABASE.md).
+
 ## Ce qui existait déjà (rappel)
 
 Caisse tactile, code-barres et photos produit, ventes et annulations contrôlées, achats et

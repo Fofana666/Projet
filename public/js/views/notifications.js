@@ -17,6 +17,8 @@ const TYPE_MAP = {
   credit: 'credit', payment: 'credit',
   low_stock: 'stock', out_of_stock: 'stock', inventory: 'stock', purchase: 'stock', transfer: 'stock',
   expense: 'money',
+  online_payment: 'sale', daily_summary: 'other', subscription: 'other',
+  replenishment: 'stock', return: 'stock', expiry: 'stock',
   info: 'other', login: 'other',
 };
 
@@ -24,6 +26,7 @@ const ICONS = {
   sale: '🧾', large_sale: '💰', credit: '📝', payment: '✅', low_stock: '⚠️',
   out_of_stock: '🚫', purchase: '📦', transfer: '🚚', expense: '💸', login: '🔐', cancel: '↩️',
   inventory: '📋', info: 'ℹ️',
+  online_payment: '💳', replenishment: '🔄', return: '↩️', expiry: '⏳', daily_summary: '📊', subscription: '📅',
 };
 
 export async function renderNotifications(root, ctx) {

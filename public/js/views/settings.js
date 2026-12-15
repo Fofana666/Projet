@@ -17,6 +17,7 @@ export async function renderSettings(root, ctx) {
 
   if (isOwner) {
     try { state.settings = await api.get('/api/settings'); } catch { /* ignore */ }
+    try { state.subscription = await api.get('/api/subscription'); } catch { /* ignore */ }
   }
 
   const UI = {
@@ -26,6 +27,8 @@ export async function renderSettings(root, ctx) {
       switchRow('printQrReceipt', 'Ajouter un QR code sur le ticket', 'Permet de retrouver la vente depuis un téléphone.'),
     ].join(''),
   };
+
+  const subscriptionPill = describeSubscription(state.subscription);
 
   root.innerHTML = `
     <div class="stack">
@@ -361,6 +364,108 @@ export async function renderSettings(root, ctx) {
             <button class="btn btn-primary" id="save-thermal">${icon('check')} Enregistrer</button>
             <button class="btn" id="demo-ticket">${icon('print')} Voir un ticket d'exemple</button>
           </div>
+        </div>
+      </div>
+
+      <div class="card" id="online-payments-card">
+        <div class="card-head"><h3>${icon('bill')} Paiements en ligne</h3>
+          <div class="spacer"></div>
+          <span class="pill ${state.settings.onlinePaymentsEnabled ? 'pill-success' : ''}" id="op-status-pill">
+            ${state.settings.onlinePaymentsEnabled ? 'activés' : 'désactivés'}
+          </span>
+        </div>
+        <div class="card-pad">
+          <div class="insight info" style="margin-bottom:12px">
+            <span class="ii">💳</span>
+            <div>Envoyez à vos clients un lien de paiement sécurisé (carte bancaire, Mobile Money) hébergé par le prestataire.
+            La commande réserve le stock, puis devient une vente automatiquement dès que le paiement est confirmé.</div>
+          </div>
+          ${switchRow('onlinePaymentsEnabled', 'Activer les paiements en ligne', 'Affiche l’écran Paiements en ligne et permet de créer des liens de paiement.')}
+          ${switchRow('paymentReserveStock', 'Réserver le stock pendant l’attente', 'Bloque les articles de la commande jusqu’au paiement ou à l’expiration du lien.')}
+          <div class="form-grid" style="margin-top:14px">
+            <div class="field">
+              <label>Prestataire</label>
+              <select class="select" id="op-provider">
+                <option value="auto" ${state.settings.paymentProvider === 'auto' || !state.settings.paymentProvider ? 'selected' : ''}>Automatique selon le pays et la devise</option>
+                <option value="stripe" ${state.settings.paymentProvider === 'stripe' ? 'selected' : ''}>Stripe (carte — Europe, Amérique du Nord)</option>
+                <option value="mollie" ${state.settings.paymentProvider === 'mollie' ? 'selected' : ''}>Mollie (carte — Europe)</option>
+                <option value="paystack" ${state.settings.paymentProvider === 'paystack' ? 'selected' : ''}>Paystack (carte & Mobile Money — Afrique)</option>
+                <option value="demo" ${state.settings.paymentProvider === 'demo' ? 'selected' : ''}>Démonstration (page locale de test)</option>
+              </select>
+              <span class="help" id="op-provider-hint">Le pays et la devise de la boutique déterminent le prestataire par défaut.</span>
+            </div>
+            <div class="field">
+              <label>Pays du commerce (code ISO)</label>
+              <input class="input" id="op-country" maxlength="2" placeholder="${esc(state.settings.ownerPhoneCountry || 'CI')}" value="${esc(state.settings.paymentCountry || '')}" />
+              <span class="help">Ex : CI (Côte d’Ivoire), FR (France), NG (Nigéria). Vide = pays du numéro du propriétaire.</span>
+            </div>
+            <div class="field">
+              <label>Durée de réservation du stock (minutes)</label>
+              <input class="input" id="op-expire" inputmode="numeric" value="${Number(state.settings.paymentAutoExpireMinutes || 30)}" />
+              <span class="help">Au-delà, la commande expire et le stock est libéré (5 à 1440 minutes).</span>
+            </div>
+            <div class="field">
+              <label>URL publique de l’application (liens de retour)</label>
+              <input class="input" id="op-base" placeholder="${esc(location.origin)}" value="${esc(state.settings.paymentPublicBaseUrl || '')}" />
+              <span class="help">Laissez vide pour utiliser l’adresse actuelle. Obligatoire si l’application tourne derrière un tunnel.</span>
+            </div>
+          </div>
+          <details style="margin-top:12px">
+            <summary style="cursor:pointer;font-weight:600">Clés des prestataires (conservées sur votre serveur)</summary>
+            <div class="form-grid" style="margin-top:10px">
+              <div class="field"><label>Stripe — clé secrète</label>
+                <input class="input" id="op-stripe-key" type="password" autocomplete="off" value="${esc(state.settings.stripeSecretKey ? '••••••••' : '')}" placeholder="sk_live_… ou sk_test_…" />
+                <span class="help">Laissez tel quel pour conserver la clé enregistrée.</span></div>
+              <div class="field"><label>Stripe — secret du webhook</label>
+                <input class="input" id="op-stripe-wh" type="password" autocomplete="off" value="${esc(state.settings.stripeWebhookSecret ? '••••••••' : '')}" placeholder="whsec_…" />
+                <span class="help">Webhook : ${esc(location.origin)}/api/payments/webhook/stripe</span></div>
+              <div class="field"><label>Mollie — clé API</label>
+                <input class="input" id="op-mollie-key" type="password" autocomplete="off" value="${esc(state.settings.mollieApiKey ? '••••••••' : '')}" placeholder="live_… ou test_…" />
+                <span class="help">Webhook : ${esc(location.origin)}/api/payments/webhook/mollie</span></div>
+              <div class="field"><label>Paystack — clé secrète</label>
+                <input class="input" id="op-paystack-key" type="password" autocomplete="off" value="${esc(state.settings.paystackSecretKey ? '••••••••' : '')}" placeholder="sk_live_…" />
+                <span class="help">Webhook : ${esc(location.origin)}/api/payments/webhook/paystack</span></div>
+            </div>
+          </details>
+          <div class="row" style="gap:8px;margin-top:14px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="op-save">${icon('check')} Enregistrer les paiements en ligne</button>
+            <button class="btn" id="op-test">${icon('search')} Vérifier le prestataire</button>
+          </div>
+          <div id="op-result" aria-live="polite" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+      <div class="card" id="push-card">
+        <div class="card-head"><h3>${icon('bell')} Notifications push & résumé quotidien</h3></div>
+        <div class="card-pad" id="push-settings">
+          ${switchRow('pushEnabled', 'Notifications push sur cet appareil', 'Recevoir les alertes de GestiStock même quand l’application est fermée (navigateur compatible).')}
+          <div class="form-grid" style="margin-top:12px">
+            <div class="field"><label>Heure du résumé quotidien</label>
+              <input class="input" type="time" id="daily-report-hour" value="${esc(typeof state.settings.dailyReportHour === 'number' ? `${String(state.settings.dailyReportHour).padStart(2, '0')}:00` : (state.settings.dailyReportHour || '20:00'))}" /></div>
+            <div class="field"><label>Alerte de péremption des lots (jours avant)</label>
+              <input class="input" id="expiry-alert-days" inputmode="numeric" value="${Number(state.settings.expiryAlertDays ?? 7)}" /></div>
+          </div>
+          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="push-save">${icon('check')} Enregistrer</button>
+            <button class="btn" id="push-enable">🔔 Activer les notifications sur cet appareil</button>
+            <button class="btn btn-ghost" id="push-test">Tester</button>
+          </div>
+          <p class="help" id="push-help" style="margin-top:8px"></p>
+        </div>
+      </div>
+
+      <div class="card" id="subscription-card">
+        <div class="card-head"><h3>${icon('credit')} Abonnement</h3>
+          <div class="spacer"></div>
+          <span class="pill ${subscriptionPill.tone}" id="sub-pill">${subscriptionPill.label}</span>
+        </div>
+        <div class="card-pad">
+          <p class="small soft" id="sub-summary">${esc(subscriptionPill.text)}</p>
+          <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+            <button class="btn btn-primary" id="sub-open">${icon('credit')} Gérer l’abonnement</button>
+            <button class="btn btn-ghost" id="sub-refresh" type="button">${icon('refresh')} Actualiser l’état</button>
+          </div>
+          <div id="sub-card-result" class="small" aria-live="polite" style="margin-top:8px"></div>
         </div>
       </div>
 
@@ -743,6 +848,95 @@ export async function renderSettings(root, ctx) {
     } catch (err) { toast(err.message, { type: 'danger' }); }
   });
 
+  /* ------------------- Paiements en ligne ---------------------- */
+  const opResult = root.querySelector('#op-result');
+  const showOp = (ok, html) => {
+    if (!opResult) return;
+    opResult.innerHTML = `<div class="insight ${ok ? 'success' : 'warning'}" style="margin-top:4px"><span class="ii">${ok ? '✅' : '⚠️'}</span><div>${html}</div></div>`;
+  };
+  root.querySelector('#op-save').addEventListener('click', async () => {
+    const secretOrKeep = (selector) => {
+      const input = root.querySelector(selector);
+      const v = input.value.trim();
+      if (!v || /^•+$/.test(v)) return undefined;
+      return v;
+    };
+    const payload = {
+      onlinePaymentsEnabled: root.querySelector('#online-payments-card input[data-key="onlinePaymentsEnabled"]')?.checked ?? false,
+      paymentReserveStock: root.querySelector('#online-payments-card input[data-key="paymentReserveStock"]')?.checked ?? true,
+      paymentProvider: root.querySelector('#op-provider').value,
+      paymentCountry: root.querySelector('#op-country').value.trim().toUpperCase(),
+      paymentAutoExpireMinutes: Number(root.querySelector('#op-expire').value) || 30,
+      paymentPublicBaseUrl: root.querySelector('#op-base').value.trim(),
+    };
+    const sk = secretOrKeep('#op-stripe-key'); if (sk !== undefined) payload.stripeSecretKey = sk;
+    const wh = secretOrKeep('#op-stripe-wh'); if (wh !== undefined) payload.stripeWebhookSecret = wh;
+    const mk = secretOrKeep('#op-mollie-key'); if (mk !== undefined) payload.mollieApiKey = mk;
+    const pk = secretOrKeep('#op-paystack-key'); if (pk !== undefined) payload.paystackSecretKey = pk;
+    try {
+      state.settings = await api.put('/api/settings', payload);
+      const pill = root.querySelector('#op-status-pill');
+      pill.className = `pill ${state.settings.onlinePaymentsEnabled ? 'pill-success' : ''}`;
+      pill.textContent = state.settings.onlinePaymentsEnabled ? 'activés' : 'désactivés';
+      let prov = null;
+      try { prov = await api.get('/api/payments/providers'); } catch { /* ignore */ }
+      const label = prov?.label || state.settings.paymentProvider;
+      showOp(prov?.ready !== false, `Réglages enregistrés. Prestataire actif : <strong>${esc(label)}</strong>${prov && !prov.ready ? ` — clés manquantes (${esc((prov.missing || []).join(', '))}).` : '.'}`);
+      toast('Paiements en ligne enregistrés', { type: 'success' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+  root.querySelector('#op-test').addEventListener('click', async () => {
+    try {
+      const prov = await api.get('/api/payments/providers');
+      const labels = { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration' };
+      const lines = (prov.patterns || []).map((p) => `• ${esc(p.zone)} : <strong>${esc(p.provider)}</strong> (${esc(p.methods)})`).join('<br/>');
+      if (prov.ready) showOp(true, `Prestataire ${esc(prov.label)} prêt${prov.enabled ? '' : ' — activez les paiements en ligne pour l’utiliser'}.`);
+      else showOp(false, `Le prestataire <strong>${esc(labels[prov.provider] || prov.provider)}</strong> attend ses clés : ${esc((prov.missing || []).join(', '))}.<br/>${lines}`);
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
+  /* ------------------- Push PWA & résumé quotidien -------------- */
+  const pushHelp = root.querySelector('#push-help');
+  async function refreshPushState() {
+    if (!pushHelp) return;
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+      pushHelp.textContent = 'Ce navigateur ne gère pas les notifications push (elles restent disponibles dans l’application).';
+      root.querySelector('#push-enable').disabled = true;
+      return;
+    }
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager?.getSubscription();
+      pushHelp.textContent = sub ? '✅ Cet appareil reçoit les notifications push.' : 'Cet appareil n’est pas encore abonné aux notifications push.';
+    } catch { pushHelp.textContent = ''; }
+  }
+  refreshPushState();
+  root.querySelector('#push-save').addEventListener('click', async () => {
+    const payload = {
+      pushEnabled: root.querySelector('#push-settings input[data-key="pushEnabled"]')?.checked ?? true,
+      dailyReportHour: root.querySelector('#daily-report-hour').value || '20:00',
+      expiryAlertDays: Number(root.querySelector('#expiry-alert-days').value) || 7,
+    };
+    try {
+      state.settings = await api.put('/api/settings', payload);
+      toast('Notifications push et résumé quotidien enregistrés', { type: 'success' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+  root.querySelector('#push-enable').addEventListener('click', async () => {
+    try {
+      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return toast('Notifications push non prises en charge par ce navigateur', { type: 'warning' });
+      const { subscribePush } = await import('../push.js');
+      const ok = await subscribePush((msg) => toast(msg, { type: 'success' }));
+      if (ok) { toast('Notifications push activées sur cet appareil', { type: 'success' }); refreshPushState(); }
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+  root.querySelector('#push-test').addEventListener('click', async () => {
+    try {
+      const res = await api.post('/api/push/test', {});
+      toast(res.devices ? `Test envoyé à ${res.devices} appareil(s) abonné(s)` : 'Aucun appareil abonné aux notifications push pour le moment', { type: res.devices ? 'success' : 'info' });
+    } catch (err) { toast(err.message, { type: 'danger' }); }
+  });
+
   root.querySelector('#demo-ticket').addEventListener('click', async () => {
     try {
       const sales = await api.get('/api/sales?limit=1');
@@ -844,6 +1038,35 @@ export async function renderSettings(root, ctx) {
       } catch (err) { m2.setError(err.message); }
     });
   }
+
+  root.querySelector('#sub-open')?.addEventListener('click', () => ctx.navigate('subscription'));
+  const refreshSubCard = async (announce = false) => {
+    const result = root.querySelector('#sub-card-result');
+    try {
+      const sub = await api.get('/api/subscription');
+      state.subscription = sub;
+      if (sub.settings) {
+        state.settings = {
+          ...state.settings,
+          subscriptionEnabled: sub.settings.subscriptionEnabled,
+          subscriptionGraceDays: sub.settings.subscriptionGraceDays,
+          subscriptionReminderDays: sub.settings.subscriptionReminderDays,
+          subscriptionMonthlyPrice: sub.settings.subscriptionMonthlyPrice,
+          subscriptionAnnualPrice: sub.settings.subscriptionAnnualPrice,
+        };
+      }
+      const pill = describeSubscription(sub);
+      const pillEl = root.querySelector('#sub-pill');
+      if (pillEl) { pillEl.className = `pill ${pill.tone}`; pillEl.textContent = pill.label; }
+      const summary = root.querySelector('#sub-summary');
+      if (summary) summary.textContent = pill.text;
+      if (result) result.textContent = announce ? 'État de l’abonnement actualisé.' : '';
+    } catch (err) {
+      if (result) result.textContent = err.message;
+    }
+  };
+  root.querySelector('#sub-refresh')?.addEventListener('click', () => refreshSubCard(true));
+  refreshSubCard();
 
   root.querySelector('#add-store').addEventListener('click', () => openStoreForm());
 
@@ -1085,6 +1308,38 @@ export async function renderSettings(root, ctx) {
     try { state.categories = await api.get('/api/categories'); } catch { /* ignore */ }
   }
   renderCats();
+}
+
+/* Résumé lisible de l’abonnement pour la carte Paramètres */
+function describeSubscription(sub) {
+  if (!sub || !sub.enabled) {
+    return { tone: 'pill-info', label: 'gratuit', text: 'L’abonnement est désactivé : toutes les fonctions sont utilisées gratuitement, sans échéance.' };
+  }
+  const required = sub.status === 'expired' && !sub.paidUntil && !sub.trialEndsAt;
+  const date = (iso) => {
+    const ms = Date.parse(iso || '');
+    return Number.isFinite(ms) && ms ? new Date(ms).toLocaleDateString('fr-FR') : '—';
+  };
+  if (sub.status === 'trial') {
+    return { tone: 'pill-info', label: 'période d’essai', text: `Période d’essai accordée par le concepteur : ${Number(sub.daysLeft || 0)} jour(s) restant(s) jusqu’au ${date(sub.trialEndsAt)}.` };
+  }
+  if (sub.status === 'active') {
+    return {
+      tone: sub.cancelAtPeriodEnd ? 'pill-warning' : 'pill-success', label: (sub.planName || 'actif').replace(/^Abonnement /, ''),
+      text: `${sub.planName || 'Abonnement'} actif jusqu’au ${date(sub.paidUntil)} (${Number(sub.daysLeft || 0)} jour(s) restant(s))${sub.cancelAtPeriodEnd ? ' — renouvellement désactivé' : ''}.`,
+    };
+  }
+  if (sub.status === 'grace') {
+    return { tone: 'pill-warning', label: 'paiement en retard', text: `L’abonnement a expiré le ${date(sub.paidUntil)} : délai de grâce jusqu’au ${date(sub.graceEndsAt)} avant le blocage de l’application.` };
+  }
+  if (sub.status === 'expired') {
+    if (required) return { tone: 'pill-danger', label: 'à payer', text: 'L’abonnement n’a pas encore été réglé : les menus de l’application restent fermés jusqu’au paiement.' };
+    return { tone: 'pill-danger', label: 'expiré', text: `L’abonnement a expiré${sub.paidUntil ? ` le ${date(sub.paidUntil)}` : sub.trialEndsAt ? ` le ${date(sub.trialEndsAt)}` : ''} : l’application est bloquée jusqu’au renouvellement.` };
+  }
+  if (sub.status === 'cancelled') {
+    return { tone: 'pill-danger', label: 'résilié', text: 'L’abonnement est résilié : l’application est bloquée jusqu’à une nouvelle souscription.' };
+  }
+  return { tone: '', label: sub.statusLabel || 'abonnement', text: 'Abonnement GestiStock.' };
 }
 
 function switchRow(key, label, desc) {

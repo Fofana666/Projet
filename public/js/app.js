@@ -1,6 +1,6 @@
 import {
-  api, state, setToken, setStore, switchStore, setUnauthorizedHandler, connectEvents,
-  loadSettings, loadNotifications,
+  api, state, setToken, setStore, switchStore, setUnauthorizedHandler, setSubscriptionBlockedHandler,
+  connectEvents, loadSettings, loadNotifications,
 } from './api.js';
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
 import { storage } from './storage.js';
@@ -32,6 +32,11 @@ import { renderAccounting } from './views/accounting.js';
 import { renderDeveloper, renderSupportInstance } from './views/developer.js';
 import { renderShopHome, renderShopProducts, renderShopSales } from './views/shop.js';
 import { renderPressing, renderPressingServices } from './views/pressing.js';
+import { renderPayments } from './views/payments.js';
+import { renderReplenish } from './views/replenish.js';
+import { renderLots } from './views/lots.js';
+import { renderInventory } from './views/inventory.js';
+import { renderSubscription } from './views/subscription.js';
 import { ACTIVITIES, ACTIVITY_IDS, PRESSING_MOBILE_TABS, SHOP_MANAGER_VIEWS, SHOP_MOBILE_TABS, activityOf, isSimpleShop } from './activities.js';
 
 /* ------------------------------------------------------------------ */
@@ -47,10 +52,14 @@ const VIEWS = {
   stockcount: { label: 'Inventaire', short: 'Inventaire', icon: 'barcode', perm: 'stock.view', render: renderStockCount, group: '2 · Stock' },
   purchases: { label: 'Achats / Réception', short: 'Achats', icon: 'truck', perm: 'stock.view', render: renderPurchases, group: '2 · Stock' },
   transfers: { label: 'Transferts inter-boutiques', short: 'Transferts', icon: 'truck', perm: 'stores.manage', render: renderTransfers, group: '2 · Stock' },
+  replenish: { label: 'Réassort inter-boutiques', short: 'Réassort', icon: 'refresh', perm: 'stores.manage', render: renderReplenish, group: '2 · Stock' },
+  lots: { label: 'Lots & péremption', short: 'Lots', icon: 'clock', perm: 'stock.view', render: renderLots, group: '2 · Stock' },
+  inventory: { label: 'Couverture & rotation', short: 'Couverture', icon: 'chart', perm: 'reports.stock', render: renderInventory, group: '2 · Stock' },
   pos: { label: 'Caisse', short: 'Caisse', icon: 'cart', perm: 'pos.use', render: renderPos, group: '3 · Caisse & ventes' },
   sales: { label: 'Ventes & reçus', short: 'Ventes', icon: 'bill', perm: 'sales.view.own', render: renderSalesView, group: '3 · Caisse & ventes' },
   cash: { label: 'Caisse du jour', short: 'Caisse journée', icon: 'wallet', perm: 'pos.use', render: renderCashSessions, group: '3 · Caisse & ventes' },
   promotions: { label: 'Promotions', short: 'Promos', icon: 'tag', perm: 'sales.view.own', render: renderPromotions, group: '3 · Caisse & ventes' },
+  payments: { label: 'Paiements en ligne', short: 'En ligne', icon: 'credit', perm: 'sales.view.own', render: renderPayments, group: '3 · Caisse & ventes' },
   clients: { label: 'Clients & crédits', short: 'Clients', icon: 'users', perm: 'clients.manage', render: renderClients, group: '4 · Clients & comptabilité' },
   loyalty: { label: 'Fidélité', short: 'Fidélité', icon: 'spark', perm: 'clients.manage', render: renderLoyalty, group: '4 · Clients & comptabilité' },
   accounting: { label: 'Comptabilité & factures', short: 'Compta', icon: 'file', perm: 'reports.view', render: renderAccounting, group: '4 · Clients & comptabilité' },
@@ -62,6 +71,7 @@ const VIEWS = {
   security: { label: 'Sécurité', short: 'Sécurité', icon: 'shield', perm: 'reports.view', render: renderSecurity, group: '5 · Alertes & réglages' },
   developer: { label: 'Espace développeur', short: 'Développeur', icon: 'code', perm: 'support.view', render: renderDeveloper, group: '5 · Alertes & réglages' },
   'support-instance': { label: 'Instance autorisée', short: 'Instance', icon: 'home', perm: 'support.instance', render: renderSupportInstance, group: '5 · Alertes & réglages' },
+  subscription: { label: 'Abonnement', short: 'Abonnement', icon: 'credit', perm: 'settings.manage', render: renderSubscription, group: '5 · Alertes & réglages' },
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: '5 · Alertes & réglages' },
 };
 
@@ -102,7 +112,7 @@ function allowed(viewKey) {
   if (state.user?.role === 'developer') return false;
   if (viewKey === 'shop-home' && !isSimpleShop(state)) return false;
   if (viewKey === 'pressing' && currentActivity() !== 'pressing') return false;
-  if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers'].includes(viewKey)) return false;
+  if (currentActivity() === 'pressing' && ['stockcount', 'purchases', 'transfers', 'replenish', 'lots', 'inventory'].includes(viewKey)) return false;
   if (isSimpleShop(state) && !SHOP_MANAGER_VIEWS.includes(viewKey)) return false;
   const perms = state.user?.perms || PERMS[state.user?.role] || [];
   if (perms.includes('*')) return true;
@@ -165,6 +175,7 @@ const nav = {
   current: '',
   cleanup: null,
   timer: null,
+  wallTimer: null,
   els: {},
 };
 
@@ -187,6 +198,15 @@ if (!window.__GESTISTOCK_DEMO__) startAppUpdates();
 /* ------------------------------------------------------------------ */
 /*  Démarrage                                                          */
 /* ------------------------------------------------------------------ */
+/* Abonnement requis (402) pendant l'utilisation : on bascule aussitôt
+   sur l'écran de paiement, sans perdre la session. */
+if (!window.__GESTISTOCK_DEMO__) setSubscriptionBlockedHandler((subscription) => {
+  if (!subscription || portal() || state.user?.role === 'developer') return;
+  state.subscription = subscription;
+  if (!state.user || app.querySelector('#sub-wall')) return;
+  renderShell({ reset: true });
+});
+
 if (!window.__GESTISTOCK_DEMO__) setUnauthorizedHandler(() => {
   setToken('');
   state.user = null;
@@ -259,6 +279,7 @@ async function boot() {
     }
     state.user = me.user;
     state.stores = me.stores || [];
+    state.subscription = me.subscription || null;
     if (state.user?.role === 'developer') setStore('');
     if (!state.store || !state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
@@ -295,6 +316,7 @@ function renderAuth() {
     }
     state.user = me.user;
     state.stores = me.stores || [];
+    state.subscription = me.subscription || null;
     if (state.user?.role === 'developer') setStore('');
     if (!state.stores.some((st) => st.id === state.store)) {
       state.store = me.currentStore || me.stores?.[0]?.id || '';
@@ -309,6 +331,190 @@ function renderAuth() {
 /* ------------------------------------------------------------------ */
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
+/* Écran de péage de l’abonnement.
+   L’abonnement est un prérequis d’accès : tant qu’il n’est pas réglé
+   (jamais payé, essai terminé, expiré ou résilié), l’application n’affiche
+   QUE cet écran — pour tous les rôles, propriétaire compris. Le
+   propriétaire y choisit l’offre mensuelle ou annuelle et paie ; les
+   employés voient un message et se déconnectent. Aucun menu n’est
+   accessible avant le paiement. */
+function subscriptionWall() {
+  const sub = state.subscription || {};
+  const blockedSub = !!(state.subscription && sub.enabled && sub.blocked) && !portal();
+  if (!blockedSub) return false;
+  if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
+  if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
+  stopLive();
+  const isOwner = state.user?.role === 'owner';
+  const business = sub.businessName || state.settings.businessName || 'votre commerce';
+  const moneyIn = (amount, cur) => `${Math.round(Number(amount) || 0).toLocaleString('fr-FR')} ${cur || sub.currency || state.settings.currency || 'FCFA'}`;
+  const label = sub.statusLabel || (sub.status === 'expired' ? 'Abonnement requis' : 'Abonnement à régler');
+  app.innerHTML = `<div class="paywall" id="sub-wall">
+    <div class="paywall-card">
+      <div class="paywall-brand">
+        <div class="brand-logo">📦</div>
+        <div><div class="brand-name">GestiStock</div><div class="small muted">${esc(business)}</div></div>
+      </div>
+      <span class="pill pill-danger" id="sub-wall-pill">⛔ ${esc(label)}</span>
+      <h1 id="sub-wall-title">${isOwner ? 'Activez votre abonnement pour ouvrir l’application' : 'Abonnement à régler'}</h1>
+      <p class="soft small" id="sub-wall-lead">${isOwner
+    ? 'Les menus de GestiStock s’ouvrent dès que l’abonnement est payé. Choisissez l’offre mensuelle ou annuelle ci-dessous : le paiement se fait sur une page sécurisée. Vous avez reçu un code d’essai du concepteur ? Utilisez « J’ai un code d’essai ».'
+    : `L’abonnement GestiStock de « ${esc(business)} » n’est pas réglé : les menus sont fermés. Seul le propriétaire peut payer l’abonnement. Vos ventes et données restent enregistrées.`}</p>
+      <div id="sub-wall-body"><div class="center"><div class="spinner"></div></div></div>
+      <p class="small muted" id="sub-wall-status" aria-live="polite" style="margin-top:10px"></p>
+      <div class="paywall-actions">
+        <button class="btn" id="sub-wall-check">${icon('refresh')} ${isOwner ? 'Vérifier le paiement' : 'Vérifier à nouveau'}</button>
+        ${isOwner ? `<button class="btn btn-ghost" id="sub-wall-trial">🎁 J’ai un code d’essai</button>` : ''}
+        <button class="btn btn-ghost" id="sub-wall-logout">${icon('logout')} Se déconnecter</button>
+      </div>
+    </div>
+  </div>`;
+  let pendingToken = '';
+  let busy = false;
+  const say = (msg) => { const el = app.querySelector('#sub-wall-status'); if (el) el.textContent = msg || ''; };
+  const logout = async () => {
+    try { await api.post('/api/auth/logout'); } catch { /* session déjà fermée */ }
+    setToken('');
+    state.user = null;
+    state.subscription = null;
+    if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+    const ev = new CustomEvent('gestistock:logout', { cancelable: true });
+    if (!window.dispatchEvent(ev)) location.reload();
+  };
+
+  function renderBody(data) {
+    const body = app.querySelector('#sub-wall-body');
+    if (!body) return;
+    if (!isOwner) {
+      body.innerHTML = `<div class="insight danger" style="text-align:left"><span class="ii">🔒</span><div>
+        <strong>${esc(data?.statusLabel || label)}</strong>
+        <div class="small" style="margin-top:4px">Connecté(e) en tant que ${esc(state.user?.name || '')}. Dès que le propriétaire règle l’abonnement, l’application se rouvre automatiquement.</div>
+      </div></div>`;
+      return;
+    }
+    const plans = data?.plans || [];
+    const provider = data?.provider || {};
+    body.innerHTML = `
+      <div class="plans-grid">
+        ${plans.map((p) => `<div class="plan-card ${p.id === 'annual' ? 'featured' : ''}" data-plan="${esc(p.id)}">
+          <div class="plan-head">
+            <div><div class="plan-name">${esc(p.name)}</div><div class="small muted">${esc(p.description)}</div></div>
+            ${p.savingsPercent > 0 ? `<span class="pill pill-success">-${Number(p.savingsPercent).toLocaleString('fr-FR')} %</span>` : ''}
+          </div>
+          <div class="plan-price">${moneyIn(p.price, p.currency)}<span class="plan-period"> / ${esc(p.periodLabel)}</span></div>
+          <div class="small muted">${Number(p.days).toLocaleString('fr-FR')} jours d’accès${p.id === 'annual' ? ` · ${moneyIn(p.perMonth, p.currency)} par mois` : ''}</div>
+          <ul class="plan-features">${(p.features || []).slice(0, 4).map((f) => `<li>${icon('check')} ${esc(f)}</li>`).join('')}</ul>
+          <button class="btn ${p.id === 'annual' ? 'btn-primary' : ''} btn-block" data-buy="${esc(p.id)}" ${busy ? 'disabled' : ''}>Payer ${moneyIn(p.price, p.currency)}</button>
+        </div>`).join('')}
+      </div>
+      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'Démonstration')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
+    body.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => buy(b.dataset.buy)));
+  }
+
+  async function loadPlans() {
+    try {
+      const data = await api.get('/api/subscription');
+      renderBody(data);
+    } catch (err) { say(err.message); }
+  }
+
+  async function buy(planId) {
+    if (busy) return;
+    busy = true;
+    app.querySelectorAll('[data-buy]').forEach((b) => { b.disabled = true; });
+    say('Création du paiement…');
+    try {
+      const res = await api.post('/api/subscription/checkout', { planId });
+      const order = res.order || {};
+      pendingToken = String(res.publicUrl || '').split('/').pop() || order.id || '';
+      const target = res.checkoutUrl || res.publicUrl || '';
+      if (target) window.open(target, '_blank', 'noopener');
+      say(order.provider === 'demo'
+        ? 'Finalisez le paiement de démonstration sur la page ouverte, puis cliquez sur « Vérifier le paiement ».'
+        : 'Terminez le paiement sur la page sécurisée ouverte, puis cliquez sur « Vérifier le paiement ».');
+    } catch (err) { say(err.message); }
+    finally {
+      busy = false;
+      app.querySelectorAll('[data-buy]').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  async function check() {
+    try {
+      let stillBlocked = true;
+      if (pendingToken && isOwner) {
+        const res = await api.get(`/api/subscription/return/${encodeURIComponent(pendingToken)}`);
+        if (res.subscription) state.subscription = res.subscription;
+        if (res.order && res.order.status !== 'paid') {
+          const labels = { pending: 'en attente de paiement', failed: 'paiement refusé', expired: 'demande expirée' };
+          say(`Paiement ${labels[res.order.status] || res.order.status}.`);
+        }
+        stillBlocked = !!res.subscription?.blocked;
+      } else {
+        const me = await api.get('/api/auth/me');
+        state.subscription = me.subscription || state.subscription;
+        stillBlocked = !!state.subscription?.blocked;
+      }
+      if (!stillBlocked) {
+        say('Paiement confirmé : ouverture de l’application…');
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+        return;
+      }
+      say(`Toujours bloqué (${state.subscription?.statusLabel || state.subscription?.status || ''}).`);
+    } catch (err) { say(err.message); }
+  }
+
+  /* Code d’essai accordé par le concepteur de GestiStock : le propriétaire
+     le saisit ici sans quitter l’écran de péage ; l’application se rouvre
+     aussitôt jusqu’au terme de la période accordée. */
+  function openTrialCode() {
+    const m = openModal({
+      title: 'Code d’essai', narrow: true,
+      body: `<div class="insight info" style="margin-bottom:12px"><span class="ii">🎁</span><div>Le concepteur de GestiStock peut accorder une période d’essai d’une durée choisie. Saisissez le code reçu : l’application s’ouvre aussitôt jusqu’au terme de l’essai.</div></div>
+        <div class="field"><label>Code d’essai</label><input class="input mono" id="sub-wall-trial-code" maxlength="400" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gse_…" /></div>`,
+      footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="sub-wall-trial-go">Activer l’essai</button>',
+    });
+    const input = m.overlay.querySelector('#sub-wall-trial-code');
+    const button = m.overlay.querySelector('#sub-wall-trial-go');
+    const submit = async () => {
+      const code = input.value.trim();
+      if (!code) return m.setError('Saisissez le code d’essai reçu.');
+      button.disabled = true;
+      try {
+        const res = await api.post('/api/subscription/trial/redeem', { code });
+        m.close();
+        state.subscription = res.subscription || state.subscription;
+        toast(`Période d’essai activée jusqu’au ${fmtDate(state.subscription?.trialEndsAt, false)}`, { type: 'success' });
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+      } catch (err) { m.setError(err.message); button.disabled = false; }
+    };
+    button.addEventListener('click', submit);
+    input.addEventListener('keydown', (event) => { if (event.key === 'Enter') submit(); });
+    input.focus();
+  }
+
+  app.querySelector('#sub-wall-logout')?.addEventListener('click', logout);
+  app.querySelector('#sub-wall-check')?.addEventListener('click', check);
+  app.querySelector('#sub-wall-trial')?.addEventListener('click', openTrialCode);
+  if (nav.wallTimer) clearInterval(nav.wallTimer);
+  nav.wallTimer = setInterval(async () => {
+    if (!app.querySelector('#sub-wall') || busy) return;
+    try {
+      const me = await api.get('/api/auth/me');
+      const next = me.subscription || null;
+      if (next && !next.blocked) {
+        state.subscription = next;
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+      }
+    } catch { /* silencieux */ }
+  }, 15000);
+  loadPlans();
+  return true;
+}
+
 export function renderShell({ reset = false } = {}) {
   if (!state.user || !acceptsPortal(state.user)) {
     discardPortalToken(state.user);
@@ -316,6 +522,8 @@ export function renderShell({ reset = false } = {}) {
     renderAuth();
     return;
   }
+  if (subscriptionWall()) return;
+  if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
   const views = visibleViews();
   if (reset || !views.find(([k]) => k === nav.current)) nav.current = defaultView();
   const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
@@ -425,6 +633,7 @@ export function renderShell({ reset = false } = {}) {
   app.querySelector('#bell-btn')?.addEventListener('click', () => navigate('notifications'));
   /* Le bandeau « Caisse en direct » reste visible sur tous les écrans. */
   app.querySelector('#live-pill')?.addEventListener('click', () => navigate('live'));
+  app.querySelector('#sub-nav-pill')?.addEventListener('click', () => navigate('subscription'));
   app.querySelector('#user-chip')?.addEventListener('click', () => navigate(isSupport ? 'developer' : 'settings'));
   app.querySelector('[data-sheet]')?.addEventListener('click', openMenuSheet);
 
@@ -572,6 +781,10 @@ function applyTheme(theme) {
 /* ------------------------------------------------------------------ */
 export function navigate(key, params = {}) {
   if (!state.user || !acceptsPortal(state.user)) return renderShell();
+  if (state.subscription?.enabled && state.subscription.blocked && !portal()) {
+    renderShell();
+    return;
+  }
   if (!VIEWS[key] || !allowed(key)) key = defaultView();
   nav.current = key;
   const view = viewFor(key);
@@ -635,6 +848,11 @@ function subtitleGeneric(key) {
     case 'clients': return 'Crédits en cours et règlements';
     case 'purchases': return 'Entrées de marchandises et fournisseurs';
     case 'transfers': return 'Suivre les envois, réceptions partielles et écarts de stock';
+    case 'replenish': return 'Demander à une autre boutique de fournir les articles en rupture';
+    case 'lots': return 'Dates de péremption, alertes et retrait des lots périmés';
+    case 'inventory': return 'Jours de couverture, rotation et taux de rupture';
+    case 'payments': return 'Liens de paiement, réservations de stock et rapprochement';
+    case 'subscription': return 'Offres mensuelle et annuelle, échéances et paiements de l’abonnement';
     case 'notifications': return 'Tout ce qui se passe dans votre commerce';
     case 'reports': return 'Recettes, marges et performances';
     case 'ai': return 'Prévisions, réapprovisionnement et alertes intelligentes';
@@ -657,7 +875,7 @@ function startLive() {
     onNotification: (notif) => {
       refreshBadges();
       // Le propriétaire est prévenu visuellement sur n'importe quel écran
-      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase', 'transfer'].includes(notif.type)) {
+      if (['sale', 'large_sale', 'credit', 'cancel', 'low_stock', 'out_of_stock', 'expense', 'payment', 'purchase', 'transfer', 'online_payment', 'replenishment', 'return', 'expiry', 'daily_summary'].includes(notif.type)) {
         const type = notif.severity === 'danger' ? 'danger'
           : notif.severity === 'warning' ? 'warning'
             : notif.severity === 'success' ? 'success' : 'info';

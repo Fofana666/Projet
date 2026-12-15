@@ -169,6 +169,51 @@ test('console concepteur sur le portail privé : clé secrète échangée contre
   assert.equal(window.sessionStorage.getItem('gestistock.editor.session'), null);
 });
 
+test('installation non configurée : le portail /developpeur ouvre quand même l’Espace concepteur au concepteur (clé éditeur configurée)', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
+  const { document, cleanup } = makeWindow('https://gestistock.test/developpeur');
+  const api = await import('../public/js/api.js');
+  const auth = await import('../public/js/views/auth.js');
+  api.state.token = '';
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  document.getElementById('modal-root').innerHTML = '';
+  const calls = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const path = typeof input === 'string' ? input : input.url;
+    const [route] = path.split('?');
+    const method = (init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : {};
+    calls.push({ route, method, body, headers: init.headers || {} });
+    if (route === '/api/setup/status') return json({ needsSetup: true, businessName: 'Ma Boutique', currency: 'FCFA', activity: 'boutique', version: 1 });
+    if (route === '/api/auth/users-public') throw new Error('aucun compte ne doit être chargé avant l’installation');
+    if (route === '/api/subscription/trial/status') return json({ configured: true, maxDays: 3650, codeTtlDays: 30 });
+    if (route === '/api/subscription/trial/session' && method === 'POST') {
+      if (body.key !== 'cle-secrete-concepteur') return json({ error: 'Clé concepteur incorrecte' }, 403);
+      return json({ token: 'editeur.jeton-signe', expiresAt: new Date(Date.now() + 7200000).toISOString(), configured: true, maxDays: 3650, codeTtlDays: 30 });
+    }
+    if (route === '/api/subscription/trial/code' && method === 'POST') {
+      return json({ code: 'gse_code_avant_installation', grant: { id: 'gr_x', days: 30, label: '', issuedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 30 * 86400000).toISOString() } }, 201);
+    }
+    return json({});
+  };
+  t.after(cleanup);
+  const root = document.createElement('div');
+  document.body.appendChild(root);
+  auth.renderLogin(root, {});
+  await until(() => root.querySelector('#editor-login'), 'bouton Espace concepteur avant installation');
+  assert.match(root.textContent, /n’est pas encore installée/i);
+  assert.equal(root.querySelector('#setup-form'), null, 'pas de formulaire d’installation sur le portail privé');
+  root.querySelector('#editor-login').click();
+  await until(() => document.querySelector('#editor-key-input'), 'clé concepteur');
+  document.querySelector('#editor-key-input').value = 'cle-secrete-concepteur';
+  document.querySelector('#editor-key-submit').click();
+  await until(() => root.querySelector('#editor-days'), 'console concepteur ouverte');
+  root.querySelector('#editor-days').value = '30';
+  root.querySelector('#editor-generate').click();
+  await until(() => root.querySelector('#editor-code')?.textContent === 'gse_code_avant_installation', 'code émis sans installation');
+  assert.equal(calls.some((c) => c.route === '/api/auth/users-public'), false);
+});
+
 test('sans clé éditeur sur le serveur, la console concepteur reste inaccessible sur le portail privé', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
   const { document, cleanup } = makeWindow('https://gestistock.test/developpeur');
   const api = await import('../public/js/api.js');

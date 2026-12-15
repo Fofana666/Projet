@@ -33,18 +33,14 @@ async function waitForHealth(base, child, logs) {
   throw new Error(`Serveur non prêt : ${logs()}`);
 }
 
-test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et réactivation', {
-  skip: expressAvailable ? false : 'npm install requis pour le test HTTP Express',
-}, async (t) => {
+async function launchServer(t, extraEnv = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gestistock-sub-'));
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
   let output = '';
-  const child = spawn(process.execPath, ['server/index.js'], {
-    cwd: root,
-    env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), GESTISTOCK_DATA_DIR: dataDir, GESTISTOCK_RUNTIME: 'node' },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), GESTISTOCK_DATA_DIR: dataDir, GESTISTOCK_RUNTIME: 'node', ...extraEnv };
+  if (!('GESTISTOCK_BILLING' in extraEnv)) delete env.GESTISTOCK_BILLING;
+  const child = spawn(process.execPath, ['server/index.js'], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
   t.after(async () => {
@@ -53,7 +49,6 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
   await waitForHealth(base, child, () => output);
-
   async function request(route, { method = 'GET', token = '', body, extraHeaders = {} } = {}) {
     const headers = { Accept: 'application/json', ...extraHeaders };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -66,66 +61,74 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
     try { data = JSON.parse(text); } catch { /* page HTML */ }
     return { status: res.status, data };
   }
+  return { base, request };
+}
 
-  const setup = await request('/api/setup', {
-    method: 'POST',
-    body: { businessName: 'Boutique Abonnement', ownerName: 'Awa', pin: '739264', phone: '0700000000', ownerPhone: '0700000000', ownerPhoneCountry: 'CI', alertsChannel: 'app' },
-  });
+const SETUP_BODY = {
+  businessName: 'Pressing Awa', ownerName: 'Awa', pin: '739264', phone: '0700000000',
+  ownerPhone: '0700000000', ownerPhoneCountry: 'CI', alertsChannel: 'app',
+};
+
+test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, ouverture, remboursement', {
+  skip: expressAvailable ? false : 'npm install requis pour le test HTTP Express',
+}, async (t) => {
+  const { base, request } = await launchServer(t);
+
+  const setup = await request('/api/setup', { method: 'POST', body: SETUP_BODY });
   assert.equal(setup.status, 201, JSON.stringify(setup.data));
   const token = setup.data.token;
 
-  /* ---- État initial : abonnement actif par défaut, essai gratuit en cours ---- */
+  /* ---- Juste après l’installation : aucun essai gratuit, l’abonnement est à payer ---- */
   const initial = await request('/api/subscription', { token });
   assert.equal(initial.status, 200, JSON.stringify(initial.data));
   assert.equal(initial.data.enabled, true);
-  assert.equal(initial.data.status, 'trial');
-  assert.equal(initial.data.blocked, false);
-  assert.equal(initial.data.trialDays, 14);
-  assert.ok(initial.data.daysLeft > 13 && initial.data.daysLeft <= 14, `daysLeft=${initial.data.daysLeft}`);
+  assert.equal(initial.data.status, 'expired');
+  assert.equal(initial.data.statusLabel, 'Abonnement requis');
+  assert.equal(initial.data.blocked, true);
+  assert.equal(initial.data.active, false);
+  assert.equal(initial.data.trialDays, 0);
+  assert.equal(initial.data.editable, true);
   assert.deepEqual(initial.data.plans.map((p) => p.id), ['monthly', 'annual']);
   assert.deepEqual(initial.data.plans.map((p) => [p.price, p.days]), [[5000, 30], [50000, 365]]);
   assert.equal(initial.data.plans[1].savingsPercent, 17);
   assert.ok(Array.isArray(initial.data.payments));
-  assert.equal(initial.data.settings.subscriptionTrialDays, 14);
+  assert.equal(initial.data.settings.subscriptionTrialDays, 0);
+  /* L’abonnement s’encaisse sur la page de démonstration tant que l’éditeur n’a pas de clés */
+  assert.equal(initial.data.provider.provider, 'demo');
+  assert.equal(initial.data.provider.ready, true);
 
-  /* Prestataire de démonstration pour encaisser l’abonnement dans le test */
-  const payCfg = await request('/api/settings', {
-    method: 'PUT', token, body: { onlinePaymentsEnabled: true, paymentProvider: 'demo' },
-  });
-  assert.equal(payCfg.status, 200, JSON.stringify(payCfg.data));
-
-  /* /api/auth/me expose l’état abonnement */
+  /* ---- Tant que l’abonnement n’est pas payé, AUCUN menu métier n’est accessible, propriétaire compris ---- */
+  for (const route of ['/api/products', '/api/stores', '/api/sales?limit=5', '/api/users', '/api/clients', '/api/stats/dashboard', '/api/events']) {
+    const denied = await request(route, { token });
+    assert.equal(denied.status, 402, `${route} → ${denied.status} ${JSON.stringify(denied.data).slice(0, 160)}`);
+    assert.equal(denied.data.code, 'SUBSCRIPTION_REQUIRED');
+    assert.equal(denied.data.subscription.blocked, true);
+  }
+  /* Seuls restent ouverts : santé, session, abonnement et lecture des réglages */
+  assert.equal((await fetch(`${base}/api/health`)).status, 200);
   const me = await request('/api/auth/me', { token });
   assert.equal(me.status, 200);
-  assert.equal(me.data.subscription.status, 'trial');
-  assert.equal(me.data.subscription.enabled, true);
-
-  /* ---- Un employé voit l’état (sans liste des paiements ni réglages) et ne peut pas payer ---- */
-  const staff = await request('/api/users', {
-    method: 'POST', token,
-    body: { name: 'Koffi', pin: '123456', role: 'caissier', phone: '0700000001' },
+  assert.equal(me.data.subscription.status, 'expired');
+  assert.equal(me.data.subscription.blocked, true);
+  assert.equal((await request('/api/subscription', { token })).status, 200);
+  assert.equal((await request('/api/settings', { token })).status, 200);
+  /* Impossible de contourner le péage par les réglages : ni désactivation, ni prix à 1 */
+  const lock = await request('/api/settings', {
+    method: 'PUT', token, body: { subscriptionEnabled: false, subscriptionMonthlyPrice: 1 },
   });
-  assert.equal(staff.status, 201, JSON.stringify(staff.data));
-  const login = await request('/api/auth/login', { method: 'POST', body: { name: 'Koffi', pin: '123456' } });
-  assert.equal(login.status, 200, JSON.stringify(login.data));
-  const staffToken = login.data.token;
-  const staffSub = await request('/api/subscription', { token: staffToken });
-  assert.equal(staffSub.status, 200, JSON.stringify(staffSub.data));
-  assert.equal(staffSub.data.status, 'trial');
-  assert.equal(staffSub.data.payments, undefined);
-  assert.equal(staffSub.data.settings, undefined);
-  const staffCheckout = await request('/api/subscription/checkout', { method: 'POST', token: staffToken, body: { planId: 'monthly' } });
-  assert.equal(staffCheckout.status, 403, JSON.stringify(staffCheckout.data));
+  assert.equal(lock.status, 200);
+  assert.equal(lock.data.subscriptionEnabled, true);
+  const still = await request('/api/subscription', { token });
+  assert.equal(still.data.blocked, true);
+  assert.equal(still.data.plans[0].price, 5000);
 
   /* ---- Demande d’abonnement : validations ---- */
   const badPlan = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'lifetime' } });
   assert.equal(badPlan.status, 400);
   assert.match(badPlan.data.error, /Offre inconnue/);
 
-  /* ---- Demande mensuelle → page de paiement publique → paiement démo ---- */
-  const checkout = await request('/api/subscription/checkout', {
-    method: 'POST', token, body: { planId: 'monthly', customerName: 'Awa' },
-  });
+  /* ---- Offre mensuelle → page publique de paiement → paiement démo → accès ouvert ---- */
+  const checkout = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'monthly', customerName: 'Awa' } });
   assert.equal(checkout.status, 201, JSON.stringify(checkout.data));
   const order = checkout.data.order;
   assert.match(order.number, /^ABO-\d{4}-0001$/);
@@ -133,21 +136,20 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   assert.equal(order.status, 'pending');
   assert.equal(order.total, 5000);
   assert.equal(order.periodDays, 30);
+  assert.equal(order.provider, 'demo');
   assert.match(checkout.data.publicUrl, /^\/p\/[A-Za-z0-9_-]+$/);
 
   /* Le paiement d’abonnement n’apparaît pas dans les commandes boutique */
-  const shopOrders = await request('/api/payment-orders', { token });
-  assert.equal(shopOrders.status, 200);
-  assert.equal(shopOrders.data.orders.length, 0, JSON.stringify(shopOrders.data));
-
-  /* Page publique HTML : présentation de l’abonnement */
   const page = await fetch(base + checkout.data.publicUrl);
   assert.equal(page.status, 200);
   const html = await page.text();
   assert.match(html, /Abonnement mensuel/);
   assert.match(html, /30 jours d’accès à GestiStock/);
+  assert.match(html, /Abonnement GestiStock/);
 
-  /* Paiement de démonstration : l’abonnement passe en actif pour 30 jours */
+  /* Pendant l’attente, l’accès reste fermé */
+  assert.equal((await request('/api/products', { token })).status, 402);
+
   const tokenInUrl = checkout.data.publicUrl.split('/').pop();
   const paid = await request(`/api/payment-orders/public/${tokenInUrl}/demo-pay`, { method: 'POST', body: { outcome: 'paid' } });
   assert.equal(paid.status, 200, JSON.stringify(paid.data));
@@ -155,6 +157,7 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
 
   const afterPay = await request('/api/subscription', { token });
   assert.equal(afterPay.data.status, 'active');
+  assert.equal(afterPay.data.statusLabel, 'Abonnement actif');
   assert.equal(afterPay.data.planId, 'monthly');
   assert.equal(afterPay.data.planName, 'Abonnement mensuel');
   assert.equal(afterPay.data.blocked, false);
@@ -166,6 +169,9 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   const sales = await request('/api/sales?limit=5', { token });
   assert.equal(sales.status, 200);
   assert.equal(Array.isArray(sales.data) ? sales.data.length : 0, 0, JSON.stringify(sales.data).slice(0, 200));
+  /* L’application est ouverte */
+  assert.equal((await request('/api/products', { token })).status, 200);
+  assert.equal((await request('/api/stores', { token })).status, 200);
 
   /* Rejouer le paiement sur la même commande → 409 */
   const replay = await request(`/api/payment-orders/public/${tokenInUrl}/demo-pay`, { method: 'POST', body: { outcome: 'paid' } });
@@ -176,6 +182,21 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   assert.equal(ret.status, 200, JSON.stringify(ret.data));
   assert.equal(ret.data.order.status, 'paid');
   assert.equal((await request('/api/subscription/return/inconnu', { token })).status, 404);
+
+  /* ---- Un employé voit l’état (sans paiements ni réglages) et ne peut pas payer ---- */
+  const staff = await request('/api/users', { method: 'POST', token, body: { name: 'Koffi', pin: '123456', role: 'caissier', phone: '0700000001' } });
+  assert.equal(staff.status, 201, JSON.stringify(staff.data));
+  const login = await request('/api/auth/login', { method: 'POST', body: { name: 'Koffi', pin: '123456' } });
+  assert.equal(login.status, 200, JSON.stringify(login.data));
+  const staffToken = login.data.token;
+  const staffSub = await request('/api/subscription', { token: staffToken });
+  assert.equal(staffSub.status, 200, JSON.stringify(staffSub.data));
+  assert.equal(staffSub.data.status, 'active');
+  assert.equal(staffSub.data.payments, undefined);
+  assert.equal(staffSub.data.settings, undefined);
+  assert.equal((await request('/api/products', { token: staffToken })).status, 200);
+  const staffCheckout = await request('/api/subscription/checkout', { method: 'POST', token: staffToken, body: { planId: 'monthly' } });
+  assert.equal(staffCheckout.status, 403, JSON.stringify(staffCheckout.data));
 
   /* ---- Offre annuelle : la période s’ajoute à l’échéance en cours ---- */
   const annual = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'annual' } });
@@ -207,33 +228,36 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   assert.equal(resumed.status, 200);
   assert.equal(resumed.data.cancelAtPeriodEnd, false);
 
-  /* ---- Remboursement du dernier paiement… puis nouvelle souscription ---- */
-  const refund = await request(`/api/payment-orders/${annual.data.order.id}/refund`, {
-    method: 'POST', token, body: { reason: 'Erreur de test' },
-  });
+  /* ---- Remboursement du dernier paiement → suspension immédiate et blocage general ---- */
+  const refund = await request(`/api/payment-orders/${annual.data.order.id}/refund`, { method: 'POST', token, body: { reason: 'Erreur de test' } });
   assert.equal(refund.status, 200, JSON.stringify(refund.data));
   const afterRefund = await request('/api/subscription', { token });
   assert.equal(afterRefund.data.status, 'cancelled');
   assert.equal(afterRefund.data.blocked, true);
 
-  /* Blocage : toutes les routes métier sont fermées (402), sauf l’abonnement
-     et les réglages du propriétaire pour régulariser. */
+  /* Blocage : toutes les routes métier sont fermées (402) — propriétaire COMPRIS —,
+     sauf l’abonnement et les réglages (sans pouvoir toucher à l’abonnement). */
   const ownerBlocked = await request('/api/products', { token });
   assert.equal(ownerBlocked.status, 402, JSON.stringify(ownerBlocked.data));
-  assert.equal(ownerBlocked.data.code, 'SUBSCRIPTION_EXPIRED');
-  assert.equal((await request('/api/settings', { token })).status, 200, 'le propriétaire garde les réglages');
+  assert.equal(ownerBlocked.data.code, 'SUBSCRIPTION_REQUIRED');
+  assert.equal((await request('/api/stores', { token })).status, 402, 'les boutiques aussi sont fermées');
+  assert.equal((await request('/api/stats/dashboard', { token })).status, 402);
+  assert.equal((await request('/api/settings', { token })).status, 200, 'le propriétaire garde la lecture des réglages');
   assert.equal((await request('/api/subscription', { token })).status, 200, 'le propriétaire garde l’écran Abonnement');
-  assert.equal((await request('/api/stores', { token })).status, 200, 'les boutiques restent lisibles');
+  const reEnable = await request('/api/settings', { method: 'PUT', token, body: { subscriptionEnabled: false, subscriptionMonthlyPrice: 1 } });
+  assert.equal(reEnable.status, 200);
+  assert.equal(reEnable.data.subscriptionEnabled, true, 'impossible de désactiver le péage tant qu’il est dû');
+  assert.equal((await request('/api/subscription', { token })).data.plans[0].price, 5000);
   const staffBlocked = await request('/api/products', { token: staffToken });
   assert.equal(staffBlocked.status, 402, JSON.stringify(staffBlocked.data));
-  assert.equal(staffBlocked.data.code, 'SUBSCRIPTION_EXPIRED');
+  assert.equal(staffBlocked.data.code, 'SUBSCRIPTION_REQUIRED');
   assert.equal(staffBlocked.data.subscription.status, 'cancelled');
-  const staffSalesBlocked = await request('/api/sales?limit=5', { token: staffToken });
-  assert.equal(staffSalesBlocked.status, 402);
+  assert.equal((await request('/api/sales?limit=5', { token: staffToken })).status, 402);
   /* Routes publiques / de connexion toujours ouvertes */
   assert.equal((await request('/api/auth/me', { token: staffToken })).status, 200);
   assert.equal((await fetch(`${base}/api/health`)).status, 200);
-  /* support (developer) jamais bloqué ni exposé */
+
+  /* support (developer) jamais bloqué ni exposé à l’abonnement */
   const invite = await request('/api/support/invites', { method: 'POST', token, body: {} });
   if (invite.status === 201 || invite.status === 200) {
     const code = invite.data.code || invite.data.invite?.code || '';
@@ -244,21 +268,23 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
         assert.equal(devSettings.status, 200);
         assert.deepEqual(Object.keys(devSettings.data).sort(), ['businessName', 'currency']);
         const devSub = await request('/api/subscription', { token: dev.data.token });
-        assert.ok([200, 403].includes(devSub.status), `status=${devSub.status}`);
-        if (devSub.status === 200) assert.equal(devSub.data.enabled, false);
+        assert.equal(devSub.status, 200);
+        assert.equal(devSub.data.enabled, false);
+        assert.equal(devSub.data.plans.length, 0);
       }
     }
   }
 
-  /* Nouvelle souscription → l’accès s’ouvre à nouveau */
+  /* Nouvelle souscription → l’accès s’ouvre à nouveau pour tous */
   const renew = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'monthly' } });
   assert.equal(renew.status, 201, JSON.stringify(renew.data));
   const renewToken = renew.data.publicUrl.split('/').pop();
   assert.equal((await request(`/api/payment-orders/public/${renewToken}/demo-pay`, { method: 'POST', body: { outcome: 'paid' } })).status, 200);
   assert.equal((await request('/api/subscription', { token })).data.status, 'active');
   assert.equal((await request('/api/products', { token: staffToken })).status, 200);
+  assert.equal((await request('/api/stores', { token })).status, 200);
 
-  /* ---- Réglages : prix, essai, grâce, rappels, désactivation ---- */
+  /* ---- Réglages (mode local, abonnement payé) : prix, essai, grâce, rappels ---- */
   const putSettings = await request('/api/settings', {
     method: 'PUT', token,
     body: {
@@ -273,14 +299,14 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   assert.equal(sub2.data.settings.subscriptionTrialDays, 7);
   assert.equal(sub2.data.settings.subscriptionGraceDays, 5);
   assert.equal(sub2.data.settings.subscriptionReminderDays, 10);
-  /* Modifier les réglages ne relance pas d’essai : l’offre annuelle de 365 jours reste l’échéance */
+  /* Modifier les réglages ne relance pas d’essai : l’échéance en cours reste */
   assert.equal(sub2.data.status, 'active');
 
   const over = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'monthly' } });
   assert.equal(over.status, 201);
   assert.equal(over.data.order.total, 7500);
 
-  /* ---- Désactivation : application gratuite, aucune route bloquée ---- */
+  /* ---- Désactivation (mode local) : application gratuite, aucune route bloquée ---- */
   const disable = await request('/api/settings', { method: 'PUT', token, body: { subscriptionEnabled: false } });
   assert.equal(disable.status, 200);
   const disabled = await request('/api/subscription', { token });
@@ -301,25 +327,94 @@ test('abonnement mensuel et annuel : essai, paiement, échéance, blocage et ré
   assert.ok(reenabled.data.daysLeft >= 29, `daysLeft=${reenabled.data.daysLeft}`);
 });
 
-test('états d’abonnement calculés dans le temps : essai, grâce, expiration, rappels et cumul', () => {
+test('mode éditeur : GESTISTOCK_BILLING=1 impose l’abonnement et ses réglages au commerçant', {
+  skip: expressAvailable ? false : 'npm install requis pour le test HTTP Express',
+}, async (t) => {
+  const { request } = await launchServer(t, {
+    GESTISTOCK_BILLING: '1',
+    GESTISTOCK_BILLING_SELLER: 'Éditeur GestiStock SARL',
+    GESTISTOCK_BILLING_MONTHLY_PRICE: '9900',
+    GESTISTOCK_BILLING_ANNUAL_PRICE: '99000',
+    GESTISTOCK_BILLING_TRIAL_DAYS: '0',
+    GESTISTOCK_BILLING_GRACE_DAYS: '2',
+    GESTISTOCK_BILLING_PROVIDER: 'demo',
+  });
+
+  const setup = await request('/api/setup', { method: 'POST', body: SETUP_BODY });
+  assert.equal(setup.status, 201, JSON.stringify(setup.data));
+  const token = setup.data.token;
+
+  const sub = await request('/api/subscription', { token });
+  assert.equal(sub.status, 200, JSON.stringify(sub.data));
+  assert.equal(sub.data.enforced, true);
+  assert.equal(sub.data.editable, false, 'les réglages d’abonnement sont verrouillés par l’éditeur');
+  assert.equal(sub.data.seller, 'Éditeur GestiStock SARL');
+  assert.equal(sub.data.status, 'expired');
+  assert.equal(sub.data.blocked, true);
+  assert.equal(sub.data.trialDays, 0);
+  assert.deepEqual(sub.data.plans.map((p) => p.price), [9900, 99000]);
+
+  /* Le commerçant ne peut ni désactiver, ni changer les prix, ni s’offrir un essai */
+  const cheat = await request('/api/settings', {
+    method: 'PUT', token,
+    body: { subscriptionEnabled: false, subscriptionMonthlyPrice: 1, subscriptionAnnualPrice: 2, subscriptionTrialDays: 90 },
+  });
+  assert.equal(cheat.status, 200, JSON.stringify(cheat.data));
+  const after = await request('/api/subscription', { token });
+  assert.equal(after.data.enabled, true);
+  assert.equal(after.data.trialDays, 0);
+  assert.deepEqual(after.data.plans.map((p) => p.price), [9900, 99000]);
+  assert.equal((await request('/api/products', { token })).status, 402);
+
+  /* Les menus s’ouvrent uniquement après paiement au prix de l’éditeur */
+  const checkout = await request('/api/subscription/checkout', { method: 'POST', token, body: { planId: 'annual' } });
+  assert.equal(checkout.status, 201, JSON.stringify(checkout.data));
+  assert.equal(checkout.data.order.total, 99000);
+  const orderToken = checkout.data.publicUrl.split('/').pop();
+  assert.equal((await request(`/api/payment-orders/public/${orderToken}/demo-pay`, { method: 'POST', body: { outcome: 'paid' } })).status, 200);
+  const active = await request('/api/subscription', { token });
+  assert.equal(active.data.status, 'active');
+  assert.equal(active.data.planId, 'annual');
+  assert.equal(active.data.editable, false);
+  assert.equal((await request('/api/products', { token })).status, 200);
+});
+
+test('états d’abonnement calculés dans le temps : requis, essai, grâce, expiration, rappels et cumul', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gestistock-sub-unit-'));
   const previous = process.env.GESTISTOCK_DATA_DIR;
   process.env.GESTISTOCK_DATA_DIR = dir;
   return (async () => {
     const { getDb, save } = await import('../server/store.js');
     const billing = await import('../server/billing.js');
+    const payments = await import('../server/payments.js');
     const db = getDb();
     const DAY = 86400000;
     const base = Date.parse('2026-03-01T10:00:00.000Z');
+    /* Boutique installée (la tâche planifiée n’agit pas avant l’installation) */
+    db.users = [{ id: 'usr_unit', name: 'Awa', role: 'owner', active: true }];
 
     /* Abonnement désactivé : gratuit, jamais bloqué */
     db.settings.subscriptionEnabled = false;
     db.subscription = null;
     assert.equal(billing.subscriptionSummary(db, base).status, 'free');
     assert.equal(billing.subscriptionSummary(db, base).blocked, false);
+    assert.equal(billing.isSubscriptionBlocked(db, base), false);
 
-    /* Activation : essai gratuit de 14 jours */
+    /* Paywall actif, essai 0 : « Abonnement requis » dès le départ, bloqué */
     db.settings.subscriptionEnabled = true;
+    db.settings.subscriptionTrialDays = 0;
+    db.subscription = null;
+    const required = billing.subscriptionSummary(db, base);
+    assert.equal(required.status, 'expired');
+    assert.equal(required.statusLabel, 'Abonnement requis');
+    assert.equal(required.blocked, true);
+    assert.equal(billing.isSubscriptionBlocked(db, base), true);
+    /* ensureSubscription ne crée qu’un seul enregistrement (pas de nouvel essai) */
+    const empty = billing.ensureSubscription(db, base);
+    assert.equal(empty.trialEndsAt <= new Date(base).toISOString(), true);
+    assert.equal(billing.subscriptionSummary(db, base + 30 * DAY).status, 'expired');
+
+    /* Essai gratuit configuré : essai → expiration → blocage */
     db.settings.subscriptionTrialDays = 14;
     db.settings.subscriptionGraceDays = 3;
     db.settings.subscriptionReminderDays = 7;
@@ -327,16 +422,16 @@ test('états d’abonnement calculés dans le temps : essai, grâce, expiration,
     const rec = billing.ensureSubscription(db, base);
     assert.equal(rec.trialEndsAt, new Date(base + 14 * DAY).toISOString());
     assert.equal(billing.subscriptionSummary(db, base).status, 'trial');
+    assert.equal(billing.subscriptionSummary(db, base).blocked, false);
     assert.equal(billing.subscriptionSummary(db, base + 13 * DAY).status, 'trial');
     const expired = billing.subscriptionSummary(db, base + 15 * DAY);
     assert.equal(expired.status, 'expired');
     assert.equal(expired.blocked, true);
     assert.equal(expired.daysLeft, 0);
 
-    /* Réactivation après expiration : un nouvel essai repart */
+    /* Réactivation après expiration : un nouvel essai repart si configuré */
     db.subscription = null;
     billing.startOrResumeSubscription(db, base + 15 * DAY);
-
     const resumed = billing.ensureSubscription(db, base + 15 * DAY);
     assert.equal(resumed.trialEndsAt, new Date(base + 29 * DAY).toISOString());
 
@@ -352,6 +447,7 @@ test('états d’abonnement calculés dans le temps : essai, grâce, expiration,
     assert.equal(active.planId, 'monthly');
     assert.equal(active.paidUntil, new Date(base + 15 * DAY + 30 * DAY).toISOString());
     assert.equal(active.blocked, false);
+    assert.equal(billing.isSubscriptionBlocked(db, base + 15 * DAY), false);
 
     /* Les paiements s’additionnent : un annuel ajoute 365 jours à l’échéance */
     const annualOrder = {
@@ -375,6 +471,7 @@ test('états d’abonnement calculés dans le temps : essai, grâce, expiration,
     const over = billing.subscriptionSummary(db, end + 4 * DAY);
     assert.equal(over.status, 'expired');
     assert.equal(over.blocked, true);
+    assert.equal(billing.isSubscriptionBlocked(db, end + 4 * DAY), true);
 
     /* Tâche planifiée : rappels J-7/J-3/J-1 une seule fois, puis grâce et expiration */
     db.subscription = null;
@@ -395,6 +492,13 @@ test('états d’abonnement calculés dans le temps : essai, grâce, expiration,
     billing.runSubscriptionCheck(new Date(base + 16 * DAY));
     assert.equal(countNotifs(), n2, 'expiration annoncée une seule fois');
 
+    /* Sans utilisateur installé, la tâche planifiée ne crée pas d’abonnement */
+    const savedUsers = db.users;
+    db.users = [];
+    db.subscription = null;
+    assert.equal(billing.runSubscriptionCheck(new Date(base)).skipped, true);
+    db.users = savedUsers;
+
     /* Délai de grâce : un rappel unique, puis blocage */
     db.subscription = null;
     billing.ensureSubscription(db, base);
@@ -413,13 +517,52 @@ test('états d’abonnement calculés dans le temps : essai, grâce, expiration,
     assert.equal(revoked.blocked, true);
     assert.equal(billing.revokeSubscriptionForOrder(annualOrder, { actorName: 'Test' }), false, 'seul le dernier paiement suspend');
 
-    /* Contrôle d’accès par route */
+    /* Contrôle d’accès : seules les routes de paiement/abonnement/session restent ouvertes */
     assert.equal(billing.isSubscriptionExempt('GET', '/api/auth/me'), true);
     assert.equal(billing.isSubscriptionExempt('POST', '/api/payment-orders/public/abc/demo-pay'), true);
     assert.equal(billing.isSubscriptionExempt('POST', '/api/products'), false);
+    assert.equal(billing.isSubscriptionExempt('GET', '/api/stores'), false);
+    assert.equal(billing.isSubscriptionExempt('GET', '/api/events'), false);
     assert.equal(billing.isSubscriptionOwnerPath('PUT', '/api/settings', { role: 'owner' }), true);
     assert.equal(billing.isSubscriptionOwnerPath('PUT', '/api/settings', { role: 'caissier' }), false);
+    assert.equal(billing.isSubscriptionOwnerPath('GET', '/api/stores', { role: 'owner' }), false);
     assert.equal(billing.isSubscriptionOwnerPath('POST', '/api/settings', { role: 'owner' }), false);
+
+    /* Réglages effectifs : les variables éditeur priment et l’abonnement s’encaisse avec SES clés */
+    const settings = { ...db.settings, paymentProvider: 'paystack', paystackSecretKey: 'merchant-key', stripeSecretKey: 'merchant-stripe' };
+    const editorEnv = {
+      GESTISTOCK_BILLING: '1',
+      GESTISTOCK_BILLING_MONTHLY_PRICE: '9900',
+      GESTISTOCK_BILLING_ANNUAL_PRICE: '99000',
+      GESTISTOCK_BILLING_TRIAL_DAYS: '3',
+      GESTISTOCK_BILLING_GRACE_DAYS: '1',
+      GESTISTOCK_BILLING_STRIPE_SECRET_KEY: 'sk_editor',
+      GESTISTOCK_BILLING_STRIPE_WEBHOOK_SECRET: 'whsec_editor',
+    };
+    const eff = billing.billingSettings(settings, editorEnv);
+    assert.equal(eff.stripeSecretKey, 'sk_editor');
+    assert.equal(eff.paymentProvider, 'stripe');
+    assert.equal(eff.subscriptionMonthlyPrice, 9900);
+    assert.equal(eff.subscriptionTrialDays, 3);
+    assert.equal(billing.paywallEnabled({ subscriptionEnabled: false }, editorEnv), true, 'l’éditeur impose l’abonnement');
+    assert.equal(billing.paywallEnabled({ subscriptionEnabled: true }, { GESTISTOCK_BILLING: 'off' }), false, 'mode local gratuit');
+    const planPrices = billing.plans(settings, editorEnv).map((p) => p.price);
+    assert.deepEqual(planPrices, [9900, 99000]);
+    /* credentialsFor : une commande d’abonnement utilise les clés de l’éditeur, pas celles du commerçant */
+    const prevEnv = { ...process.env };
+    Object.assign(process.env, editorEnv);
+    const creds = payments.credentialsFor({ purpose: 'subscription' }, settings);
+    assert.equal(creds.stripeSecretKey, 'sk_editor');
+    assert.equal(creds.stripeWebhookSecret, 'whsec_editor');
+    assert.equal(creds.paymentProvider, 'stripe');
+    const saleCreds = payments.credentialsFor({ storeId: 's1' }, settings);
+    assert.equal(saleCreds.stripeSecretKey, 'merchant-stripe');
+    assert.equal(saleCreds.paystackSecretKey, 'merchant-key');
+    for (const key of Object.keys(editorEnv)) delete process.env[key];
+    Object.assign(process.env, prevEnv);
+    /* Sans clé éditeur, l’abonnement passe par la page de démonstration (jamais les clés du commerçant) */
+    const local = billing.billingSettings(settings, {});
+    assert.equal(local.paymentProvider, 'demo');
 
     save();
     process.env.GESTISTOCK_DATA_DIR = previous ?? '';

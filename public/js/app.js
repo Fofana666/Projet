@@ -1,6 +1,6 @@
 import {
-  api, state, setToken, setStore, switchStore, setUnauthorizedHandler, connectEvents,
-  loadSettings, loadNotifications,
+  api, state, setToken, setStore, switchStore, setUnauthorizedHandler, setSubscriptionBlockedHandler,
+  connectEvents, loadSettings, loadNotifications,
 } from './api.js';
 import { icon, toast, esc, initials, money, fmtDate, todayLabel, openModal } from './ui.js';
 import { storage } from './storage.js';
@@ -198,6 +198,15 @@ if (!window.__GESTISTOCK_DEMO__) startAppUpdates();
 /* ------------------------------------------------------------------ */
 /*  Démarrage                                                          */
 /* ------------------------------------------------------------------ */
+/* Abonnement requis (402) pendant l'utilisation : on bascule aussitôt
+   sur l'écran de paiement, sans perdre la session. */
+if (!window.__GESTISTOCK_DEMO__) setSubscriptionBlockedHandler((subscription) => {
+  if (!subscription || portal() || state.user?.role === 'developer') return;
+  state.subscription = subscription;
+  if (!state.user || app.querySelector('#sub-wall')) return;
+  renderShell({ reset: true });
+});
+
 if (!window.__GESTISTOCK_DEMO__) setUnauthorizedHandler(() => {
   setToken('');
   state.user = null;
@@ -322,53 +331,155 @@ function renderAuth() {
 /* ------------------------------------------------------------------ */
 /*  Coquille de l'application                                          */
 /* ------------------------------------------------------------------ */
-/* Écran de blocage quand l’abonnement est expiré ou résilié : les
-   employés voient un message clair, le propriétaire garde l’accès pour
-   régulariser (offre mensuelle ou annuelle) depuis « Abonnement ». */
+/* Écran de péage de l’abonnement.
+   L’abonnement est un prérequis d’accès : tant qu’il n’est pas réglé
+   (jamais payé, essai terminé, expiré ou résilié), l’application n’affiche
+   QUE cet écran — pour tous les rôles, propriétaire compris. Le
+   propriétaire y choisit l’offre mensuelle ou annuelle et paie ; les
+   employés voient un message et se déconnectent. Aucun menu n’est
+   accessible avant le paiement. */
 function subscriptionWall() {
   const sub = state.subscription || {};
-  const blockedSub = !!(state.subscription && sub.enabled && sub.blocked)
-    && state.user?.role !== 'owner' && !portal();
+  const blockedSub = !!(state.subscription && sub.enabled && sub.blocked) && !portal();
   if (!blockedSub) return false;
   if (nav.timer) { clearInterval(nav.timer); nav.timer = null; }
   if (nav.cleanup) { try { nav.cleanup(); } catch { /* ignore */ } nav.cleanup = null; }
   stopLive();
-  app.innerHTML = `<div class="center"><div class="card card-pad sub-wall" style="max-width:470px;text-align:center">
-    <div style="font-size:2.2rem">📅</div>
-    <h2 style="margin:8px 0">Abonnement expiré</h2>
-    <p class="soft small">L’abonnement GestiStock de « ${esc(state.settings.businessName || 'votre commerce')} » n’est plus actif
-      (${esc(sub.statusLabel || 'abonnement expiré')}). Les ventes et les données sont conservées : elles reviennent
-      dès que le propriétaire renouvelle l’abonnement.</p>
-    <p class="small muted" style="margin-top:8px">${state.user ? `Connecté(e) en tant que ${esc(state.user.name)} —` : ''} demandez au propriétaire de régler l’abonnement depuis son écran « Abonnement ».</p>
-    <div class="row" style="justify-content:center;gap:8px;margin-top:14px;flex-wrap:wrap">
-      <button class="btn" id="sub-wall-check">${icon('refresh')} Vérifier à nouveau</button>
-      <button class="btn btn-ghost" id="sub-wall-logout">${icon('logout')} Se déconnecter</button>
+  const isOwner = state.user?.role === 'owner';
+  const business = sub.businessName || state.settings.businessName || 'votre commerce';
+  const moneyIn = (amount, cur) => `${Math.round(Number(amount) || 0).toLocaleString('fr-FR')} ${cur || sub.currency || state.settings.currency || 'FCFA'}`;
+  const label = sub.statusLabel || (sub.status === 'expired' ? 'Abonnement requis' : 'Abonnement à régler');
+  app.innerHTML = `<div class="paywall" id="sub-wall">
+    <div class="paywall-card">
+      <div class="paywall-brand">
+        <div class="brand-logo">📦</div>
+        <div><div class="brand-name">GestiStock</div><div class="small muted">${esc(business)}</div></div>
+      </div>
+      <span class="pill pill-danger" id="sub-wall-pill">⛔ ${esc(label)}</span>
+      <h1 id="sub-wall-title">${isOwner ? 'Activez votre abonnement pour ouvrir l’application' : 'Abonnement à régler'}</h1>
+      <p class="soft small" id="sub-wall-lead">${isOwner
+    ? 'Les menus de GestiStock s’ouvrent dès que l’abonnement est payé. Choisissez l’offre mensuelle ou annuelle ci-dessous : le paiement se fait sur une page sécurisée.'
+    : `L’abonnement GestiStock de « ${esc(business)} » n’est pas réglé : les menus sont fermés. Seul le propriétaire peut payer l’abonnement. Vos ventes et données restent enregistrées.`}</p>
+      <div id="sub-wall-body"><div class="center"><div class="spinner"></div></div></div>
+      <p class="small muted" id="sub-wall-status" aria-live="polite" style="margin-top:10px"></p>
+      <div class="paywall-actions">
+        <button class="btn" id="sub-wall-check">${icon('refresh')} ${isOwner ? 'Vérifier le paiement' : 'Vérifier à nouveau'}</button>
+        <button class="btn btn-ghost" id="sub-wall-logout">${icon('logout')} Se déconnecter</button>
+      </div>
     </div>
-    <p class="small muted" id="sub-wall-status" style="margin-top:8px"></p>
-  </div></div>`;
+  </div>`;
+  let pendingToken = '';
+  let busy = false;
+  const say = (msg) => { const el = app.querySelector('#sub-wall-status'); if (el) el.textContent = msg || ''; };
   const logout = async () => {
     try { await api.post('/api/auth/logout'); } catch { /* session déjà fermée */ }
     setToken('');
     state.user = null;
     state.subscription = null;
+    if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
     const ev = new CustomEvent('gestistock:logout', { cancelable: true });
     if (!window.dispatchEvent(ev)) location.reload();
   };
-  const check = async () => {
-    const status = app.querySelector('#sub-wall-status');
-    try {
-      const me = await api.get('/api/auth/me');
-      state.subscription = me.subscription || null;
-      if (!state.subscription?.blocked) { location.reload(); return; }
-      if (status) status.textContent = `Toujours bloqué (${state.subscription.statusLabel || state.subscription.status}).`;
-    } catch (err) {
-      if (status) status.textContent = err.message;
+
+  function renderBody(data) {
+    const body = app.querySelector('#sub-wall-body');
+    if (!body) return;
+    if (!isOwner) {
+      body.innerHTML = `<div class="insight danger" style="text-align:left"><span class="ii">🔒</span><div>
+        <strong>${esc(data?.statusLabel || label)}</strong>
+        <div class="small" style="margin-top:4px">Connecté(e) en tant que ${esc(state.user?.name || '')}. Dès que le propriétaire règle l’abonnement, l’application se rouvre automatiquement.</div>
+      </div></div>`;
+      return;
     }
-  };
+    const plans = data?.plans || [];
+    const provider = data?.provider || {};
+    body.innerHTML = `
+      <div class="plans-grid">
+        ${plans.map((p) => `<div class="plan-card ${p.id === 'annual' ? 'featured' : ''}" data-plan="${esc(p.id)}">
+          <div class="plan-head">
+            <div><div class="plan-name">${esc(p.name)}</div><div class="small muted">${esc(p.description)}</div></div>
+            ${p.savingsPercent > 0 ? `<span class="pill pill-success">-${Number(p.savingsPercent).toLocaleString('fr-FR')} %</span>` : ''}
+          </div>
+          <div class="plan-price">${moneyIn(p.price, p.currency)}<span class="plan-period"> / ${esc(p.periodLabel)}</span></div>
+          <div class="small muted">${Number(p.days).toLocaleString('fr-FR')} jours d’accès${p.id === 'annual' ? ` · ${moneyIn(p.perMonth, p.currency)} par mois` : ''}</div>
+          <ul class="plan-features">${(p.features || []).slice(0, 4).map((f) => `<li>${icon('check')} ${esc(f)}</li>`).join('')}</ul>
+          <button class="btn ${p.id === 'annual' ? 'btn-primary' : ''} btn-block" data-buy="${esc(p.id)}" ${busy ? 'disabled' : ''}>Payer ${moneyIn(p.price, p.currency)}</button>
+        </div>`).join('')}
+      </div>
+      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'Démonstration')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
+    body.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => buy(b.dataset.buy)));
+  }
+
+  async function loadPlans() {
+    try {
+      const data = await api.get('/api/subscription');
+      renderBody(data);
+    } catch (err) { say(err.message); }
+  }
+
+  async function buy(planId) {
+    if (busy) return;
+    busy = true;
+    app.querySelectorAll('[data-buy]').forEach((b) => { b.disabled = true; });
+    say('Création du paiement…');
+    try {
+      const res = await api.post('/api/subscription/checkout', { planId });
+      const order = res.order || {};
+      pendingToken = String(res.publicUrl || '').split('/').pop() || order.id || '';
+      const target = res.checkoutUrl || res.publicUrl || '';
+      if (target) window.open(target, '_blank', 'noopener');
+      say(order.provider === 'demo'
+        ? 'Finalisez le paiement de démonstration sur la page ouverte, puis cliquez sur « Vérifier le paiement ».'
+        : 'Terminez le paiement sur la page sécurisée ouverte, puis cliquez sur « Vérifier le paiement ».');
+    } catch (err) { say(err.message); }
+    finally {
+      busy = false;
+      app.querySelectorAll('[data-buy]').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  async function check() {
+    try {
+      let stillBlocked = true;
+      if (pendingToken && isOwner) {
+        const res = await api.get(`/api/subscription/return/${encodeURIComponent(pendingToken)}`);
+        if (res.subscription) state.subscription = res.subscription;
+        if (res.order && res.order.status !== 'paid') {
+          const labels = { pending: 'en attente de paiement', failed: 'paiement refusé', expired: 'demande expirée' };
+          say(`Paiement ${labels[res.order.status] || res.order.status}.`);
+        }
+        stillBlocked = !!res.subscription?.blocked;
+      } else {
+        const me = await api.get('/api/auth/me');
+        state.subscription = me.subscription || state.subscription;
+        stillBlocked = !!state.subscription?.blocked;
+      }
+      if (!stillBlocked) {
+        say('Paiement confirmé : ouverture de l’application…');
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+        return;
+      }
+      say(`Toujours bloqué (${state.subscription?.statusLabel || state.subscription?.status || ''}).`);
+    } catch (err) { say(err.message); }
+  }
+
   app.querySelector('#sub-wall-logout')?.addEventListener('click', logout);
   app.querySelector('#sub-wall-check')?.addEventListener('click', check);
   if (nav.wallTimer) clearInterval(nav.wallTimer);
-  nav.wallTimer = setInterval(check, 15000);
+  nav.wallTimer = setInterval(async () => {
+    if (!app.querySelector('#sub-wall') || busy) return;
+    try {
+      const me = await api.get('/api/auth/me');
+      const next = me.subscription || null;
+      if (next && !next.blocked) {
+        state.subscription = next;
+        if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
+        renderShell({ reset: true });
+      }
+    } catch { /* silencieux */ }
+  }, 15000);
+  loadPlans();
   return true;
 }
 
@@ -638,7 +749,7 @@ function applyTheme(theme) {
 /* ------------------------------------------------------------------ */
 export function navigate(key, params = {}) {
   if (!state.user || !acceptsPortal(state.user)) return renderShell();
-  if (state.subscription?.enabled && state.subscription.blocked && state.user.role !== 'owner' && !portal()) {
+  if (state.subscription?.enabled && state.subscription.blocked && !portal()) {
     renderShell();
     return;
   }

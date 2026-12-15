@@ -10,7 +10,7 @@ const STATUS = {
   trial: { label: 'Essai gratuit', tone: 'pill-info', ico: '🎁' },
   active: { label: 'Abonnement actif', tone: 'pill-success', ico: '✅' },
   grace: { label: 'Paiement en retard', tone: 'pill-warning', ico: '⏳' },
-  expired: { label: 'Abonnement expiré', tone: 'pill-danger', ico: '⛔' },
+  expired: { label: 'Abonnement requis', tone: 'pill-danger', ico: '⛔' },
   cancelled: { label: 'Abonnement résilié', tone: 'pill-danger', ico: '⛔' },
 };
 
@@ -52,7 +52,9 @@ export async function renderSubscription(root, ctx) {
   }
 
   function statusOf() {
-    return STATUS[data?.status] || STATUS.free;
+    const base = STATUS[data?.status] || STATUS.free;
+    const label = data?.statusLabel || base.label;
+    return { ...base, label };
   }
 
   function summaryHtml() {
@@ -77,9 +79,9 @@ export async function renderSubscription(root, ctx) {
     } else if (grace) {
       lines.push(`L’abonnement a expiré le ${fmtDate(s.paidUntil, false)}. <strong>Délai de grâce : ${num(s.daysLeft)} jour(s)</strong> (jusqu’au ${fmtDate(s.graceEndsAt, false)}). Sans renouvellement, l’application sera bloquée.`);
     } else if (s.status === 'expired') {
-      lines.push(s.paidUntil
-        ? `L’abonnement a expiré le ${fmtDate(s.paidUntil, false)} : l’application est bloquée pour tous les comptes.`
-        : `L’essai gratuit s’est terminé le ${fmtDate(s.trialEndsAt, false)} : l’application est bloquée pour tous les comptes.`);
+      if (s.paidUntil) lines.push(`L’abonnement a expiré le ${fmtDate(s.paidUntil, false)} : l’application est bloquée pour tous les comptes (propriétaire compris).`);
+      else if (Number(s.trialDays || 0) > 0) lines.push(`L’essai gratuit s’est terminé le ${fmtDate(s.trialEndsAt, false)} : l’application est bloquée pour tous les comptes (propriétaire compris).`);
+      else lines.push('L’abonnement n’a pas encore été réglé : les menus de l’application sont fermés jusqu’au paiement.');
     } else if (s.status === 'cancelled') {
       lines.push(`L’abonnement est résilié depuis le ${fmtDate(s.cancelledAt || s.paidUntil, false)} : l’application est bloquée.`);
     }
@@ -91,14 +93,14 @@ export async function renderSubscription(root, ctx) {
     return `<div class="insight ${tone}"><span class="ii">${st.ico}</span><div>
       <strong>${esc(st.label)}</strong>${s.planName && s.status === 'active' ? ` · ${esc(s.planName)}` : ''}
       <div class="small" style="margin-top:4px">${lines.join('<br/>')}</div>
-      ${s.blocked ? (isOwner ? '<div style="margin-top:10px"><button class="btn btn-primary btn-sm" id="sub-go-pay">Renouveler l’abonnement</button></div>'
-        : '<div class="small" style="margin-top:6px">Seul le propriétaire peut renouveler l’abonnement.</div>') : ''}
+      ${s.blocked ? (isOwner ? `<div style="margin-top:10px"><button class="btn btn-primary btn-sm" id="sub-go-pay">${s.paidUntil ? 'Renouveler l’abonnement' : 'Payer l’abonnement'}</button></div>`
+        : '<div class="small" style="margin-top:6px">Seul le propriétaire peut régler l’abonnement.</div>') : ''}
     </div></div>`;
   }
 
   function planHtml(plan, featured) {
     const s = data || {};
-    const disabled = busy || !isOwner || !s.enabled;
+    const disabled = busy || !isOwner || !s.enabled || (s.provider && s.provider.ready === false);
     const current = s.status === 'active' && s.planId === plan.id;
     const price = moneyIn(plan.price, plan.currency);
     return `<div class="plan-card ${featured ? 'featured' : ''} ${current ? 'current' : ''}" data-plan="${esc(plan.id)}">
@@ -150,13 +152,24 @@ export async function renderSubscription(root, ctx) {
   function settingsHtml() {
     if (!isOwner) return '';
     const s = data?.settings || {};
+    if (data?.editable === false) {
+      return `<div class="card" id="sub-settings-card">
+        <div class="card-head"><h3>${icon('settings')} Réglages de l’abonnement</h3>
+          <div class="spacer"></div><span class="pill">Éditeur</span></div>
+        <div class="card-pad"><div class="insight info"><span class="ii">🔒</span><div>
+          L’abonnement GestiStock est géré par l’éditeur : les offres, prix, essai et délai de grâce sont définis par l’éditeur
+          (<code>GESTISTOCK_BILLING_*</code>) et ne peuvent pas être modifiés depuis cette boutique.
+          ${esc(data?.seller || 'GestiStock')} encaisse directement les paiements d’abonnement.
+        </div></div></div>
+      </div>`;
+    }
     return `<div class="card" id="sub-settings-card">
       <div class="card-head"><h3>${icon('settings')} Réglages de l’abonnement</h3>
         <div class="spacer"></div><span class="pill">Propriétaire</span></div>
       <div class="card-pad">
         <div class="switch-row">
           <div><div class="lbl">Activer l’abonnement</div>
-            <div class="desc">Désactivé : application gratuite, sans échéance. Activé : essai gratuit puis offre mensuelle ou annuelle à régler.</div></div>
+            <div class="desc">Activé : l’abonnement doit être réglé avant d’ouvrir les menus (propriétaire compris). Désactivé : application gratuite, sans échéance — réservé au mode local, l’éditeur peut l’imposer.</div></div>
           <label class="switch"><input type="checkbox" data-key="subscriptionEnabled" ${s.subscriptionEnabled ? 'checked' : ''} /><span class="track"></span></label>
         </div>
         <div class="form-grid" style="margin-top:12px">
@@ -165,8 +178,8 @@ export async function renderSubscription(root, ctx) {
           <div class="field"><label>Prix de l’offre annuelle (${esc(data?.currency || state.settings.currency || 'FCFA')})</label>
             <input class="input" id="sub-price-annual" inputmode="numeric" value="${num(s.subscriptionAnnualPrice ?? 50000).replace(/\s/g, '')}" /></div>
           <div class="field"><label>Essai gratuit (jours)</label>
-            <input class="input" id="sub-trial-days" inputmode="numeric" value="${Number(s.subscriptionTrialDays ?? 14)}" />
-            <span class="help">0 = pas d’essai : l’offre est demandée dès l’activation.</span></div>
+            <input class="input" id="sub-trial-days" inputmode="numeric" value="${Number(s.subscriptionTrialDays ?? 0)}" />
+            <span class="help">0 = pas d’essai gratuit : l’abonnement est à payer dès l’installation.</span></div>
           <div class="field"><label>Délai de grâce après l’échéance (jours)</label>
             <input class="input" id="sub-grace-days" inputmode="numeric" value="${Number(s.subscriptionGraceDays ?? 3)}" />
             <span class="help">Période pendant laquelle l’application reste ouverte après l’échéance, avant le blocage.</span></div>
@@ -175,8 +188,7 @@ export async function renderSubscription(root, ctx) {
             <span class="help">Des rappels sont aussi envoyés à 3 jours et 1 jour de l’échéance.</span></div>
         </div>
         <div class="insight info" style="margin-top:12px"><span class="ii">💳</span><div>
-          Encaissement par le prestataire de paiement en ligne configuré :
-          <strong>${esc(data?.provider?.label || data?.provider?.provider || '—')}</strong>${data?.provider?.ready ? '' : ' — clés manquantes dans Paramètres → Paiements en ligne'}.
+          Encaissement des abonnements par <strong>${esc(data?.provider?.label || data?.provider?.provider || '—')}</strong>${data?.provider?.ready ? '' : ' — aucune clé éditeur (<code>GESTISTOCK_BILLING_*</code>) : page de paiement de démonstration'}.
           Le renouvellement est manuel : une demande crée un lien de paiement sécurisé (ou la page de démonstration) et l’abonnement se prolonge dès la confirmation.
         </div></div>
         <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
@@ -200,7 +212,7 @@ export async function renderSubscription(root, ctx) {
               <div class="small muted">Abonnement GestiStock</div>
               <div style="font-size:1.15rem;font-weight:750">${esc(st.label)}${s.enabled && s.planName && s.status === 'active' ? ` · ${esc(s.planName)}` : ''}</div>
               <div class="small muted">${s.enabled
-    ? (s.status === 'trial' ? `Essai jusqu’au ${fmtDate(s.trialEndsAt, false)}` : s.status === 'active' ? `Actif jusqu’au ${fmtDate(s.paidUntil, false)}` : s.status === 'grace' ? `Grâce jusqu’au ${fmtDate(s.graceEndsAt, false)}` : 'Accès bloqué : renouvellement requis')
+    ? (s.status === 'trial' ? `Essai jusqu’au ${fmtDate(s.trialEndsAt, false)}` : s.status === 'active' ? `Actif jusqu’au ${fmtDate(s.paidUntil, false)}` : s.status === 'grace' ? `Grâce jusqu’au ${fmtDate(s.graceEndsAt, false)}` : 'Accès bloqué : paiement de l’abonnement requis')
     : 'Abonnement désactivé : application gratuite'}</div>
             </div>
             <span class="pill ${st.tone}" style="align-self:center">${st.ico} ${esc(st.label)}</span>
@@ -295,9 +307,12 @@ export async function renderSubscription(root, ctx) {
         const order = res.order || {};
         const url = res.publicUrl ? `${location.origin}${res.publicUrl}` : (res.checkoutUrl || '');
         const provider = order.provider || data?.provider?.provider || '';
-        if (provider === 'demo') {
+        if (provider === 'demo' && res.publicUrl) {
           window.open(res.publicUrl, '_blank', 'noopener');
           toast('Page de paiement de démonstration ouverte : validez le paiement pour activer l’abonnement', { type: 'info', duration: 6500 });
+          showLink(order, res.publicUrl);
+        } else if (provider === 'demo') {
+          toast('Démonstration : cliquez sur « Vérifier » dans la liste des paiements pour simuler la confirmation.', { type: 'info', duration: 6500 });
           showLink(order, res.publicUrl);
         } else {
           showLink(order, res.publicUrl, res.checkoutUrl);

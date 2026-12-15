@@ -3,7 +3,7 @@ import { hashPin } from './auth.js';
 import { notify } from './events.js';
 import { AUDIT_LABELS } from './audit.js';
 import { chainAudit } from './firewall.js';
-import { ensureSubscription, activateSubscription } from './billing.js';
+import { ensureSubscription, activateSubscription, paywallEnabled } from './billing.js';
 
 /* ------------------------------------------------------------------ */
 /*  Générateur de démonstration                                        */
@@ -441,8 +441,9 @@ export function seedDemo({ blank = false } = {}) {
   };
   Object.assign(db, next);
   chainAudit();   // scelle le journal de démonstration (chaîne d'empreintes)
-  /* Abonnement de démonstration : instance abonnée (offre annuelle) */
-  if (db.settings.subscriptionEnabled) {
+  /* Abonnement de démonstration : instance abonnée (offre annuelle), donc
+     l’application de démo s’ouvre directement sur les menus. */
+  if (paywallEnabled(db.settings)) {
     db.subscription = null;
     ensureSubscription(db);
     activateSubscription({

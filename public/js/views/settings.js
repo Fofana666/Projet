@@ -1316,6 +1316,7 @@ function describeSubscription(sub) {
   if (!sub || !sub.enabled) {
     return { tone: 'pill-info', label: 'gratuit', text: 'L’abonnement est désactivé : toutes les fonctions sont utilisées gratuitement, sans échéance.' };
   }
+  const required = sub.status === 'expired' && !sub.paidUntil && !(Number(sub.trialDays || 0) > 0);
   const date = (iso) => {
     const ms = Date.parse(iso || '');
     return Number.isFinite(ms) && ms ? new Date(ms).toLocaleDateString('fr-FR') : '—';
@@ -1333,6 +1334,7 @@ function describeSubscription(sub) {
     return { tone: 'pill-warning', label: 'paiement en retard', text: `L’abonnement a expiré le ${date(sub.paidUntil)} : délai de grâce jusqu’au ${date(sub.graceEndsAt)} avant le blocage de l’application.` };
   }
   if (sub.status === 'expired') {
+    if (required) return { tone: 'pill-danger', label: 'à payer', text: 'L’abonnement n’a pas encore été réglé : les menus de l’application restent fermés jusqu’au paiement.' };
     return { tone: 'pill-danger', label: 'expiré', text: `L’abonnement a expiré${sub.paidUntil ? ` le ${date(sub.paidUntil)}` : sub.trialEndsAt ? ` le ${date(sub.trialEndsAt)}` : ''} : l’application est bloquée jusqu’au renouvellement.` };
   }
   if (sub.status === 'cancelled') {

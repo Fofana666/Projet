@@ -131,6 +131,20 @@ export function registerOrderPurpose(purpose, handlers = {}) {
 const purposeOf = (order) => orderPurposes.get(String(order?.purpose || '')) || null;
 const isSaleOrder = (order) => !order?.purpose;
 
+/* Clés et réglages à utiliser pour une commande : un module (abonnement)
+   peut fournir ses propres identifiants d’encaissement (ceux de l’éditeur)
+   à la place de ceux du commerçant. */
+export function credentialsFor(order, settings = getDb().settings) {
+  const purpose = purposeOf(order);
+  if (purpose?.credentials) {
+    try { return purpose.credentials(settings) || settings; } catch { return settings; }
+  }
+  return settings;
+}
+const purposeCredentials = (purpose, settings) => {
+  try { return orderPurposes.get(String(purpose || ''))?.credentials?.(settings) || settings; } catch { return settings; };
+};
+
 function orderOut(o, d = getDb()) {
   return {
     ...o,
@@ -629,7 +643,7 @@ export async function processEvent(provider, rawPayload, { event = null, rawBody
   }
   if (parsed.type === 'refresh' && order) {
     try {
-      const status = await verifySession(order, d.settings, fetchImpl);
+      const status = await verifySession(order, credentialsFor(order, d.settings), fetchImpl);
       if (status === 'paid') { markPaid(order, { providerRef: order.providerId, actorName: providerLabel(provider) }); record.outcome = 'paid'; }
       else if (status === 'expired') { markExpired(order, providerLabel(provider)); record.outcome = 'expired'; }
       else if (status === 'failed') { markFailed(order, 'Paiement refusé ou annulé', providerLabel(provider)); record.outcome = 'failed'; }
@@ -662,13 +676,19 @@ export function paymentWebhookRoute(req, res) {
   let payload = {};
   try { payload = rawBody ? JSON.parse(rawBody) : {}; } catch { payload = {}; }
   const respond = (status, body) => { if (!res.headersSent) res.status(status).json(body); };
+  /* Un abonnement peut être encaissé avec les clés de l’éditeur
+     (GESTISTOCK_BILLING_*) : sa signature est vérifiée avec ce secret-là
+     en plus de celui du commerçant (ventes en ligne). */
+  const editor = purposeCredentials('subscription', settings) || settings;
   if (provider === 'stripe') {
     const sig = req.get('stripe-signature');
-    if (settings.stripeWebhookSecret && !verifyStripeSignature(rawBody, sig, settings.stripeWebhookSecret)) return respond(400, { error: 'Signature Stripe invalide' });
-    if (!settings.stripeWebhookSecret && settings.stripeSecretKey) return respond(400, { error: 'Secret de webhook Stripe non configuré' });
+    const secrets = [...new Set([settings.stripeWebhookSecret, editor.stripeWebhookSecret].filter(Boolean))];
+    if (secrets.length && !secrets.some((secret) => verifyStripeSignature(rawBody, sig, secret))) return respond(400, { error: 'Signature Stripe invalide' });
+    if (!secrets.length && (settings.stripeSecretKey || editor.stripeSecretKey)) return respond(400, { error: 'Secret de webhook Stripe non configuré' });
   } else if (provider === 'paystack') {
     const sig = req.get('x-paystack-signature');
-    if (settings.paystackSecretKey && !verifyPaystackSignature(rawBody, sig, settings.paystackSecretKey)) return respond(401, { error: 'Signature Paystack invalide' });
+    const secrets = [...new Set([settings.paystackSecretKey, editor.paystackSecretKey].filter(Boolean))];
+    if (secrets.length && !secrets.some((secret) => verifyPaystackSignature(rawBody, sig, secret))) return respond(401, { error: 'Signature Paystack invalide' });
   } else if (provider === 'mollie') {
     if (!payload?.id) return respond(400, { error: 'Identifiant de paiement manquant' });
   } else {
@@ -961,7 +981,7 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
     if (!canSee(req, order)) raise(403, 'Accès refusé');
     if (order.status === 'pending' || order.status === 'paid') {
       try {
-        const status = await verifySession(order, getDb().settings);
+        const status = await verifySession(order, credentialsFor(order, getDb().settings));
         if (status === 'paid' && order.status === 'pending') markPaid(order, { providerRef: order.providerId, actorName: req.user.name });
         else if (status === 'expired' && order.status === 'pending') { markExpired(order, req.user.name); save({ immediate: true }); }
         else if (status === 'failed' && order.status === 'pending') { markFailed(order, 'Paiement refusé', req.user.name); save({ immediate: true }); }
@@ -995,21 +1015,22 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
       await ownerAuthorization(req, { action: 'sale_cancel', pin: req.body?.ownerPin });
     }
     const d = getDb();
+    const creds = credentialsFor(order, d.settings);
     let providerRefund = 'non demandé (démonstration ou manuel)';
-    if (order.provider === 'stripe' && d.settings.stripeSecretKey && order.providerId) {
+    if (order.provider === 'stripe' && creds.stripeSecretKey && order.providerId) {
       try {
         const r = await fetch('https://api.stripe.com/v1/refunds', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${d.settings.stripeSecretKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
+          headers: { Authorization: `Bearer ${creds.stripeSecretKey}`, 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ payment_intent: order.providerId }).toString(),
         });
         providerRefund = r.ok ? 'demandé à Stripe' : 'refusé par Stripe';
       } catch { providerRefund = 'Stripe injoignable'; }
-    } else if (order.provider === 'paystack' && d.settings.paystackSecretKey) {
+    } else if (order.provider === 'paystack' && creds.paystackSecretKey) {
       try {
         const r = await fetch('https://api.paystack.co/refund', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${d.settings.paystackSecretKey}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${creds.paystackSecretKey}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ transaction: order.providerRef, amount: minorUnits(order.providerAmount, order.providerCurrency) }),
         });
         providerRefund = r.ok ? 'demandé à Paystack' : 'refusé par Paystack';
@@ -1036,7 +1057,7 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
     if (!order) raise(404, 'Commande introuvable');
     if (order.status === 'pending' && order.provider !== 'demo' && req.query.check !== '0') {
       try {
-        const status = await verifySession(order, getDb().settings);
+        const status = await verifySession(order, credentialsFor(order, getDb().settings));
         if (status === 'paid') markPaid(order, { providerRef: order.providerId, actorName: providerLabel(order.provider) });
         else if (status === 'expired') { markExpired(order, providerLabel(order.provider)); save(); }
       } catch { /* on répond avec l’état connu */ }

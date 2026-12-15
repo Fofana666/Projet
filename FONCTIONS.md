@@ -234,22 +234,30 @@ ponctuelle (avec le code du propriétaire).*
   vente + comptabilité créées au paiement, **remboursement** et **rapprochement quotidien**.
 - Détail complet : [PAIEMENTS.md](PAIEMENTS.md).
 
-## 13 bis. 📅 Abonnement mensuel et annuel (nouveau)
+## 13 bis. 📅 Abonnement mensuel et annuel (paiement avant l’accès)
 
-**Menu → Alertes & réglages → Abonnement**
+**Écran de paiement plein écran → puis Menu → Alertes & réglages → Abonnement**
 
+- **L’abonnement est un prérequis d’accès** : le propriétaire (pressing, boutique, commerce)
+  paie d’abord, puis accède aux menus. Tant que l’abonnement n’est pas réglé, l’application
+  n’affiche qu’un écran de paiement — **pour tous les rôles, propriétaire compris** — et
+  l’API répond **402** sur les routes métier.
 - Deux offres : **mensuelle** (30 jours) et **annuelle** (365 jours, remise affichée),
-  prix réglables en devise locale ; les deux donnent accès à **toutes** les fonctions de
-  l’application, pour toutes les boutiques et tous les comptes.
-- **Essai gratuit** (14 jours par défaut) puis période payée, **délai de grâce** (3 jours)
-  après l’échéance, puis **blocage** clair (écran dédié pour les employés, code HTTP 402
-  pour l’API) — le propriétaire garde les réglages et l’écran Abonnement pour régulariser.
-- Encaissement par le **prestataire de paiement en ligne** existant (Stripe, Mollie,
-  Paystack ou page de démonstration `/p/<jeton>`), avec lien à copier, vérification,
-  annulation et **export CSV** des paiements (`ABO-AAAA-NNNN`).
+  prix en devise locale ; les deux donnent accès à **toutes** les fonctions de l’application,
+  pour toutes les boutiques et tous les comptes. **Pas d’essai gratuit par défaut**
+  (`subscriptionTrialDays: 0`), **délai de grâce** (3 jours) après l’échéance.
+- Encaissement **au nom de l’éditeur** : variables `GESTISTOCK_BILLING_*` (prix, clés
+  Stripe/Mollie/Paystack de l’éditeur, mode imposé `GESTISTOCK_BILLING=1`) ; les clés du
+  commerçant ne servent **jamais** à encaisser l’abonnement. Sans clé éditeur, page de
+  paiement de démonstration `/p/<jeton>`.
+- **Écran de péage** : cartes Mensuel / Annuel, bouton « Payer » (lien du prestataire ou
+  page `/p/<jeton>`), « Vérifier le paiement », « Se déconnecter » ; réouverture automatique
+  dès que le paiement est confirmé. Les employés voient un message sans les offres.
 - **Rappels automatiques** avant l’échéance (J-7, J-3, J-1), pendant la grâce et à
-  l’expiration ; paiements **cumulables** (une prolongation s’ajoute à l’échéance en cours).
-- Désactivable par le propriétaire : sans abonnement, l’application reste gratuite.
+  l’expiration ; paiements **cumulables** et **remboursement = suspension** immédiate.
+- En mode local (sans `GESTISTOCK_BILLING=1`), le propriétaire peut désactiver
+  l’abonnement (`GESTISTOCK_BILLING=off` pour une instance gratuite), mais **jamais tant
+  que l’abonnement est dû**.
 - Détail complet : [ABONNEMENT.md](ABONNEMENT.md).
 
 ## 14. 🏷️ Variantes, lots, retours, couverture et réassort (nouveau — priorité 3)

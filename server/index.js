@@ -50,7 +50,7 @@ import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals }
 import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile } from './payments.js';
 import {
   mountBilling, subscriptionSummary, runSubscriptionCheck, startOrResumeSubscription,
-  isSubscriptionOwnerPath, subscriptionGate,
+  subscriptionGate, isSubscriptionBlocked, isSubscriptionExempt, paywallEnabled, billingEnv,
 } from './billing.js';
 import { mountReplenish } from './replenish.js';
 import { mountCatalog, variantStockMove, createLot, consumeLots, checkExpiringLots, inventoryKpis } from './catalog.js';
@@ -508,8 +508,10 @@ app.post('/api/setup', wrap(async (req, res) => {
   owner.activeStoreId = db.stores[0].id;
   db.meta.currentStoreId = db.stores[0].id;
   db.meta.schema = 2;
-  /* Abonnement : l’essai gratuit démarre à la création de la boutique */
-  if (db.settings.subscriptionEnabled) {
+  /* Abonnement : l’application est un péage — sans essai gratuit
+     (subscriptionTrialDays = 0), la boutique créée doit régler l’abonnement
+     avant d’ouvrir les menus. Si un essai est configuré, il démarre ici. */
+  if (paywallEnabled(db.settings)) {
     db.subscription = null;
     startOrResumeSubscription(db);
   }
@@ -1143,16 +1145,13 @@ app.get('/api/events', (req, res) => {
   if (!sid || !sessionValid(sid, user)) {
     return res.status(401).json({ error: 'Session expirée, reconnectez-vous' });
   }
-  const gateBlocked = (() => {
-    const db = getDb();
-    if (!db.settings.subscriptionEnabled) return null;
-    const summary = subscriptionSummary(db);
-    return summary.blocked && !isSubscriptionOwnerPath(req.method, req.path, user) ? summary : null;
-  })();
-  if (gateBlocked) {
+  /* Le flux direct est un service métier : il est fermé comme le reste
+     quand l’abonnement est requis ou expiré (propriétaire compris). Le
+     support (developer) a déjà été écarté ci-dessus. */
+  if (!isSubscriptionExempt('GET', '/api/events') && isSubscriptionBlocked(getDb())) {
     return res.status(402).json({
-      error: 'Abonnement expiré : renouvelez l’abonnement pour retrouver le direct.',
-      code: 'SUBSCRIPTION_EXPIRED', subscription: gateBlocked,
+      error: 'Abonnement requis : réglez l’abonnement pour retrouver le direct.',
+      code: 'SUBSCRIPTION_REQUIRED', subscription: subscriptionSummary(getDb()),
     });
   }
   res.writeHead(200, {
@@ -3168,6 +3167,17 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   const db = getDb();
   const allowed = Object.keys(defaultSettings());
   const hadSubscription = !!db.settings.subscriptionEnabled;
+  /* Abonnement imposé par l’éditeur (GESTISTOCK_BILLING=1) : ni le
+     propriétaire ni personne ne peut le désactiver, changer les prix,
+     l’essai ou la grâce — ces réglages viennent de l’environnement. */
+  /* Tant que l’abonnement est bloqué, le propriétaire ne peut pas modifier
+     les réglages d’abonnement (prix, essai, activation) : il doit payer
+     d’abord — impossible de contourner le péage par l’API. */
+  const billingLocked = billingEnv().enforced || isSubscriptionBlocked(db);
+  if (billingLocked) {
+    const lockedKeys = ['subscriptionEnabled', 'subscriptionTrialDays', 'subscriptionGraceDays', 'subscriptionReminderDays', 'subscriptionMonthlyPrice', 'subscriptionAnnualPrice'];
+    for (const key of lockedKeys) delete req.body?.[key];
+  }
   const beforeSnapshot = { businessName: db.settings.businessName, currency: db.settings.currency, activity: normalizeActivity(db.settings.activity) };
   const activity = req.body?.activity === undefined ? undefined : requestedActivity(req.body.activity);
   const numeric = ['defaultAlertThreshold', 'largeSaleThreshold', 'maxDiscountPercent', 'taxRate',
@@ -3214,9 +3224,9 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
   db.settings.subscriptionGraceDays = Math.max(0, Math.min(60, Number(db.settings.subscriptionGraceDays) || 0));
   db.settings.subscriptionReminderDays = Math.max(1, Math.min(60, Number(db.settings.subscriptionReminderDays) || 7));
   /* Activation de l’abonnement (passage de désactivé à activé) : un essai
-     gratuit démarre (ou l’abonnement en cours est conservé). Modifier les
-     prix ou l’échéance ne relance jamais un essai. */
-  if (db.settings.subscriptionEnabled && !hadSubscription && req.body?.subscriptionEnabled !== undefined) {
+     gratuit démarre s’il est configuré, sinon l’abonnement est à payer.
+     Modifier les prix ou l’échéance ne relance jamais un essai. */
+  if (paywallEnabled(db.settings) && !hadSubscription && req.body?.subscriptionEnabled !== undefined) {
     startOrResumeSubscription(db);
   }
   if (activity) {
@@ -3524,7 +3534,7 @@ function paymentPage(order, db) {
   const checkout = order.checkoutUrl || '';
   const safeCheckout = /^https?:\/\//.test(checkout) ? checkout.replace(/"/g, '%22') : '';
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${esc(db.settings.businessName || 'GestiStock')} — ${esc(order.number)}</title>
+  <title>${esc(isSubscription ? 'Abonnement GestiStock' : (db.settings.businessName || 'GestiStock'))} — ${esc(order.number)}</title>
   <style>
     :root{color-scheme:light}
     body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:18px;background:#f1f5f9;color:#0f172a}
@@ -3545,8 +3555,8 @@ function paymentPage(order, db) {
     .msg.warn{background:#fef3c7;color:#92400e}
     @media print{body{background:#fff;padding:0}.card{box-shadow:none}.cta{display:none}}
   </style></head><body><div class="card">
-    <h1>${esc(db.settings.businessName || 'GestiStock')}</h1>
-    <p class="muted">${esc(db.settings.address || '')}${db.settings.phone ? ` · ${esc(db.settings.phone)}` : ''}</p>
+    <h1>${esc(isSubscription ? 'Abonnement GestiStock' : (db.settings.businessName || 'GestiStock'))}</h1>
+    <p class="muted">${isSubscription ? `${esc(order.sellerName || 'GestiStock')} · ${esc(db.settings.businessName || '')}` : `${esc(db.settings.address || '')}${db.settings.phone ? ` · ${esc(db.settings.phone)}` : ''}`}</p>
     <p style="margin:14px 0 0"><strong>${isSubscription ? 'Abonnement' : 'Commande'} ${esc(order.number)}</strong> <span class="badge">${esc(PAY_STATUS_TEXT[order.status] || order.status)}</span></p>
     ${isSubscription ? `<p class="muted" style="margin-top:2px">${esc(order.planName || order.planItemName || 'Abonnement GestiStock')}</p>` : ''}
     <table><thead><tr><th>${isSubscription ? 'Offre' : 'Article'}</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead><tbody>${rows}</tbody></table>
@@ -3559,9 +3569,9 @@ function paymentPage(order, db) {
     ${order.status === 'paid' ? (isSubscription
     ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
     : `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
-    ${order.status === 'failed' ? '<div class="msg warn">Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.</div>' : ''}
-    ${order.status === 'expired' ? '<div class="msg warn">Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.</div>' : ''}
-    ${order.status === 'refunded' ? '<div class="msg warn">Cette commande a été remboursée.</div>' : ''}
+    ${order.status === 'failed' ? `<div class="msg warn">${isSubscription ? 'Le paiement n’a pas abouti. Relancez le paiement de l’abonnement depuis l’application.' : 'Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.'}</div>` : ''}
+    ${order.status === 'expired' ? `<div class="msg warn">${isSubscription ? 'Cette demande d’abonnement a expiré. Relancez le paiement depuis l’application pour ouvrir les menus.' : 'Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.'}</div>` : ''}
+    ${order.status === 'refunded' ? `<div class="msg warn">${isSubscription ? 'Ce paiement d’abonnement a été remboursé : l’accès à l’application est suspendu.' : 'Cette commande a été remboursée.'}</div>` : ''}
     ${pending ? `<p class="muted" style="margin-top:12px">${isSubscription ? 'Lien de paiement valable jusqu’à' : 'Commande réservée jusqu’à'} ${new Date(order.expiresAt).toLocaleString('fr-FR')}.</p>` : ''}
     <p class="muted" style="margin-top:14px;text-align:center">${esc(order.provider === 'demo' ? 'Paiement de démonstration — aucun montant réel n’est débité.' : `Paiement sécurisé via ${esc({ stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack' }[order.provider] || order.provider)}.`)}</p>
   </div>

@@ -1,29 +1,35 @@
 /* ==================================================================
-   Abonnement GestiStock — offres mensuelle et annuelle
+   Abonnement GestiStock — péage d’accès mensuel / annuel
    ------------------------------------------------------------------
-   L’abonnement donne accès à toutes les fonctions de l’application
-   pour l’ensemble de l’instance (toutes les boutiques, tous les
-   comptes). Deux offres : mensuelle (30 jours) et annuelle (365 jours),
-   dont les prix se règlent dans Paramètres → Abonnement.
+   Un commerçant (pressing, boutique, commerce) qui veut utiliser
+   l’application doit régler son abonnement AVANT d’accéder aux menus.
+   Tant que l’abonnement n’est pas réglé (ou a expiré), l’application
+   est bloquée pour tout le monde — propriétaire compris : seul l’écran
+   de paiement (et la connexion) reste accessible.
+
+   Deux offres : mensuelle (30 jours) et annuelle (365 jours), dont les
+   prix et paramètres sont fixés par l’éditeur :
+     - par variables d’environnement GESTISTOCK_BILLING_* (mode éditeur :
+       GESTISTOCK_BILLING=1 force l’abonnement obligatoire, clés de
+       paiement de l’éditeur, prix, essai, grâce — le commerçant ne peut
+       ni désactiver ni modifier) ;
+     - à défaut (développement, démonstration) par les réglages
+       subscription* de l’instance.
 
    Cycle de vie (état calculé à partir des dates enregistrées) :
-     free      → abonnement désactivé : l’application reste gratuite
-     trial     → essai gratuit à l’activation (subscriptionTrialDays)
+     free      → abonnement désactivé (mode local) : application gratuite
+     trial     → essai gratuit en cours (subscriptionTrialDays > 0)
      active    → période payée en cours (paidUntil)
      grace     → période payée terminée, délai de grâce (subscriptionGraceDays)
-     expired   → essai ou période terminée sans paiement : accès bloqué
+     expired   → jamais payé, essai ou période terminée : accès bloqué
      cancelled → résilié (ou remboursé) : accès bloqué
 
    Encaissement : une demande d’abonnement est une commande de paiement
    en ligne (db.paymentOrders, purpose « subscription ») qui réutilise
-   les prestataires existants (Stripe, Mollie, Paystack ou démonstration),
+   le circuit de paiement (Stripe, Mollie, Paystack ou démonstration),
    la page publique /p/:token et les webhooks signés. Au paiement
    confirmé, la période est prolongée (les paiements s’additionnent) et
    l’accès est rouvert automatiquement.
-
-   Renouvellement : sans carte enregistrée, le renouvellement est
-   manuel ; des rappels sont envoyés avant l’échéance puis pendant le
-   délai de grâce (tâche planifiée idempotente).
    ================================================================== */
 import crypto from 'node:crypto';
 import { getDb, save, uid, nowISO } from './store.js';
@@ -52,9 +58,11 @@ export const STATUS_LABELS = {
   grace: 'Paiement en retard',
   expired: 'Abonnement expiré',
   cancelled: 'Abonnement résilié',
+  required: 'Abonnement requis',
 };
 
 const BLOCKED = new Set(['expired', 'cancelled']);
+const REQUIRED_LABEL = 'Abonnement requis';
 
 const httpError = (status, message, extra = {}) => {
   const err = new Error(message);
@@ -72,12 +80,86 @@ const moneyLabel = (amount, currency = 'FCFA') =>
   `${Math.round(Number(amount) || 0).toLocaleString('fr-FR')} ${currency}`;
 
 /* ------------------------------------------------------------------ */
+/*  Configuration de l’éditeur (variables d’environnement)             */
+/* ------------------------------------------------------------------ */
+const truthy = (v) => ['1', 'true', 'on', 'yes', 'oui', 'enforced'].includes(String(v ?? '').trim().toLowerCase());
+const falsy = (v) => ['0', 'false', 'off', 'no', 'non', 'free', 'disabled'].includes(String(v ?? '').trim().toLowerCase());
+const optNum = (v) => (v === undefined || v === null || String(v).trim() === '' ? null : Math.max(0, Number(v) || 0));
+
+/* GESTISTOCK_BILLING=1 active l’abonnement obligatoire ; les autres
+   variables fixent prix, essai, grâce, devise et clés de paiement de
+   l’éditeur (celui qui vend l’abonnement, pas le commerçant). */
+export function billingEnv(env = process.env) {
+  const provider = String(env.GESTISTOCK_BILLING_PROVIDER || '').trim().toLowerCase();
+  return {
+    /* GESTISTOCK_BILLING=1 → abonnement imposé par l’éditeur (config verrouillée)
+       GESTISTOCK_BILLING=off → application gratuite (installation locale sans péage)
+       absent → péage par défaut, réglages modifiables tant que l’abonnement est actif */
+    enforced: truthy(env.GESTISTOCK_BILLING),
+    disabled: falsy(env.GESTISTOCK_BILLING),
+    currency: String(env.GESTISTOCK_BILLING_CURRENCY || '').trim().toUpperCase(),
+    monthlyPrice: optNum(env.GESTISTOCK_BILLING_MONTHLY_PRICE),
+    annualPrice: optNum(env.GESTISTOCK_BILLING_ANNUAL_PRICE),
+    trialDays: optNum(env.GESTISTOCK_BILLING_TRIAL_DAYS),
+    graceDays: optNum(env.GESTISTOCK_BILLING_GRACE_DAYS),
+    reminderDays: optNum(env.GESTISTOCK_BILLING_REMINDER_DAYS),
+    provider,
+    country: String(env.GESTISTOCK_BILLING_COUNTRY || '').trim().toUpperCase(),
+    stripeSecretKey: String(env.GESTISTOCK_BILLING_STRIPE_SECRET_KEY || '').trim(),
+    stripeWebhookSecret: String(env.GESTISTOCK_BILLING_STRIPE_WEBHOOK_SECRET || '').trim(),
+    mollieApiKey: String(env.GESTISTOCK_BILLING_MOLLIE_API_KEY || '').trim(),
+    paystackSecretKey: String(env.GESTISTOCK_BILLING_PAYSTACK_SECRET_KEY || '').trim(),
+    seller: String(env.GESTISTOCK_BILLING_SELLER || '').trim(),
+  };
+}
+
+/* Réglages effectifs de l’abonnement : les variables de l’éditeur ont
+   priorité sur les réglages de l’instance. */
+export function billingSettings(settings = getDb().settings, env = process.env) {
+  const cfg = billingEnv(env);
+  const out = { ...settings };
+  if (cfg.currency) out.currency = cfg.currency;
+  if (cfg.monthlyPrice !== null) out.subscriptionMonthlyPrice = cfg.monthlyPrice;
+  if (cfg.annualPrice !== null) out.subscriptionAnnualPrice = cfg.annualPrice;
+  if (cfg.trialDays !== null) out.subscriptionTrialDays = cfg.trialDays;
+  if (cfg.graceDays !== null) out.subscriptionGraceDays = cfg.graceDays;
+  if (cfg.reminderDays !== null) out.subscriptionReminderDays = cfg.reminderDays;
+  const editorKeys = cfg.stripeSecretKey || cfg.mollieApiKey || cfg.paystackSecretKey || cfg.provider;
+  if (editorKeys) {
+    out.paymentProvider = cfg.provider
+      || (cfg.stripeSecretKey ? 'stripe' : cfg.mollieApiKey ? 'mollie' : cfg.paystackSecretKey ? 'paystack' : 'demo');
+    if (cfg.stripeSecretKey) out.stripeSecretKey = cfg.stripeSecretKey;
+    if (cfg.stripeWebhookSecret) out.stripeWebhookSecret = cfg.stripeWebhookSecret;
+    if (cfg.mollieApiKey) out.mollieApiKey = cfg.mollieApiKey;
+    if (cfg.paystackSecretKey) out.paystackSecretKey = cfg.paystackSecretKey;
+    if (cfg.country) out.paymentCountry = cfg.country;
+  } else {
+    /* Aucune clé éditeur : l’abonnement s’encaisse sur la page locale de
+       démonstration. Les clés du commerçant servent à SES ventes en ligne,
+       jamais à encaisser l’abonnement qu’il doit à l’éditeur. */
+    out.paymentProvider = 'demo';
+  }
+  return out;
+}
+
+/* Le péage est actif si l’éditeur l’impose (GESTISTOCK_BILLING=1) ou si
+   l’instance l’a activé (mode local, démonstration). */
+export function paywallEnabled(settings = getDb().settings, env = process.env) {
+  const cfg = billingEnv(env);
+  if (cfg.disabled) return false;
+  return cfg.enforced || !!settings.subscriptionEnabled;
+}
+
+const sellerOf = (env = process.env) => billingEnv(env).seller || 'GestiStock';
+
+/* ------------------------------------------------------------------ */
 /*  Offres (mensuelle / annuelle)                                      */
 /* ------------------------------------------------------------------ */
-export function plans(settings = getDb().settings) {
-  const currency = settings.currency || 'FCFA';
-  const monthlyPrice = Math.max(0, Math.round(Number(settings.subscriptionMonthlyPrice ?? 5000)));
-  const annualPrice = Math.max(0, Math.round(Number(settings.subscriptionAnnualPrice ?? 50000)));
+export function plans(settings = getDb().settings, env = process.env) {
+  const eff = billingSettings(settings, env);
+  const currency = eff.currency || 'FCFA';
+  const monthlyPrice = Math.max(0, Math.round(Number(eff.subscriptionMonthlyPrice ?? 5000)));
+  const annualPrice = Math.max(0, Math.round(Number(eff.subscriptionAnnualPrice ?? 50000)));
   const fullYear = monthlyPrice * 12;
   const savings = fullYear > 0 && annualPrice < fullYear
     ? Math.round((1 - annualPrice / fullYear) * 100) : 0;
@@ -99,18 +181,25 @@ export function plans(settings = getDb().settings) {
   ];
 }
 
-export function findPlan(planId, settings = getDb().settings) {
+export function findPlan(planId, settings = getDb().settings, env = process.env) {
   const wanted = String(planId || '').trim().toLowerCase();
-  return plans(settings).find((p) => p.id === wanted) || null;
+  return plans(settings, env).find((p) => p.id === wanted) || null;
 }
 
 /* ------------------------------------------------------------------ */
 /*  État de l’abonnement                                               */
 /* ------------------------------------------------------------------ */
-export function subscriptionStatus(record, settings = getDb().settings, now = Date.now()) {
-  if (!settings.subscriptionEnabled) return 'free';
-  if (!record) return 'trial';
-  const graceDays = Math.max(0, Number(settings.subscriptionGraceDays ?? 3));
+/* Calcul pur (aucune écriture) : utilisé par le contrôle d’accès.
+   Sans enregistrement : essai en cours si subscriptionTrialDays > 0,
+   sinon l’abonnement est requis (bloqué). */
+export function subscriptionStatus(record, settings = getDb().settings, now = Date.now(), env = process.env) {
+  const eff = billingSettings(settings, env);
+  if (!paywallEnabled(eff, env)) return 'free';
+  if (!record) {
+    const trialDays = Math.max(0, Number(eff.subscriptionTrialDays ?? 0) || 0);
+    return trialDays > 0 ? 'trial' : 'expired';
+  }
+  const graceDays = Math.max(0, Number(eff.subscriptionGraceDays ?? 3));
   const paidUntilMs = record.paidUntil ? (Date.parse(record.paidUntil) || 0) : 0;
   const graceEndsMs = record.graceEndsAt
     ? (Date.parse(record.graceEndsAt) || 0)
@@ -125,8 +214,13 @@ export function subscriptionStatus(record, settings = getDb().settings, now = Da
   return record.cancelAtPeriodEnd || record.cancelledAt ? 'cancelled' : 'expired';
 }
 
+export function isSubscriptionBlocked(db = getDb(), now = Date.now()) {
+  return BLOCKED.has(subscriptionStatus(db.subscription, db.settings, now));
+}
+
 function newRecord(settings, nowMs) {
-  const trialDays = Math.max(0, Math.min(90, Number(settings.subscriptionTrialDays ?? 14) || 0));
+  const eff = billingSettings(settings);
+  const trialDays = Math.max(0, Math.min(90, Number(eff.subscriptionTrialDays ?? 0) || 0));
   const at = new Date(nowMs).toISOString();
   return {
     id: uid('sub_'),
@@ -155,9 +249,9 @@ function newRecord(settings, nowMs) {
   };
 }
 
-/* Crée l’enregistrement d’abonnement au premier besoin (essai gratuit). */
+/* Crée l’enregistrement d’abonnement au premier besoin (essai éventuel). */
 export function ensureSubscription(db = getDb(), nowMs = Date.now()) {
-  if (!db.settings.subscriptionEnabled) return null;
+  if (!paywallEnabled(db.settings)) return null;
   if (!db.subscription || typeof db.subscription !== 'object') {
     db.subscription = newRecord(db.settings, nowMs);
     save();
@@ -165,7 +259,7 @@ export function ensureSubscription(db = getDb(), nowMs = Date.now()) {
       action: 'subscription_trial', actor: null,
       label: db.subscription.trialDays > 0
         ? `Essai gratuit de l’abonnement démarré (${db.subscription.trialDays} jours)`
-        : 'Abonnement activé sans essai gratuit',
+        : 'Abonnement activé — paiement requis avant l’accès à l’application',
       severity: 'info',
     });
     if (db.subscription.trialDays > 0) {
@@ -180,10 +274,10 @@ export function ensureSubscription(db = getDb(), nowMs = Date.now()) {
   return db.subscription;
 }
 
-/* Appelé quand le propriétaire active l’abonnement dans les paramètres :
+/* Appelé quand le propriétaire active l’abonnement (mode local) :
    un essai repart si l’ancien abonnement était terminé, sinon l’état est conservé. */
 export function startOrResumeSubscription(db = getDb(), nowMs = Date.now()) {
-  if (!db.settings.subscriptionEnabled) return null;
+  if (!paywallEnabled(db.settings)) return null;
   const existing = db.subscription && typeof db.subscription === 'object' ? db.subscription : null;
   if (existing) {
     const status = subscriptionStatus(existing, db.settings, nowMs);
@@ -193,23 +287,30 @@ export function startOrResumeSubscription(db = getDb(), nowMs = Date.now()) {
   return ensureSubscription(db, nowMs);
 }
 
-export function subscriptionSummary(db = getDb(), now = Date.now()) {
+export function subscriptionSummary(db = getDb(), now = Date.now(), env = process.env) {
   const settings = db.settings || {};
-  const currency = settings.currency || 'FCFA';
+  const cfg = billingEnv(env);
+  const eff = billingSettings(settings, env);
+  const enabled = paywallEnabled(settings, env);
+  const currency = eff.currency || 'FCFA';
   const base = {
-    enabled: false, status: 'free', statusLabel: STATUS_LABELS.free,
+    enabled, enforced: cfg.enforced, editable: !cfg.enforced, seller: sellerOf(env),
+    businessName: settings.businessName || '',
+    status: 'free', statusLabel: STATUS_LABELS.free,
     active: true, blocked: false, grace: false, daysLeft: null,
     planId: null, planName: '', period: '', paidUntil: null, trialEndsAt: null, graceEndsAt: null,
     cancelAtPeriodEnd: false, autoRenew: true, startedAt: null,
     lastPaidAt: null, lastPaymentNumber: '', currency,
-    trialDays: Math.max(0, Number(settings.subscriptionTrialDays ?? 14) || 0),
-    graceDays: Math.max(0, Number(settings.subscriptionGraceDays ?? 3) || 0),
-    reminderDays: Math.max(1, Number(settings.subscriptionReminderDays ?? 7) || 7),
+    trialDays: Math.max(0, Number(eff.subscriptionTrialDays ?? 0) || 0),
+    graceDays: Math.max(0, Number(eff.subscriptionGraceDays ?? 3) || 0),
+    reminderDays: Math.max(1, Number(eff.subscriptionReminderDays ?? 7) || 7),
+    monthlyPrice: Math.max(0, Math.round(Number(eff.subscriptionMonthlyPrice ?? 5000))),
+    annualPrice: Math.max(0, Math.round(Number(eff.subscriptionAnnualPrice ?? 50000))),
   };
-  if (!settings.subscriptionEnabled) return base;
+  if (!enabled) return base;
   const record = ensureSubscription(db, now) || {};
-  const status = subscriptionStatus(record, settings, now);
-  const graceDays = Math.max(0, Number(settings.subscriptionGraceDays ?? 3) || 0);
+  const status = subscriptionStatus(record, settings, now, env);
+  const graceDays = base.graceDays;
   const paidUntilMs = record.paidUntil ? (Date.parse(record.paidUntil) || 0) : 0;
   const trialMs = record.trialEndsAt ? (Date.parse(record.trialEndsAt) || 0) : 0;
   const graceEndsMs = record.graceEndsAt
@@ -219,11 +320,13 @@ export function subscriptionSummary(db = getDb(), now = Date.now()) {
     : status === 'grace' ? graceEndsMs
       : status === 'active' ? paidUntilMs : 0;
   const daysLeft = endMs > now ? Math.ceil((endMs - now) / DAY) : 0;
+  const neverPaidNoTrial = status === 'expired' && !record.paidUntil
+    && !(Number(record.trialDays ?? base.trialDays) > 0);
   return {
     ...base,
     enabled: true,
     status,
-    statusLabel: STATUS_LABELS[status] || status,
+    statusLabel: neverPaidNoTrial ? REQUIRED_LABEL : (STATUS_LABELS[status] || status),
     active: !BLOCKED.has(status),
     blocked: BLOCKED.has(status),
     grace: status === 'grace',
@@ -293,23 +396,25 @@ export async function createSubscriptionOrder({
   planId, actor = null, settings = getDb().settings, baseUrl, fetchImpl = globalThis.fetch, customer = {}, storeId = '',
 } = {}) {
   const db = getDb();
-  if (!settings.subscriptionEnabled) {
+  const eff = billingSettings(settings);
+  if (!paywallEnabled(settings)) {
     throw httpError(400, 'L’abonnement n’est pas activé : activez-le dans Paramètres → Abonnement');
   }
   const plan = findPlan(planId, settings);
   if (!plan) throw httpError(400, 'Offre inconnue : choisissez l’abonnement mensuel ou annuel');
   if (!(plan.price > 0)) throw httpError(400, 'Le prix de cette offre n’est pas encore défini');
-  const provider = providerFor(settings);
-  const status = providerStatus(settings);
+  const provider = providerFor(eff);
+  const status = providerStatus(eff);
   if (!status.ready) {
-    throw httpError(400, `Prestataire ${status.label} non configuré : renseignez ses clés dans Paramètres → Paiements en ligne`);
+    throw httpError(400, `Prestataire ${status.label} non configuré : ses clés doivent être renseignées par l’éditeur de GestiStock`);
   }
-  const currency = settings.currency || 'FCFA';
+  const currency = eff.currency || 'FCFA';
   if (!isZeroDecimal(isoCurrency(currency)) && plan.price < 0.5) {
     throw httpError(400, 'Montant trop faible pour un paiement par carte');
   }
-  const expireMinutes = Math.max(5, Math.min(24 * 60, Number(settings.paymentAutoExpireMinutes || 30)));
+  const expireMinutes = Math.max(5, Math.min(24 * 60, Number(eff.paymentAutoExpireMinutes || 30)));
   const now = new Date();
+  const seller = sellerOf();
   const order = {
     id: uid('pay_'),
     purpose: 'subscription',
@@ -317,12 +422,13 @@ export async function createSubscriptionOrder({
     token: crypto.randomBytes(18).toString('base64url'),
     storeId: storeId || db.meta?.currentStoreId || db.stores?.[0]?.id || '',
     storeName: settings.businessName || '',
+    sellerName: seller,
     status: 'pending',
     provider,
     providerId: '',
     providerRef: `gs_sub_${crypto.randomBytes(10).toString('hex')}`,
     checkoutUrl: '',
-    label: `${settings.businessName || 'GestiStock'} — ${plan.label}`,
+    label: `${seller} — ${plan.label}`,
     items: [{
       productName: plan.label, plan: true, qty: 1, unitPrice: plan.price, discount: 0,
     }],
@@ -352,7 +458,7 @@ export async function createSubscriptionOrder({
     saleNumber: '',
   };
   try {
-    const session = await createSession(order, settings, baseUrl, fetchImpl);
+    const session = await createSession(order, eff, baseUrl, fetchImpl);
     order.checkoutUrl = session.checkoutUrl || '';
     order.providerId = session.providerId || '';
   } catch (err) {
@@ -416,7 +522,7 @@ export function activateSubscription(order, { actorName = 'Paiement en ligne', n
   notify({
     type: 'subscription', severity: 'success',
     title: 'Abonnement activé',
-    message: `${order.planName || record.planName || 'Abonnement'} réglé (${moneyLabel(order.total, order.currency || settings.currency)}). L’abonnement est actif jusqu’au ${dateLabel(paidUntil)}.`,
+    message: `${order.planName || record.planName || 'Abonnement'} réglé (${moneyLabel(order.total, order.currency || settings.currency)}). L’application est ouverte jusqu’au ${dateLabel(paidUntil)}.`,
     actor: actorName,
     meta: { subscription: true, orderId: order.id, paidUntil, storeId: order.storeId || db.meta?.currentStoreId || '' },
   });
@@ -458,7 +564,7 @@ export function cancelSubscriptionRenewal(actor = null) {
   const db = getDb();
   const summary = subscriptionSummary(db);
   if (!summary.enabled) throw httpError(400, 'L’abonnement n’est pas activé');
-  if (summary.blocked) throw httpError(409, 'L’abonnement est déjà terminé : souscrivez une offre pour le réactiver');
+  if (summary.blocked) throw httpError(409, 'L’abonnement est déjà terminé : souscrivez une offre pour l’activer');
   const record = db.subscription || ensureSubscription(db);
   if (record.cancelAtPeriodEnd) return subscriptionSummary(db);
   record.cancelAtPeriodEnd = true;
@@ -474,7 +580,7 @@ export function resumeSubscriptionRenewal(actor = null) {
   const db = getDb();
   const summary = subscriptionSummary(db);
   if (!summary.enabled) throw httpError(400, 'L’abonnement n’est pas activé');
-  if (summary.blocked) throw httpError(409, 'L’abonnement est terminé : souscrivez une offre pour le réactiver');
+  if (summary.blocked) throw httpError(409, 'L’abonnement est terminé : souscrivez une offre pour l’activer');
   const record = db.subscription || ensureSubscription(db);
   if (!record.cancelAtPeriodEnd && record.autoRenew !== false) return subscriptionSummary(db);
   record.cancelAtPeriodEnd = false;
@@ -491,13 +597,13 @@ export function resumeSubscriptionRenewal(actor = null) {
 /* ------------------------------------------------------------------ */
 export function runSubscriptionCheck(now = new Date()) {
   const db = getDb();
-  if (!db.settings.subscriptionEnabled) return { skipped: true, reason: 'disabled' };
+  if (!paywallEnabled(db.settings)) return { skipped: true, reason: 'disabled' };
+  if (!db.users || !db.users.length) return { skipped: true, reason: 'not_setup' };
   const nowMs = now instanceof Date ? now.getTime() : Number(now) || Date.now();
   const record = ensureSubscription(db, nowMs);
   const summary = subscriptionSummary(db, nowMs);
-  const settings = db.settings;
   const changes = [];
-  const reminderDays = Math.max(1, Math.min(60, Number(settings.subscriptionReminderDays ?? 7) || 7));
+  const reminderDays = Math.max(1, Math.min(60, Number(summary.reminderDays ?? 7) || 7));
   const endIso = summary.status === 'trial' ? record.trialEndsAt
     : (['active', 'grace'].includes(summary.status) ? record.paidUntil : '');
 
@@ -547,8 +653,8 @@ export function runSubscriptionCheck(now = new Date()) {
       record.notifiedExpiredFor = marker;
       notify({
         type: 'subscription', severity: 'danger',
-        title: summary.status === 'cancelled' ? 'Abonnement résilié' : 'Abonnement expiré',
-        message: 'L’accès à l’application est bloqué. Renouvelez l’abonnement depuis l’écran Abonnement (offres mensuelle ou annuelle) pour rouvrir l’application.',
+        title: summary.status === 'cancelled' ? 'Abonnement résilié' : (summary.statusLabel || 'Abonnement expiré'),
+        message: 'L’accès à l’application est bloqué. Réglez l’abonnement (offre mensuelle ou annuelle) depuis l’écran Abonnement pour rouvrir l’application.',
         actor: 'Système', meta: { subscription: true, status: summary.status },
       });
       audit({ action: 'subscription_expired', actor: null, label: 'Abonnement expiré — accès bloqué', severity: 'warning' });
@@ -566,7 +672,7 @@ export function runSubscriptionCheck(now = new Date()) {
 /* ------------------------------------------------------------------ */
 /* Routes toujours joignables même quand l’abonnement est bloqué :
    santé, installation, connexion, abonnement lui-même, webhooks et
-   pages de paiement publiques (pour pouvoir payer), support. */
+   pages publiques de paiement (pour pouvoir payer), support. */
 const ALWAYS_EXEMPT = [
   /^\/api\/health$/,
   /^\/api\/setup(\/status)?$/,
@@ -578,12 +684,11 @@ const ALWAYS_EXEMPT = [
   /^\/api\/support(\/|$)/,
   /^\/api\/push\/public-key$/,
 ];
-/* Routes que le propriétaire garde pour régulariser : consulter et
-   modifier les réglages (clés du prestataire, prix de l’abonnement). */
+/* Seul le propriétaire garde la lecture/écriture des réglages (clés du
+   prestataire, paramètres de l’abonnement en mode local) pour régulariser.
+   Aucun menu métier n’est accessible tant que l’abonnement est bloqué. */
 const OWNER_EXEMPT = [/^\/api\/settings$/];
 const OWNER_METHODS = new Set(['GET', 'PUT', 'PATCH']);
-/* Lectures utiles à l’écran Paramètres / Abonnement du propriétaire. */
-const OWNER_GET = [/^\/api\/stores$/, /^\/api\/users$/, /^\/api\/payments\/providers$/, /^\/api\/events$/];
 
 export function isSubscriptionExempt(method, path) {
   const clean = String(path || '').split('?')[0];
@@ -594,26 +699,26 @@ export function isSubscriptionOwnerPath(method, path, user = null) {
   if (user && user.role !== 'owner') return false;
   const verb = String(method || 'GET').toUpperCase();
   const clean = String(path || '').split('?')[0];
-  if (verb === 'GET' && OWNER_GET.some((re) => re.test(clean))) return true;
   return OWNER_METHODS.has(verb) && OWNER_EXEMPT.some((re) => re.test(clean));
 }
 
 /* Contrôle d’accès par requête (appelé par requireAuth et le flux SSE) :
-   quand l’essai ou la période payée est terminé, l’application répond 402
-   sauf routes exemptées et réglages du propriétaire. Le support n’est
-   jamais bloqué. */
+   quand l’abonnement est requis, expiré ou résilié, l’application répond
+   402 pour tout le monde (propriétaire compris), sauf les routes
+   exemptées ci-dessus. Le support (developer) n’est jamais bloqué, ni
+   concerné par le flux SSE (refusé avant). */
 export function subscriptionGate(req, res, next) {
   if (!req.path.startsWith('/api/') || isSubscriptionExempt(req.method, req.path)) return next();
   const verb = String(req.method || 'GET').toUpperCase();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(verb) && req.user?.role === 'developer') return next();
   const db = getDb();
-  if (!db.settings.subscriptionEnabled) return next();
-  const summary = subscriptionSummary(db);
-  if (!summary.blocked) return next();
+  if (!paywallEnabled(db.settings)) return next();
   if (req.user && isSubscriptionOwnerPath(req.method, req.path, req.user)) return next();
+  if (!isSubscriptionBlocked(db)) return next();
+  const summary = subscriptionSummary(db);
   return res.status(402).json({
-    error: 'Abonnement expiré : renouvelez l’abonnement (offre mensuelle ou annuelle) pour retrouver l’accès à l’application.',
-    code: 'SUBSCRIPTION_EXPIRED', subscription: summary,
+    error: 'Abonnement requis : réglez l’abonnement (offre mensuelle ou annuelle) pour accéder à l’application.',
+    code: 'SUBSCRIPTION_REQUIRED', subscription: summary,
   });
 }
 
@@ -635,31 +740,42 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
     .find((o) => o.id === idOrNumber || o.number === idOrNumber || o.token === idOrNumber);
 
   app.get('/api/subscription', requireAuth, safe((req, res) => {
+    /* Le support ne voit jamais l’abonnement du commerçant */
+    if (req.user.role === 'developer') {
+      return res.json({
+        enabled: false, enforced: false, editable: false, status: 'free', statusLabel: STATUS_LABELS.free,
+        active: true, blocked: false, grace: false, plans: [], payments: [],
+      });
+    }
     const db = getDb();
     const settings = db.settings;
     const summary = subscriptionSummary(db);
     const out = {
       ...summary,
       plans: plans(settings),
-      provider: providerStatus(settings),
+      provider: providerStatus(billingSettings(settings)),
     };
     if (req.user.role === 'owner') {
       out.payments = subscriptionOrders(db).map((o) => invoiceOut(o, db));
       out.settings = {
-        subscriptionEnabled: !!settings.subscriptionEnabled,
-        subscriptionTrialDays: Number(settings.subscriptionTrialDays ?? 14),
-        subscriptionGraceDays: Number(settings.subscriptionGraceDays ?? 3),
-        subscriptionReminderDays: Number(settings.subscriptionReminderDays ?? 7),
-        subscriptionMonthlyPrice: Number(settings.subscriptionMonthlyPrice ?? 5000),
-        subscriptionAnnualPrice: Number(settings.subscriptionAnnualPrice ?? 50000),
+        subscriptionEnabled: summary.enabled,
+        subscriptionTrialDays: summary.trialDays,
+        subscriptionGraceDays: summary.graceDays,
+        subscriptionReminderDays: summary.reminderDays,
+        subscriptionMonthlyPrice: summary.monthlyPrice,
+        subscriptionAnnualPrice: summary.annualPrice,
       };
+      if (summary.editable) {
+        /* Mode local : les réglages affichés sont ceux réellement enregistrés */
+        out.settings.subscriptionEnabled = !!settings.subscriptionEnabled;
+        out.settings.subscriptionTrialDays = Math.max(0, Number(settings.subscriptionTrialDays ?? 0) || 0);
+      }
     }
     res.json(out);
   }));
 
-  /* Paiement d’une demande d’abonnement par le biais du prestataire hébergé :
-     l’utilisateur revient sur cette route après le paiement et l’abonnement
-     est confirmé sans attendre le webhook. */
+  /* Retour d’une page de paiement hébergée : confirme l’abonnement sans
+     attendre le webhook (jeton de la demande d’abonnement). */
   app.get('/api/subscription/return/:token', requireAuth, ownerOnly, safe(async (req, res) => {
     const db = getDb();
     const order = (db.paymentOrders || []).find((o) => o.token === req.params.token && o.purpose === 'subscription');
@@ -667,7 +783,7 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
     let changed = false;
     if (order.status === 'pending') {
       try {
-        const status = await verifySession(order, db.settings);
+        const status = await verifySession(order, billingSettings(db.settings));
         if (status === 'paid') changed = markPaid(order, { providerRef: order.providerId, actorName: req.user.name }) !== false;
         else if (status === 'expired') changed = markExpired(order, req.user.name);
         else if (status === 'failed') changed = markFailed(order, 'Paiement refusé', req.user.name);
@@ -710,7 +826,7 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
     let changed = false;
     if (order.status === 'pending' || order.status === 'paid') {
       try {
-        const status = await verifySession(order, db.settings);
+        const status = await verifySession(order, billingSettings(db.settings));
         if (status === 'paid' && order.status === 'pending') {
           changed = markPaid(order, { providerRef: order.providerId, actorName: req.user.name }) !== false;
         } else if (status === 'expired' && order.status === 'pending') {
@@ -756,8 +872,11 @@ export function mountBilling(app, { requireAuth, requirePerm, writeStore } = {})
 }
 
 /* Les commandes d’abonnement passent par le cycle de paiement en ligne :
-   paiement confirmé → activation ; remboursement → suspension. */
+   paiement confirmé → activation ; remboursement → suspension. Les
+   créances utilisent les clés de l’éditeur si elles sont configurées
+   (GESTISTOCK_BILLING_*), sinon celles de l’instance (mode local). */
 registerOrderPurpose('subscription', {
+  credentials: (settings) => billingSettings(settings),
   onPaid: (order, { actorName } = {}) => activateSubscription(order, { actorName }),
   onRefunded: (order, { actorName, reason } = {}) => revokeSubscriptionForOrder(order, { actorName, reason }),
 });

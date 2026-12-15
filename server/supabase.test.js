@@ -101,7 +101,7 @@ async function launch(fake, dataDir) {
   const child = spawn(process.execPath, ['server/index.js'], {
     cwd: root,
     env: { ...process.env, HOST: '127.0.0.1', PORT: String(port), GESTISTOCK_RUNTIME: 'node', GESTISTOCK_DATA_DIR: dataDir,
-      GESTISTOCK_STORAGE: 'supabase', SUPABASE_URL: fake.url, SUPABASE_SERVICE_ROLE_KEY: key, SUPABASE_SECRET_KEY: '', GESTISTOCK_INSTANCE_ID: instance, GESTISTOCK_SUPABASE_IMPORT: '' },
+      GESTISTOCK_STORAGE: 'supabase', SUPABASE_URL: fake.url, SUPABASE_SERVICE_ROLE_KEY: key, SUPABASE_SECRET_KEY: '', GESTISTOCK_INSTANCE_ID: instance, GESTISTOCK_SUPABASE_IMPORT: '', GESTISTOCK_BILLING: 'off' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (chunk) => { output += chunk; });
@@ -272,7 +272,7 @@ test('Supabase imports a valid local state only when remote is empty and refuses
   fake.state.clear();
   fs.writeFileSync(path.join(temp, 'db.json'), '{invalid');
   const result = await new Promise((resolve) => {
-    const child = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, HOST: '127.0.0.1', PORT: '0', GESTISTOCK_RUNTIME: 'node', GESTISTOCK_DATA_DIR: temp, GESTISTOCK_STORAGE: 'supabase', SUPABASE_URL: fake.url, SUPABASE_SERVICE_ROLE_KEY: key, GESTISTOCK_INSTANCE_ID: instance }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, ['server/index.js'], { cwd: root, env: { ...process.env, HOST: '127.0.0.1', PORT: '0', GESTISTOCK_RUNTIME: 'node', GESTISTOCK_DATA_DIR: temp, GESTISTOCK_STORAGE: 'supabase', SUPABASE_URL: fake.url, SUPABASE_SERVICE_ROLE_KEY: key, GESTISTOCK_INSTANCE_ID: instance, GESTISTOCK_BILLING: 'off' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = ''; child.stdout.on('data', (chunk) => { output += chunk; }); child.stderr.on('data', (chunk) => { output += chunk; });
     child.once('exit', (code) => resolve({ code, output }));
   });

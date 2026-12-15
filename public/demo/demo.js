@@ -233,7 +233,7 @@ const demoSubscription = {
   trialEndsAt: new Date(Date.now() - 26 * 86400000).toISOString(), graceEndsAt: null,
   cancelAtPeriodEnd: false, autoRenew: true, startedAt: new Date(Date.now() - 40 * 86400000).toISOString(),
   lastPaidAt: new Date(Date.now() - 40 * 86400000).toISOString(), lastPaymentNumber: `ABO-${boot.year}-0001`,
-  currency: 'FCFA', trialDays: 14, graceDays: 3, reminderDays: 7,
+  currency: 'FCFA', trialDays: 0, graceDays: 3, reminderDays: 7, editable: true,
 };
 function demoSubscriptionPayload() {
   const currency = state.settings.currency || 'FCFA';
@@ -250,12 +250,12 @@ function demoSubscriptionPayload() {
   ];
   const owner = demo.accountKey === 'owner';
   return {
-    ...demoSubscription, currency, plans,
+    ...demoSubscription, currency, plans, editable: true,
     provider: { provider: 'demo', label: 'Démonstration', ready: true, enabled: true, missing: [] },
     ...(owner ? {
       payments: demoSubscriptionPayments,
       settings: {
-        subscriptionEnabled: true, subscriptionTrialDays: 14, subscriptionGraceDays: 3,
+        subscriptionEnabled: true, subscriptionTrialDays: 0, subscriptionGraceDays: 3,
         subscriptionReminderDays: 7, subscriptionMonthlyPrice: monthly, subscriptionAnnualPrice: annual,
       },
     } : {}),

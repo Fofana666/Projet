@@ -14,11 +14,13 @@ et tout est journalisé.
 **Version 1.0** — paiements en ligne réels (Stripe, Mollie, Paystack), PostgreSQL relationnel
 en miroir optionnel, variantes et lots avec dates de péremption, retours/échanges, demandes de
 réassort inter-boutiques, indicateurs de couverture/rotation/rupture, notifications push PWA
-avec résumé quotidien et **abonnement mensuel ou annuel** (essai gratuit, échéance, blocage).
+avec résumé quotidien et **abonnement mensuel ou annuel** obligatoire avant l’accès aux menus (échéance, blocage).
 
 Fonctionne sur **téléphone, tablette et ordinateur**, sans base de données à installer :
-un petit serveur Node.js + un fichier de données local. L’abonnement est **désactivable** :
-sans abonnement, l’application reste entièrement gratuite (voir [ABONNEMENT.md](ABONNEMENT.md)).
+un petit serveur Node.js + un fichier de données local. Par défaut, l’abonnement est **requis avant
+l’accès aux menus** (péage, propriétaire compris) et encaissé au nom de l’éditeur via des variables
+`GESTISTOCK_BILLING_*` ; en auto-hébergement, `GESTISTOCK_BILLING=off` rend l’application gratuite
+(voir [ABONNEMENT.md](ABONNEMENT.md)).
 Le stockage PostgreSQL **Supabase** est disponible en option (voir [SUPABASE.md](SUPABASE.md)).
 
 > **Lien public de démonstration :** <https://fofana666.github.io/Projet/> — GitHub Pages
@@ -277,11 +279,12 @@ d'accueil »** pour l'utiliser comme une application.
 - rattachement de chaque membre aux boutiques autorisées
 
 **Abonnement (propriétaire seul)**
-- activer / désactiver l’abonnement (désactivé = application gratuite, sans échéance)
+- payer l’abonnement avant d’accéder aux menus (écran de péage plein écran, propriétaire compris)
+- activer / désactiver l’abonnement en mode local (désactivé = application gratuite, sans échéance) ; verrouillé par l’éditeur si `GESTISTOCK_BILLING=1`
 - prix de l’offre **mensuelle** (30 jours) et de l’offre **annuelle** (365 jours)
-- essai gratuit, délai de grâce après l’échéance, premier rappel avant échéance
-- paiement par le prestataire de **Paiements en ligne** (Stripe, Mollie, Paystack ou
-  mode Démonstration), historique des paiements et export CSV — voir [ABONNEMENT.md](ABONNEMENT.md)
+- essai gratuit optionnel (`subscriptionTrialDays`, 0 par défaut), délai de grâce après l’échéance, premier rappel avant échéance
+- encaissement au nom de l’**éditeur** via `GESTISTOCK_BILLING_*` (Stripe, Mollie, Paystack
+  ou page de démonstration), historique des paiements et export CSV — voir [ABONNEMENT.md](ABONNEMENT.md)
 
 **Alertes & notifications**
 - alerte à chaque vente

@@ -2,7 +2,7 @@
    GestiStock — Service Worker
    Coquille hors ligne seulement ; jamais d'API, de reçu public ni de démo.
    ================================================================= */
-const VERSION = 'gestistock-v1.17.0';
+const VERSION = 'gestistock-v1.18.0';
 const CACHE_PREFIX = 'gestistock-v';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/manifest.webmanifest',

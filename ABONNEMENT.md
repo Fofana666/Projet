@@ -120,7 +120,7 @@ le faire. Le concepteur l’accorde **à qui il veut** (à distance, par un code
 - Variables : `GESTISTOCK_EDITOR_KEY` (≥ 16 caractères, aléatoire, jamais dans Git),
   **identique** sur l’instance qui émet le code et sur celle qui l’accepte (signature
   HMAC-SHA256). Sans clé : console désactivée, émission et saisie de code refusées (403).
-- Console : ouvrir **`/developpeur`**, bouton **Espace concepteur** → saisir la clé.
+- Console : ouvrir **`/developpeur`** — quand la clé est configurée, l’écran met en avant le bouton **« Espace concepteur »** (et la fenêtre du code support propose aussi un raccourci ; un code `gse_…` y est refusé avec un message explicite car il se saisit dans l’application du commerçant) → saisir la clé.
   Elle est échangée contre un **jeton de session de 120 minutes** (jamais conservée dans
   le navigateur), puis la console demande la **durée en jours** et un libellé facultatif
   (≤ 60 caractères, visible dans l’historique du commerçant) et affiche le code signé

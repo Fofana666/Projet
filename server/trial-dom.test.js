@@ -93,10 +93,25 @@ test('console concepteur sur le portail privé : clé secrète échangée contre
   auth.renderLogin(root, {});
   await until(() => root.querySelector('#editor-login') && !root.querySelector('#editor-login').hidden, 'bouton espace concepteur');
   assert.ok(calls.some((c) => c.route === '/api/subscription/trial/status'));
-  /* La saisie du code support s’ouvre d’office ; on la ferme pour passer à la console concepteur */
-  await until(() => document.querySelector('#modal-root [data-close]'), 'modale support ouverte');
+  /* Console configurée : le bouton « Espace concepteur » est mis en avant et
+     aucune fenêtre ne le masque au chargement de /developpeur. */
+  assert.equal(document.querySelector('#modal-root .overlay'), null, 'aucune fenêtre ne masque le bouton concepteur');
+  assert.match(root.querySelector('#editor-login').className, /btn-primary/);
+
+  /* La fenêtre du code support reste accessible (bouton dédié) mais un code
+     d’essai gse_… y est refusé avec une explication, sans appel réseau. */
+  root.querySelector('#support-login').click();
+  await until(() => document.querySelector('#support-code-input'), 'fenêtre code support');
+  assert.ok(document.querySelector('#support-to-editor'), 'raccourci vers l’Espace concepteur dans la fenêtre support');
+  document.querySelector('#support-code-input').value = 'gse_code_essai_valide';
+  document.querySelector('#support-code-submit').click();
+  await until(() => document.querySelector('#modal-root .modal-error')?.textContent.includes('code d’essai'), 'explication pour un code gse_');
+  assert.equal(calls.some((c) => c.route === '/api/support/redeem'), false, 'aucun appel support inutile');
+  /* Le raccourci ouvre directement la saisie de la clé concepteur */
+  document.querySelector('#support-to-editor').click();
+  await until(() => document.querySelector('#editor-key-input'), 'modale de la clé via le raccourci');
   document.querySelector('#modal-root [data-close]').click();
-  await until(() => !document.querySelector('#modal-root .overlay'), 'modale support fermée');
+  await until(() => !document.querySelector('#modal-root .overlay'), 'modale fermée');
   root.querySelector('#editor-login').click();
   await until(() => document.querySelector('#editor-key-input'), 'modale de la clé concepteur');
 

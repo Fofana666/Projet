@@ -1,6 +1,6 @@
 {
   "name": "gestistock",
-  "version": "1.17.0",
+  "version": "1.18.0",
   "private": true,
   "description": "Gestion de stock et caisse avec notifications temps reel pour le proprietaire",
   "type": "module",

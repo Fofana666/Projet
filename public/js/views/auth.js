@@ -87,7 +87,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
           <h2 style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : ownerOnly ? 'Autorisation développeur' : 'Qui êtes-vous ?'}</h2>
-          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Saisissez le code fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.' : ownerOnly ? 'Connectez-vous avec le compte propriétaire pour créer ou révoquer une invitation.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
+          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Deux accès sur cette page : le code d’accès fourni par le propriétaire pour le diagnostic, ou l’Espace concepteur avec votre clé pour accorder une période d’essai.' : ownerOnly ? 'Connectez-vous avec le compte propriétaire pour créer ou révoquer une invitation.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
           <div class="user-pick" id="user-pick" ${supportOnly ? 'hidden' : ''}></div>
           <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
           <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
@@ -240,14 +240,21 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       const m = openModal({
         title: 'Accès développeur / support', narrow: true,
         body: `<div class="insight info" style="margin-bottom:12px"><span class="ii">🔒</span><div>Saisissez le code à usage unique fourni par le propriétaire. Aucun PIN du commerce n’est nécessaire.</div></div>
-          <div class="field"><label>Code d’accès développeur</label><input class="input mono" id="support-code-input" type="text" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gs_…" /></div>`,
+          <div class="field"><label>Code d’accès développeur</label><input class="input mono" id="support-code-input" type="text" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="gs_…" /></div>
+          ${editorConfigured ? '<div class="small muted" style="margin-top:10px">Vous êtes le concepteur de GestiStock et voulez accorder une période d’essai ? <button class="btn btn-sm btn-primary" id="support-to-editor" type="button" style="margin-top:6px">Espace concepteur</button></div>' : ''}`,
         footer: '<button class="btn" data-close>Annuler</button><button class="btn btn-primary" id="support-code-submit">Ouvrir le diagnostic</button>',
       });
       const input = m.overlay.querySelector('#support-code-input');
       const button = m.overlay.querySelector('#support-code-submit');
+      m.overlay.querySelector('#support-to-editor')?.addEventListener('click', () => { m.close(); openEditorLogin(); });
       const submit = async () => {
         const code = input.value.trim();
         if (!code) return m.setError('Saisissez le code fourni par le propriétaire.');
+        /* Un code d’essai (gse_…) n’ouvre pas le diagnostic : il se saisit
+           dans l’application du commerçant, pas ici. */
+        if (/^gse_/i.test(code)) {
+          return m.setError('Ce code (gse_…) est un code d’essai : il se saisit dans l’application du commerçant, écran « Abonnement requis » → « J’ai un code d’essai » (ou Abonnement → Code d’essai). Pour émettre un code d’essai, ouvrez l’Espace concepteur.');
+        }
         button.disabled = true;
         try {
           const data = await api.post('/api/support/redeem', { code });
@@ -508,6 +515,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
       } catch { editorConfigured = false; }
       if (editorConfigured && editorButton) {
         editorButton.hidden = false;
+        editorButton.classList.replace('btn-ghost', 'btn-primary');
         editorButton.addEventListener('click', openEditorLogin);
       }
     }
@@ -515,7 +523,10 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     if (supportOnly) {
       const savedSession = editorConfigured ? readEditorSession() : null;
       if (savedSession) renderEditorConsole(savedSession);
-      else openSupportLogin();
+      /* Console concepteur disponible : on laisse le choix sur l’écran (bouton
+         « Espace concepteur ») au lieu d’ouvrir d’office la fenêtre du code
+         support, qui masquerait ce bouton. Sinon : fenêtre du code support. */
+      else if (!editorConfigured) openSupportLogin();
     }
   }
 

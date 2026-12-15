@@ -240,6 +240,8 @@ L’application normale ne contient aucun lien vers cet espace (connexion, menu 
 3. Transmettez en privé le code et le lien **`/developpeur`** au développeur (boutons séparés dans l’interface). Le code est valable 24 h et à usage unique ; il n’est jamais dans le lien.
 4. Le développeur ouvre ce lien séparé et saisit le code, sans le PIN du commerce. Chaque consultation est tracée et le propriétaire peut fermer l’accès à tout moment depuis `/developpeur/autorisation`. Le code source et le diagnostic ne sont accessibles qu’après authentification.
 
+> **Concepteur de GestiStock** : la page `/developpeur` affiche aussi le bouton **« Espace concepteur »** (clé `GESTISTOCK_EDITOR_KEY`) pour accorder une période d’essai — voir § 11 ter bis. Un code d’essai (`gse_…`) ne sert pas à ouvrir le diagnostic : il se saisit dans l’application du commerçant.
+
 ## 11 ter bis. Abonnement et période d’essai accordée par le concepteur
 
 1. Tant que l’abonnement n’est pas réglé, l’application affiche l’écran **« Abonnement requis »** (propriétaire compris). Choisissez l’offre **mensuelle** ou **annuelle**, puis **Payer**.

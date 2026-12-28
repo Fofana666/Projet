@@ -438,6 +438,13 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+/* Version en ligne : les applications déjà ouvertes l’interrogent pour
+   appliquer automatiquement une nouvelle version dès sa mise en ligne. */
+app.get('/api/version', (req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.json({ version: APP_VERSION, swVersion: `gestistock-v${APP_VERSION}`, time: nowISO() });
+});
+
 app.get('/api/setup/status', wrap((req, res) => {
   const db = getDb();
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);

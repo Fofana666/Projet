@@ -168,6 +168,47 @@ test('installed clients update automatically once and defer an active cart', { s
   sw.emit('controllerchange'); await tick(); assert.equal(reloads, 1);
 });
 
+test('online server version triggers automatic reload, deferred during a cart', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
+  const dom = new JSDOM('<!doctype html><head><meta name="application-version" content="1.0.0" /></head><body><div id="app"><div id="cart-items"><div class="cart-line"></div></div></div><div id="modal-root"></div></body>', { url: origin });
+  const win = dom.window; const doc = win.document;
+  const sw = target(); sw.controller = { name: 'old' };
+  const reg = target(); reg.active = { name: 'old' }; reg.installing = null; reg.waiting = null; reg.update = async () => {};
+  sw.register = async () => reg;
+  let reloads = 0; const fetched = [];
+  win.fetch = async (path) => { fetched.push(path); return { ok: true, json: async () => ({ version: '2.0.0' }) }; };
+  Object.defineProperty(win.navigator, 'serviceWorker', { configurable: true, value: sw });
+  const fakeWin = { navigator: win.navigator, fetch: win.fetch, location: { protocol: 'https:', reload: () => { reloads += 1; } }, setTimeout: win.setTimeout.bind(win), clearTimeout: win.clearTimeout.bind(win), setInterval: win.setInterval.bind(win), clearInterval: win.clearInterval.bind(win), addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win) };
+  const updater = createAppUpdates({ win: fakeWin, doc, reloadDelay: 10, checkInterval: 0, versionCheckInterval: 0 });
+  t.after(() => { updater.dispose(); win.close(); });
+  await tick(); await tick();
+  assert.ok(fetched.includes('/api/version'), 'la version en ligne est interrogée');
+  assert.equal(doc.querySelector('#app-update').hidden, false, 'bandeau d’information automatique');
+  assert.equal(reloads, 0, 'panier en cours : pas de rechargement');
+  assert.equal(await updater.check(true), 'available');
+  await tick(); assert.equal(reloads, 0);
+  doc.querySelector('#cart-items').innerHTML = '';
+  await tick(); await tick(); await tick();
+  assert.equal(reloads, 1, 'rechargement automatique dès la saisie terminée');
+});
+
+test('online server on the same version does not reload', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
+  const dom = new JSDOM('<!doctype html><head><meta name="application-version" content="2.0.0" /></head><body><div id="app"></div></body>', { url: origin });
+  const win = dom.window; const doc = win.document;
+  const sw = target(); sw.controller = { name: 'current' };
+  const reg = target(); reg.active = { name: 'current' }; reg.installing = null; reg.waiting = null; reg.update = async () => {};
+  sw.register = async () => reg;
+  let reloads = 0;
+  win.fetch = async () => ({ ok: true, json: async () => ({ version: '2.0.0' }) });
+  Object.defineProperty(win.navigator, 'serviceWorker', { configurable: true, value: sw });
+  const fakeWin = { navigator: win.navigator, fetch: win.fetch, location: { protocol: 'https:', reload: () => { reloads += 1; } }, setTimeout: win.setTimeout.bind(win), clearTimeout: win.clearTimeout.bind(win), setInterval: win.setInterval.bind(win), clearInterval: win.clearInterval.bind(win), addEventListener: win.addEventListener.bind(win), removeEventListener: win.removeEventListener.bind(win) };
+  const updater = createAppUpdates({ win: fakeWin, doc, reloadDelay: 10, checkInterval: 0, versionCheckInterval: 0 });
+  t.after(() => { updater.dispose(); win.close(); });
+  assert.equal(await updater.check(true), 'checked');
+  await tick(); await tick();
+  assert.equal(reloads, 0);
+  assert.equal(doc.querySelector('#app-update').hidden, true);
+});
+
 test('first installation does not reload and demo or unsupported browsers do not register', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
   const dom = new JSDOM('<!doctype html><body></body>', { url: origin });
   const win = dom.window; const doc = win.document;

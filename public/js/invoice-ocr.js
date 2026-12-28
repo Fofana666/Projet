@@ -474,6 +474,68 @@ export function parseInvoiceText(text) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Rapprochement des désignations lues avec le catalogue              */
+/* ------------------------------------------------------------------ */
+
+/** Normalise un nom d'article pour comparaison (accents, casse, ponctuation). */
+export function normalizeArticleName(s = '') {
+  let out = fold(String(s || '')).replace(/[^a-z0-9]+/g, ' ');
+  /* « 5kg » / « 550w » deviennent « 5 kg » / « 550 w » pour comparer aux fiches. */
+  out = out.replace(/([a-z])(\d)/g, '$1 $2').replace(/(\d)([a-z])/g, '$1 $2');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function levenshtein(a, b) {
+  const al = a.length; const bl = b.length;
+  if (!al) return bl;
+  if (!bl) return al;
+  let prev = Array.from({ length: bl + 1 }, (_, i) => i);
+  for (let i = 1; i <= al; i++) {
+    const cur = [i];
+    for (let j = 1; j <= bl; j++) {
+      cur[j] = Math.min(
+        prev[j] + 1,
+        cur[j - 1] + 1,
+        prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1),
+      );
+    }
+    prev = cur;
+  }
+  return prev[bl];
+}
+
+/**
+ * Trouve le produit du catalogue le plus proche d'une désignation lue.
+ * Retourne { product, score } (score 0..1) ou null si rien de plausible.
+ */
+export function findProductByName(name, products = []) {
+  const target = normalizeArticleName(name);
+  if (!target) return null;
+  const targetTokens = new Set(target.split(' '));
+  let best = null;
+  let bestScore = 0;
+  for (const p of products || []) {
+    if (!p || p.active === false) continue;
+    const pn = normalizeArticleName(p.name);
+    if (!pn) continue;
+    let score;
+    if (pn === target) {
+      score = 1;
+    } else if (pn.includes(target) || target.includes(pn)) {
+      score = Math.min(pn.length, target.length) / Math.max(pn.length, target.length) + 0.25;
+    } else {
+      const pTokens = pn.split(' ');
+      const inter = pTokens.filter((t) => targetTokens.has(t)).length;
+      const tokenScore = inter / Math.max(targetTokens.size, pTokens.length);
+      const charScore = 1 - levenshtein(target, pn) / Math.max(target.length, pn.length);
+      score = Math.max(tokenScore, charScore);
+    }
+    if (score > bestScore) { best = p; bestScore = score; }
+  }
+  return best && bestScore >= 0.65 ? { product: best, score: Math.min(1, bestScore) } : null;
+}
+
+/* ------------------------------------------------------------------ */
 /*  OCR navigateur (chargé à la demande, fichiers embarqués)           */
 /* ------------------------------------------------------------------ */
 

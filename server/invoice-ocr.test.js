@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseInvoiceText, parseMoneyFr, tailCandidates } from '../public/js/invoice-ocr.js';
+import {
+  parseInvoiceText, parseMoneyFr, tailCandidates, normalizeArticleName, findProductByName,
+} from '../public/js/invoice-ocr.js';
 
 test('extraction des articles, du client et des totaux depuis un texte OCR', () => {
   const text = [
@@ -82,6 +84,23 @@ test('bornes réelles de l’OCR : « 3x1 » collé et adresse du client hors ar
     { name: 'Riz 5kg', qty: 2, price: 25000, lineTotal: 50000 },
     { name: 'Huile végétale 1L', qty: 3, price: 1500, lineTotal: 4500 },
   ]);
+});
+
+test('rapprochement des articles lus avec le catalogue du stock', () => {
+  assert.equal(normalizeArticleName('Riz Parfumé 5kg'), 'riz parfume 5 kg');
+  assert.equal(normalizeArticleName('  Panneau 550W '), 'panneau 550 w');
+
+  const catalogue = [
+    { id: 'p1', name: 'Riz parfumé 5 kg', active: true },
+    { id: 'p2', name: 'Huile végétale 1 L', active: true },
+    { id: 'p3', name: 'Savon de Marseille', active: true },
+    { id: 'p4', name: 'Ancien produit', active: false },
+  ];
+  assert.equal(findProductByName('Riz parfumé 5kg', catalogue)?.product.id, 'p1');
+  assert.equal(findProductByName('huile vegetale IL', catalogue)?.product.id, 'p2');
+  assert.equal(findProductByName('Kit solaire complet', catalogue), null);
+  assert.equal(findProductByName('Ancien produit', catalogue), null);
+  assert.equal(findProductByName('', catalogue), null);
 });
 
 test('texte vide ou illisible : aucun article inventé', () => {

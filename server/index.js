@@ -2022,16 +2022,24 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
   }
   if (items.length === 0) fail(400, 'Ajoutez au moins un produit');
   const total = items.reduce((s, it) => s + it.lineTotal, 0);
+  const supplierNameFromBody = String(b.supplierName || '').trim().slice(0, 200);
+  const source = b.source === 'capture' ? 'capture' : '';
   const purchase = {
     id: uid('pur_'),
     storeId: writeStore(req)?.id || '',
     number: `AC-${String(inStore(db.purchases, { id: writeStore(req)?.id }).length + 1).padStart(4, '0')}`,
     supplierId: b.supplierId || '',
-    supplierName: db.suppliers.find((s) => s.id === b.supplierId)?.name || b.supplierName || '',
+    supplierName: db.suppliers.find((s) => s.id === b.supplierId)?.name || supplierNameFromBody,
     items,
     total,
     paid: Number(b.paid ?? total),
     note: String(b.note || ''),
+    ...(source ? {
+      source,
+      sourceRef: String(b.sourceRef || '').trim().slice(0, 80),
+      sourceDate: String(b.sourceDate || '').trim().slice(0, 20),
+      sourceFileName: String(b.sourceFileName || '').trim().slice(0, 120),
+    } : {}),
     createdBy: req.user.name,
     createdAt: nowISO(),
   };
@@ -2065,7 +2073,10 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
     target: purchase.id,
     label: `Réception ${purchase.number}`,
     before: { stock: null },
-    after: { items: items.map((it) => `${it.name} +${it.qty}`).join(', ') },
+    after: {
+      items: items.map((it) => `${it.name} +${it.qty}`).join(', '),
+      ...(purchase.source ? { source: purchase.source, sourceRef: purchase.sourceRef, sourceDate: purchase.sourceDate } : {}),
+    },
     reason: 'Réception de marchandise',
     ownerAuthorized: authz.byOwner || !!b.ownerPin,
   });

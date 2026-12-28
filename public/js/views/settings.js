@@ -527,17 +527,30 @@ export async function renderSettings(root, ctx) {
         </div>
         <p class="small muted">Gestion de stock & caisse avec notifications en direct · version ${esc(APP_VERSION)}</p>
         <p class="small muted" style="margin-top:4px">Fait pour les commerçants qui veulent garder l'œil sur tout.</p>
-        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Vérifier les mises à jour</button><p class="small muted" style="margin-top:6px">Les nouvelles versions s’installent et s’appliquent automatiquement, sans perdre vos données. Le rechargement attend simplement la fin de votre saisie ou de votre panier en cours.</p>` : ''}
+        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Appliquer les mises à jour</button><p class="small muted" id="update-status" style="margin-top:6px">Version installée : ${esc(APP_VERSION)}</p><p class="small muted" style="margin-top:2px">Les nouvelles versions en ligne s’installent et s’appliquent automatiquement dans l’application, sans perdre vos données. Le rechargement attend simplement la fin de votre saisie ou de votre panier en cours.</p>` : ''}
       </div>
     </div>`;
 
   /* ---------------------- Actions ------------------------- */
+  const updateStatusEl = root.querySelector('#update-status');
+  async function refreshUpdateStatus() {
+    if (!updateStatusEl) return;
+    try {
+      const data = await api.get('/api/version');
+      if (typeof data?.version !== 'string' || !data.version) return;
+      updateStatusEl.textContent = data.version === APP_VERSION
+        ? `Version installée : ${APP_VERSION} — à jour`
+        : `Version installée : ${APP_VERSION} · nouvelle version en ligne : ${data.version} (application automatique en cours)`;
+    } catch { /* version installée déjà affichée */ }
+  }
+  refreshUpdateStatus();
   root.querySelector('#check-updates')?.addEventListener('click', async (event) => {
     const button = event.currentTarget; button.disabled = true;
     try {
       const result = await checkForAppUpdate();
-      const messages = { available: 'Mise à jour détectée : elle va s’appliquer automatiquement — l’application se rechargera dès que votre saisie en cours sera terminée.', checked: 'Application à jour : aucune nouvelle version pour le moment.', offline: 'Aucune connexion : la mise à jour s’appliquera automatiquement au retour du réseau.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
+      const messages = { available: 'Mise à jour détectée : elle va s’appliquer automatiquement — l’application se rechargera dès que votre saisie en cours sera terminée.', checked: 'Application à jour : aucune nouvelle version en ligne pour le moment.', offline: 'Aucune connexion : la mise à jour s’appliquera automatiquement au retour du réseau.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
       toast(messages[result] || messages.unavailable, { type: ['offline', 'unavailable'].includes(result) ? 'warning' : 'info', duration: 6500 });
+      refreshUpdateStatus();
     } finally { button.disabled = false; }
   });
   root.querySelector('#switch-user').addEventListener('click', async () => {

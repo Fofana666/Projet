@@ -1,4 +1,10 @@
-/* Mise à jour des applications déjà installées, sans effacer les données. */
+/* Mise à jour automatique des applications déjà installées, sans effacer
+   les données et sans demander de confirmation :
+   - le navigateur vérifie périodiquement (et au retour au premier plan) ;
+   - la nouvelle version s’installe et s’active aussitôt (skipWaiting) ;
+   - la page se recharge automatiquement dès qu’aucune saisie n’est en
+     cours (panier, modale ouverte, champ en cours d’édition, code PIN) ;
+     sinon, le rechargement est simplement différé jusqu’au moment libre. */
 export function createAppUpdates({ win = window, doc = document, reloadDelay = 1800, checkInterval = 15 * 60 * 1000 } = {}) {
   const sw = win.navigator?.serviceWorker;
   if (!sw || win.__GESTISTOCK_DEMO__ || win.location?.protocol === 'file:') return null;
@@ -9,7 +15,6 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
   let hadController = !!sw.controller;
   let ready = false;
   let reloading = false;
-  let dismissed = false;
   let timer = null;
   let interval = null;
   let disposed = false;
@@ -19,17 +24,18 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
   banner.className = 'app-update';
   banner.hidden = true;
   banner.setAttribute('role', 'status');
-  banner.innerHTML = '<div><strong>Une mise à jour de GestiStock est disponible.</strong><span>Vos comptes et vos données sont conservés.</span></div><button type="button" class="btn btn-primary btn-sm" id="app-update-now">Mettre à jour</button><button type="button" class="btn btn-ghost btn-sm" id="app-update-later">Plus tard</button>';
+  banner.setAttribute('aria-live', 'polite');
+  banner.innerHTML = '<div><strong>Mise à jour automatique</strong><span>Vos comptes et vos données sont conservés.</span></div>';
   doc.body.appendChild(banner);
 
   function busy() {
     return !!(doc.querySelector('#cart-items .cart-line') || doc.querySelector('#modal-root .overlay') || doc.querySelector('#pin-dots .on') || doc.querySelector('form input:focus, form select:focus, form textarea:focus') || doc.querySelector('[data-update-busy="true"]'));
   }
   function render() {
-    banner.hidden = dismissed || !ready;
+    banner.hidden = !ready;
     if (ready) banner.querySelector('span').textContent = busy()
-      ? 'Terminez votre saisie ou votre panier avant le redémarrage.'
-      : 'Vos comptes et vos données sont conservés.';
+      ? 'Nouvelle version téléchargée — rechargement automatique dès que votre saisie ou votre panier sera terminé. Vos données sont conservées.'
+      : 'Nouvelle version téléchargée — l’application se recharge automatiquement. Vos données sont conservées.';
   }
   function reload() {
     if (reloading || disposed) return;
@@ -37,20 +43,20 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
     win.location.reload();
   }
   function schedule() {
-    if (timer || !ready || dismissed || reloading || disposed) return;
+    if (timer || !ready || reloading || disposed) return;
     timer = win.setTimeout(() => {
       timer = null;
-      if (!ready || dismissed || reloading || disposed) return;
+      if (!ready || reloading || disposed) return;
       if (busy() || doc.visibilityState === 'hidden' || win.navigator?.onLine === false) { render(); schedule(); return; }
       reload();
     }, reloadDelay);
   }
   function available() {
     if (!sw.controller && !hadController) return;
-    if (!ready) dismissed = false;
     ready = true;
     render();
     if (registration?.waiting) registration.waiting.postMessage?.({ type: 'SKIP_WAITING' });
+    schedule();
   }
   function observe(reg) {
     if (!reg || observed.has(reg)) return;
@@ -77,7 +83,6 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
     return registrationPromise;
   }
   function check(manual = false) {
-    if (manual && ready) { dismissed = false; render(); }
     if (disposed) return Promise.resolve('unsupported');
     if (win.navigator?.onLine === false) return Promise.resolve('offline');
     if (checking) return checking;
@@ -86,6 +91,7 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
         const reg = await register();
         await reg.update?.();
         observe(reg);
+        if (ready) schedule();
         return ready ? 'available' : 'checked';
       } catch { return 'unavailable'; }
     })().finally(() => { checking = null; });
@@ -95,20 +101,11 @@ export function createAppUpdates({ win = window, doc = document, reloadDelay = 1
     if (!sw.controller) return;
     if (!hadController) { hadController = true; return; }
     available();
-    schedule();
   }
-  function apply() {
-    if (busy() && typeof win.confirm === 'function' && !win.confirm('Une saisie ou un panier est en cours. Recharger maintenant pourrait le vider. Continuer ?')) return;
-    if (registration?.waiting) { registration.waiting.postMessage?.({ type: 'SKIP_WAITING' }); schedule(); return; }
-    reload();
-  }
-  function later() { dismissed = true; if (timer) { win.clearTimeout(timer); timer = null; } render(); }
   function onVisible() { if (doc.visibilityState === 'visible') { check(); if (ready) schedule(); } }
   function onOnline() { check(); if (ready) schedule(); }
-  function onClick() { if (ready && busy()) render(); else if (ready) schedule(); }
+  function onClick() { if (ready) { render(); schedule(); } }
 
-  banner.querySelector('#app-update-now').addEventListener('click', apply);
-  banner.querySelector('#app-update-later').addEventListener('click', later);
   sw.addEventListener?.('controllerchange', controllerChanged);
   doc.addEventListener('visibilitychange', onVisible);
   doc.addEventListener('click', onClick);

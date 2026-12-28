@@ -527,7 +527,7 @@ export async function renderSettings(root, ctx) {
         </div>
         <p class="small muted">Gestion de stock & caisse avec notifications en direct · version ${esc(APP_VERSION)}</p>
         <p class="small muted" style="margin-top:4px">Fait pour les commerçants qui veulent garder l'œil sur tout.</p>
-        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Vérifier les mises à jour</button><p class="small muted" style="margin-top:6px">Les mises à jour sont automatiques ; aucune réinstallation nécessaire.</p>` : ''}
+        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Vérifier les mises à jour</button><p class="small muted" style="margin-top:6px">Les nouvelles versions s’installent et s’appliquent automatiquement, sans perdre vos données. Le rechargement attend simplement la fin de votre saisie ou de votre panier en cours.</p>` : ''}
       </div>
     </div>`;
 
@@ -536,7 +536,7 @@ export async function renderSettings(root, ctx) {
     const button = event.currentTarget; button.disabled = true;
     try {
       const result = await checkForAppUpdate();
-      const messages = { available: 'Une mise à jour est disponible : utilisez le bouton « Mettre à jour ».', checked: 'Vérification effectuée. Si une mise à jour est disponible, elle s’installera automatiquement.', offline: 'Aucune connexion : réessayez lorsque le réseau revient.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
+      const messages = { available: 'Mise à jour détectée : elle va s’appliquer automatiquement — l’application se rechargera dès que votre saisie en cours sera terminée.', checked: 'Application à jour : aucune nouvelle version pour le moment.', offline: 'Aucune connexion : la mise à jour s’appliquera automatiquement au retour du réseau.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
       toast(messages[result] || messages.unavailable, { type: ['offline', 'unavailable'].includes(result) ? 'warning' : 'info', duration: 6500 });
     } finally { button.disabled = false; }
   });

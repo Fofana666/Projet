@@ -136,7 +136,7 @@ test('a failed service worker precache leaves the old worker untouched', async (
   assert.equal(harness.skipped, 0);
 });
 
-test('installed clients update once, defer an active cart and respect dismissal', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
+test('installed clients update automatically once and defer an active cart', { skip: JSDOM ? false : 'jsdom requis' }, async (t) => {
   const dom = new JSDOM('<!doctype html><body><div id="app"></div><div id="modal-root"></div></body>', { url: origin });
   const win = dom.window; const doc = win.document;
   const sw = target(); sw.controller = { name: 'old' };
@@ -150,17 +150,20 @@ test('installed clients update once, defer an active cart and respect dismissal'
   t.after(() => { updater.dispose(); win.close(); });
   assert.equal(await updater.check(), 'checked');
   assert.equal(registrations, 1); assert.equal(updates, 1);
+  /* Panier en cours : la mise à jour est téléchargée mais le rechargement attend. */
   doc.querySelector('#app').innerHTML = '<div id="cart-items"><div class="cart-line"></div></div>';
   sw.controller = { name: 'new' }; sw.emit('controllerchange');
-  assert.equal(doc.querySelector('#app-update').hidden, false);
-  await tick(); assert.equal(reloads, 0);
-  doc.querySelector('#app-update-later').click();
-  assert.equal(doc.querySelector('#app-update').hidden, true);
-  doc.querySelector('#app').innerHTML = '';
-  sw.emit('controllerchange'); await tick(); assert.equal(reloads, 0);
+  const banner = doc.querySelector('#app-update');
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /automatique/i);
+  assert.equal(doc.querySelector('#app-update-now'), null, 'aucun bouton : l’application est automatique');
+  assert.equal(doc.querySelector('#app-update-later'), null, 'aucun report manuel possible');
+  await tick(); assert.equal(reloads, 0, 'pas de rechargement pendant le panier');
   assert.equal(await updater.check(true), 'available');
-  assert.equal(doc.querySelector('#app-update').hidden, false);
-  doc.querySelector('#app-update-now').click();
+  await tick(); assert.equal(reloads, 0, 'la vérification manuelle ne force pas le rechargement pendant le panier');
+  /* Panier terminé : rechargement automatique, une seule fois. */
+  doc.querySelector('#app').innerHTML = '';
+  await tick(); await tick(); await tick();
   assert.equal(reloads, 1);
   sw.emit('controllerchange'); await tick(); assert.equal(reloads, 1);
 });

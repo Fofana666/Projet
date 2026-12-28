@@ -94,6 +94,13 @@ test('facture imprimable avec section TVA Côte d’Ivoire (18 %)', {
   assert.equal(setup.status, 201, JSON.stringify(setup.data));
   const token = setup.data.token;
 
+  /* Installation ivoirienne fraîche : TVA 18 % active, prix TTC par défaut. */
+  const defaultCompany = await request('/api/invoices', { token });
+  assert.equal(defaultCompany.status, 200, JSON.stringify(defaultCompany.data));
+  assert.equal(defaultCompany.data.company.vatEnabled, true);
+  assert.equal(defaultCompany.data.company.vatRate, 18);
+  assert.equal(defaultCompany.data.company.vatMode, 'inclus');
+
   const settings = await request('/api/accounting/settings', {
     method: 'PUT',
     token,
@@ -125,6 +132,10 @@ test('facture imprimable avec section TVA Côte d’Ivoire (18 %)', {
   assert.equal(invoice.vatRate, 18);
   assert.equal(invoice.vatMode, 'exclu');
   assert.equal(invoice.vatApplicable, true);
+  assert.equal(invoice.ht, 100000);
+  assert.equal(invoice.taxTotal, 18000);
+  assert.equal(invoice.pricesIncludeTax, false);
+  assert.deepEqual(invoice.taxes, [{ name: 'TVA', kind: 'vat', rate: 18, amount: 18000 }]);
 
   /* Sans session : la page facture ne doit pas être publique. */
   const anonymous = await fetch(`${base}/facture/${invoice.id}`);
@@ -137,8 +148,9 @@ test('facture imprimable avec section TVA Côte d’Ivoire (18 %)', {
   const html = plain(await page.text());
   assert.match(html, /FACTURE/);
   assert.match(html, new RegExp(escRegExp(invoice.number)));
-  assert.match(html, /TVA — Côte d’Ivoire/);
+  assert.match(html, /Taxes — Côte d’Ivoire/);
   assert.match(html, /TVA 18 % \(ajoutée\)/);
+  assert.match(html, /Total des taxes ajoutées/);
   assert.match(html, /Total HT/);
   assert.match(html, /100 000 FCFA/);
   assert.match(html, /18 000 FCFA/);
@@ -168,12 +180,81 @@ test('facture imprimable avec section TVA Côte d’Ivoire (18 %)', {
   assert.equal(createdInclus.status, 201, JSON.stringify(createdInclus.data));
   assert.equal(createdInclus.data.invoice.vat, 18000);
   assert.equal(createdInclus.data.invoice.total, 118000);
+  assert.equal(createdInclus.data.invoice.ht, 100000);
+  assert.equal(createdInclus.data.invoice.taxTotal, 18000);
+  assert.equal(createdInclus.data.invoice.pricesIncludeTax, true);
   const pageInclus = await fetch(`${base}/facture/${createdInclus.data.invoice.id}?token=${encodeURIComponent(token)}`);
   assert.equal(pageInclus.status, 200);
   const htmlInclus = plain(await pageInclus.text());
   assert.match(htmlInclus, /TVA 18 % \(incluse\)/);
+  assert.match(htmlInclus, /Toutes taxes comprises/);
+  assert.match(htmlInclus, /Prix unitaire TTC/);
   assert.match(htmlInclus, /100 000 FCFA/);
   assert.match(htmlInclus, /118 000 FCFA/);
+
+  /* TVA 18 % + taxe additionnelle de 2 %, toutes comprises dans un prix TTC
+     de 120 000 (HT 100 000 + TVA 18 000 + taxe locale 2 000), facture issue
+     d'une capture (source conservée). */
+  const multiSettings = await request('/api/accounting/settings', {
+    method: 'PUT',
+    token,
+    body: {
+      vatEnabled: true, vatRate: 18, vatMode: 'inclus',
+      additionalTaxes: [{ name: 'Taxe locale', rate: 2 }],
+    },
+  });
+  assert.equal(multiSettings.status, 200, JSON.stringify(multiSettings.data));
+  const createdMulti = await request('/api/invoices', {
+    method: 'POST',
+    token,
+    body: {
+      clientName: 'Client Capture',
+      clientPhone: '0708091011',
+      items: [{ name: 'Kit solaire', qty: 1, price: 120000 }],
+      source: 'capture',
+      sourceRef: 'FAC-SRC-9',
+      sourceDate: '12/05/2026',
+    },
+  });
+  assert.equal(createdMulti.status, 201, JSON.stringify(createdMulti.data));
+  const multi = createdMulti.data.invoice;
+  assert.equal(multi.ht, 100000);
+  assert.equal(multi.vat, 18000);
+  assert.equal(multi.taxTotal, 20000);
+  assert.equal(multi.total, 120000);
+  assert.equal(multi.source, 'capture');
+  assert.equal(multi.sourceRef, 'FAC-SRC-9');
+  assert.equal(multi.clientPhone, '0708091011');
+  assert.deepEqual(multi.taxes, [
+    { name: 'TVA', kind: 'vat', rate: 18, amount: 18000 },
+    { name: 'Taxe locale', kind: 'other', rate: 2, amount: 2000 },
+  ]);
+  const pageMulti = await fetch(`${base}/facture/${multi.id}?token=${encodeURIComponent(token)}`);
+  assert.equal(pageMulti.status, 200);
+  const htmlMulti = plain(await pageMulti.text());
+  assert.match(htmlMulti, /TVA 18 % \(incluse\)/);
+  assert.match(htmlMulti, /Taxe locale 2 % \(incluse\)/);
+  assert.match(htmlMulti, /Total des taxes comprises dans le prix/);
+  assert.match(htmlMulti, /20 000 FCFA/);
+  assert.match(htmlMulti, /120 000 FCFA/);
+
+  /* Choix par facture : même avec le réglage global TTC, cette facture-ci
+     est émise hors taxes (les taxes s'ajoutent au HT). */
+  const createdOverride = await request('/api/invoices', {
+    method: 'POST',
+    token,
+    body: {
+      clientName: 'Client HT',
+      vatMode: 'exclu',
+      items: [{ name: 'Prestation HT', qty: 1, price: 100000 }],
+    },
+  });
+  assert.equal(createdOverride.status, 201, JSON.stringify(createdOverride.data));
+  assert.equal(createdOverride.data.invoice.vatMode, 'exclu');
+  assert.equal(createdOverride.data.invoice.ht, 100000);
+  assert.equal(createdOverride.data.invoice.taxTotal, 20000);
+  assert.equal(createdOverride.data.invoice.total, 120000);
+  assert.equal(createdOverride.data.invoice.source, 'manual');
 });
 
 function escRegExp(s) {

@@ -190,24 +190,113 @@ export function vatOf(amount, db = getDb()) {
   return round(amount * (rate / 100));
 }
 
+/** Nettoie la liste des taxes additionnelles configurées (nom + taux %). */
+export function sanitizeAdditionalTaxes(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const t of list.slice(0, 5)) {
+    const name = String(t?.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    const rate = Math.min(30, Math.max(0, Number(t?.rate) || 0));
+    if (name && rate > 0) out.push({ name, rate });
+  }
+  return out;
+}
+
+/** Taxes applicables sur une facture : TVA (Côte d’Ivoire : 18 %) + taxes additionnelles. */
+export function configuredTaxes(db = getDb()) {
+  const s = db.settings || {};
+  const taxes = [];
+  if (s.vatEnabled) taxes.push({ name: 'TVA', kind: 'vat', rate: vatRateOf(db) });
+  for (const t of sanitizeAdditionalTaxes(s.additionalTaxes)) taxes.push({ ...t, kind: 'other' });
+  return taxes.filter((t) => t.rate > 0);
+}
+
+/**
+ * Calcule le détail des taxes d'une facture.
+ * - mode 'inclus' : le montant est TTC (toutes taxes comprises) ;
+ *   on en extrait le HT et chaque taxe.
+ * - mode 'exclu' : le montant est HT ; les taxes s'y ajoutent.
+ */
+export function taxesOf(amount, db = getDb(), modeOverride) {
+  const s = db.settings || {};
+  const mode = ['inclus', 'exclu'].includes(modeOverride)
+    ? modeOverride
+    : (s.vatMode === 'inclus' ? 'inclus' : 'exclu');
+  const base = round(amount);
+  const defs = configuredTaxes(db);
+  const vatDef = defs.find((t) => t.kind === 'vat') || null;
+  if (!defs.length || base <= 0) {
+    return {
+      mode, ht: base, total: base, taxTotal: 0, taxes: [],
+      vat: 0, vatRate: vatDef?.rate || 0,
+    };
+  }
+  const combinedRate = defs.reduce((sum, t) => sum + t.rate, 0);
+  if (mode === 'inclus') {
+    let ht = round(base / (1 + combinedRate / 100));
+    const taxes = defs.map((d) => ({ ...d, amount: round(ht * d.rate / 100) }));
+    const taxTotal = taxes.reduce((sum, t) => sum + t.amount, 0);
+    /* Ajustement d'arrondi sur la taxe principale (TVA) : HT + taxes = TTC. */
+    const adjust = base - ht - taxTotal;
+    if (adjust) {
+      const main = taxes.find((t) => t.kind === 'vat') || taxes[0];
+      main.amount = Math.max(0, main.amount + adjust);
+    }
+    const finalTaxTotal = taxes.reduce((sum, t) => sum + t.amount, 0);
+    ht = base - finalTaxTotal;
+    return {
+      mode, ht, total: base, taxTotal: finalTaxTotal, taxes,
+      vat: taxes.find((t) => t.kind === 'vat')?.amount || 0,
+      vatRate: vatDef?.rate || 0,
+    };
+  }
+  const ht = base;
+  const taxes = defs.map((d) => ({ ...d, amount: round(ht * d.rate / 100) }));
+  const taxTotal = taxes.reduce((sum, t) => sum + t.amount, 0);
+  return {
+    mode, ht, total: ht + taxTotal, taxTotal, taxes,
+    vat: taxes.find((t) => t.kind === 'vat')?.amount || 0,
+    vatRate: vatDef?.rate || 0,
+  };
+}
+
 function invoiceVatInfo(invoice) {
   const subtotal = round(invoice.subtotal);
-  const vat = round(invoice.vat);
+  const legacyVat = round(invoice.vat);
   const total = round(invoice.total);
+  const snapshot = (Array.isArray(invoice.taxes) ? invoice.taxes : [])
+    .map((t) => ({
+      name: String(t.name || 'Taxe').slice(0, 40),
+      kind: t.kind === 'vat' ? 'vat' : 'other',
+      rate: Math.max(0, Number(t.rate) || 0),
+      amount: round(t.amount),
+    }))
+    .filter((t) => t.amount > 0 || t.rate > 0);
   const mode = invoice.vatMode === 'inclus' || invoice.vatMode === 'exclu'
     ? invoice.vatMode
-    : (vat > 0 && subtotal === total ? 'inclus' : 'exclu');
-  const applicable = typeof invoice.vatApplicable === 'boolean'
-    ? invoice.vatApplicable
-    : vat > 0 || total > subtotal;
+    : (legacyVat > 0 && subtotal === total ? 'inclus' : 'exclu');
+  const taxes = snapshot.length
+    ? snapshot
+    : (legacyVat > 0 ? [{ name: 'TVA', kind: 'vat', rate: Number(invoice.vatRate || 0), amount: legacyVat }] : []);
+  const taxTotal = invoice.taxTotal === undefined
+    ? taxes.reduce((s, t) => s + t.amount, 0)
+    : round(invoice.taxTotal);
+  const vatTax = taxes.find((t) => t.kind === 'vat');
+  const applicable = taxes.length > 0
+    || (typeof invoice.vatApplicable === 'boolean' ? invoice.vatApplicable : legacyVat > 0 || total > subtotal);
+  const ht = invoice.ht !== undefined
+    ? round(invoice.ht)
+    : (mode === 'inclus' ? total - taxTotal : subtotal);
   return {
     subtotal,
-    vat,
+    vat: vatTax ? vatTax.amount : legacyVat,
+    taxTotal,
+    taxes,
     total,
     mode,
     applicable,
-    rate: Number(invoice.vatRate || 0),
-    ht: mode === 'inclus' ? total - vat : subtotal,
+    rate: Number(vatTax?.rate ?? invoice.vatRate ?? 0),
+    ht,
   };
 }
 
@@ -239,19 +328,22 @@ function invoicePage(invoice, db) {
     return `<tr><td>${escHtml(it.name || 'Article')}</td><td class="c">${escHtml(qty)}</td><td class="r">${money(price)}</td><td class="r">${money(lineTotal)}</td></tr>`;
   }).join('');
 
-  const vatBlock = info.applicable && info.rate > 0
+  const taxRows = info.taxes.map((t) => `
+        <div class="vat-row"><span>${escHtml(t.name)} ${fmtRateFr(t.rate)} % (${info.mode === 'inclus' ? 'incluse' : 'ajoutée'})</span><strong>${money(t.amount)}</strong></div>`).join('');
+  const vatBlock = info.taxes.length
     ? `
       <div class="vat-box">
-        <div class="vat-head"><span>TVA — ${escHtml(countryName)}</span><span>${fmtRateFr(info.rate)} %</span></div>
-        <div class="vat-row"><span>TVA ${fmtRateFr(info.rate)} % (${info.mode === 'inclus' ? 'incluse' : 'ajoutée'})</span><strong>${money(info.vat)}</strong></div>
+        <div class="vat-head"><span>Taxes — ${escHtml(countryName)}</span><span>${info.mode === 'inclus' ? 'Toutes taxes comprises' : 'Ajoutées au total HT'}</span></div>
+        ${taxRows}
+        <div class="vat-row vat-total"><span>Total des taxes ${info.mode === 'inclus' ? 'comprises dans le prix' : 'ajoutées'}</span><strong>${money(info.taxTotal)}</strong></div>
         <p>${info.mode === 'inclus'
-          ? `La TVA de ${fmtRateFr(info.rate)} % est incluse dans le total TTC : le montant hors taxes est de ${money(info.ht)}.`
-          : `La TVA de ${fmtRateFr(info.rate)} % est ajoutée au montant hors taxes pour obtenir le total TTC.`}</p>
+          ? `Les prix de cette facture sont toutes taxes comprises (TTC) : le montant hors taxes ressort à ${money(info.ht)}.`
+          : `Les taxes ci-dessus sont ajoutées au montant hors taxes pour obtenir le total TTC.`}</p>
       </div>`
     : `
       <div class="vat-box muted-box">
-        <div class="vat-head"><span>TVA — ${escHtml(countryName)}</span><span>—</span></div>
-        <div class="vat-row"><span>TVA non applicable sur cette facture</span><strong>${money(0)}</strong></div>
+        <div class="vat-head"><span>Taxes — ${escHtml(countryName)}</span><span>—</span></div>
+        <div class="vat-row"><span>Aucune taxe applicable sur cette facture</span><strong>${money(0)}</strong></div>
       </div>`;
 
   return `<!doctype html>
@@ -282,6 +374,7 @@ function invoicePage(invoice, db) {
   .vat-head{display:flex;justify-content:space-between;font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#065f46}
   .muted-box .vat-head{color:#475569}
   .vat-row{display:flex;justify-content:space-between;gap:16px;padding:8px 0 2px;font-size:15px}
+  .vat-total{border-top:1px solid #bbf7d0;margin-top:4px;padding-top:8px;font-weight:700}
   .vat-box p{margin:4px 0 0;font-size:12px;color:#475569;line-height:1.5}
   .note{border-left:4px solid #f77f00;background:#fff7ed;padding:10px 12px;border-radius:0 8px 8px 0;margin-top:20px;font-size:13px}
   footer{margin-top:28px;padding-top:14px;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px;line-height:1.6}
@@ -318,7 +411,7 @@ function invoicePage(invoice, db) {
   </section>
 
   <table>
-    <thead><tr><th>Désignation</th><th class="c">Qté</th><th class="r">Prix unitaire</th><th class="r">Montant</th></tr></thead>
+    <thead><tr><th>Désignation</th><th class="c">Qté</th><th class="r">Prix unitaire ${info.mode === 'inclus' ? 'TTC' : 'HT'}</th><th class="r">Montant ${info.mode === 'inclus' ? 'TTC' : 'HT'}</th></tr></thead>
     <tbody>${rows}</tbody>
   </table>
 
@@ -334,9 +427,9 @@ function invoicePage(invoice, db) {
   ${cancelled && invoice.cancelledAt ? `<div class="note"><strong>Facture annulée le ${fmtDateTimeFr(invoice.cancelledAt)}.</strong>${invoice.cancelReason ? ` Motif : ${escHtml(invoice.cancelReason)}` : ''}</div>` : ''}
 
   <footer>
-    ${info.applicable && info.rate > 0
-      ? `TVA au taux de ${fmtRateFr(info.rate)} % applicable en ${escHtml(countryName)} — ${escHtml(taxAuthority)}. `
-      : `TVA non applicable sur cette facture. `}
+    ${info.taxes.length
+      ? `${info.mode === 'inclus' ? 'Facture toutes taxes comprises (TTC)' : 'Facture avec taxes ajoutées au HT'} en ${escHtml(countryName)} — ${escHtml(taxAuthority)} : HT ${money(info.ht)} + taxes ${money(info.taxTotal)} = TTC ${money(info.total)}. `
+      : `Aucune taxe applicable sur cette facture. `}
     Facture ${escHtml(invoice.number || '')} émise le ${fmtDateTimeFr(invoice.createdAt)}.
   </footer>
 </main>
@@ -431,6 +524,7 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
         name: db.settings.businessName, address: db.settings.address, phone: db.settings.phone,
         taxId: db.settings.companyTaxId, rccm: db.settings.companyRccm, vatNumber: db.settings.vatNumber,
         vatEnabled: db.settings.vatEnabled, vatRate: db.settings.vatRate, vatMode: db.settings.vatMode,
+        additionalTaxes: sanitizeAdditionalTaxes(db.settings.additionalTaxes),
       },
     });
   }));
@@ -457,27 +551,39 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
       }));
     if (!items.length) fail(400, 'Aucune ligne à facturer');
     const subtotal = items.reduce((s, it) => s + it.lineTotal, 0);
-    const vat = vatOf(subtotal, db);
-    const total = db.settings.vatMode === 'inclus' ? subtotal : subtotal + vat;
+    /* Présentation choisie pour CETTE facture : toutes taxes comprises
+       (TTC) ou hors taxes + taxes ajoutées. À défaut, le réglage de
+       l'entreprise s'applique (TTC par défaut en Côte d'Ivoire). */
+    const taxMode = ['inclus', 'exclu'].includes(b.vatMode)
+      ? b.vatMode
+      : (['inclus', 'exclu'].includes(b.taxMode) ? b.taxMode : undefined);
+    const calc = taxesOf(subtotal, db, taxMode);
     const invoice = {
       id: uid('inv_'),
       number: nextInvoiceNumber(db),
       storeId: writeStore(req)?.id || '',
       saleId: sale?.id || '',
       clientName: client?.name || String(b.clientName || 'Client comptant'),
-      clientPhone: client?.phone || '',
+      clientPhone: client?.phone || String(b.clientPhone || '').slice(0, 40),
       clientAddress: String(b.clientAddress || ''),
       items,
       subtotal,
-      vatRate: vatRateOf(db),
-      vatMode: db.settings.vatMode === 'inclus' ? 'inclus' : 'exclu',
-      vatApplicable: !!db.settings.vatEnabled,
+      ht: calc.ht,
+      taxes: calc.taxes.map((t) => ({ name: t.name, kind: t.kind, rate: t.rate, amount: t.amount })),
+      taxTotal: calc.taxTotal,
+      vatRate: calc.vatRate,
+      vatMode: calc.mode,
+      pricesIncludeTax: calc.mode === 'inclus',
+      vatApplicable: calc.taxes.length > 0,
       currency: db.settings.currency || 'FCFA',
-      vat,
-      total,
+      vat: calc.vat,
+      total: calc.total,
       paid: sale ? round(sale.paid) : round(b.paid ?? 0),
       status: 'émise',
       note: String(b.note || ''),
+      source: sale ? 'sale' : (b.source === 'capture' ? 'capture' : 'manual'),
+      sourceRef: String(b.sourceRef || '').slice(0, 60),
+      sourceDate: String(b.sourceDate || '').slice(0, 40),
       createdAt: nowISO(),
       createdBy: req.user.name,
     };
@@ -489,8 +595,8 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
       ref: invoice.id, storeId: invoice.storeId, user: req.user.name,
       lines: [
         { account: '411', label: `Client ${invoice.clientName}`, debit: invoice.total },
-        ...(vat ? [{ account: '443', label: 'TVA facturée', credit: vat }] : []),
-        { account: '701', label: 'Ventes de marchandises', credit: invoice.total - vat },
+        ...calc.taxes.map((t) => ({ account: '443', label: `${t.name} facturée`, credit: t.amount })),
+        { account: '701', label: 'Ventes de marchandises', credit: invoice.total - calc.taxTotal },
       ],
     });
     audit({ action: 'invoice_create', actor: req.user, storeId: invoice.storeId, target: invoice.id, label: `Facture ${invoice.number} — ${invoice.total}` });
@@ -506,13 +612,14 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
     inv.status = 'annulée';
     inv.cancelledAt = nowISO();
     inv.cancelReason = String(req.body?.reason || '');
+    const cancelledInfo = invoiceVatInfo(inv);
     postEntry(db, {
       journal: 'OD', date: inv.cancelledAt, label: `Annulation facture ${inv.number}`,
       ref: inv.id, storeId: inv.storeId, user: req.user.name,
       lines: [
-        { account: '701', label: 'Annulation vente', debit: inv.total - inv.vat },
+        { account: '701', label: 'Annulation vente', debit: inv.total - cancelledInfo.taxTotal },
         { account: '411', label: 'Annulation créance', credit: inv.total },
-        ...(inv.vat ? [{ account: '443', label: 'Annulation TVA', debit: inv.vat }] : []),
+        ...cancelledInfo.taxes.map((t) => ({ account: '443', label: `Annulation ${t.name}`, debit: t.amount })),
       ],
     });
     save({ immediate: true });
@@ -580,6 +687,7 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
     }
     if (b.vatRate !== undefined) db.settings.vatRate = Math.min(30, Math.max(0, Number(b.vatRate)));
     if (['exclu', 'inclus'].includes(b.vatMode)) db.settings.vatMode = b.vatMode;
+    if (b.additionalTaxes !== undefined) db.settings.additionalTaxes = sanitizeAdditionalTaxes(b.additionalTaxes);
     save();
     audit({ action: 'settings_update', actor: req.user, label: 'Réglages comptables modifiés' });
     res.json({ ok: true });

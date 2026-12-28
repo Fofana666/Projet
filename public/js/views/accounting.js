@@ -2,11 +2,14 @@ import { api, state } from '../api.js';
 import {
   icon, money, num, esc, toast, emptyState, openModal, fmtDate, downloadText, toCSV,
 } from '../ui.js';
+import { recognizeInvoiceImage } from '../invoice-ocr.js';
 
 /* ==================================================================
    Comptabilité & factures (SYSCOHADA simplifiée)
    - Journaux équilibrés, balance, résultat
-   - Factures numérotées sans trou avec mentions IFU / RCCM / TVA
+   - Factures numérotées sans trou avec mentions IFU / RCCM / TVA,
+     toutes taxes comprises (TTC) par défaut en Côte d’Ivoire
+   - Création manuelle ou par capture photo d'une facture (OCR français)
    - Multi-devises (devise principale + devise secondaire au taux du jour)
    ================================================================== */
 
@@ -122,7 +125,7 @@ export async function renderAccounting(root, ctx) {
               </div>
               <div>
                 <div class="stat-label">TVA</div>
-                <div class="stat-value sm">${co.vatEnabled ? `${co.vatRate || 18}% — Côte d’Ivoire (${co.vatMode === 'inclus' ? 'TTC' : 'HT + TVA'})` : 'désactivée'}</div>
+                <div class="stat-value sm">${co.vatEnabled ? `${co.vatRate || 18}% — Côte d’Ivoire (${co.vatMode === 'exclu' ? 'HT + taxes' : 'TTC'})${(co.additionalTaxes || []).length ? ` + ${(co.additionalTaxes || []).length} taxe(s)` : ''}` : 'désactivée'}</div>
               </div>
               <div>
                 <div class="stat-label">Mentions</div>
@@ -136,15 +139,15 @@ export async function renderAccounting(root, ctx) {
             <div class="card-head"><h3>${icon('file')} Factures émises</h3></div>
             <div class="table-wrap">
               <table class="table">
-                <thead><tr><th>Numéro</th><th>Client</th><th>Date</th><th class="r">HT</th><th class="r">TVA</th><th class="r">Total</th><th>Statut</th><th></th></tr></thead>
+                <thead><tr><th>Numéro</th><th>Client</th><th>Date</th><th class="r">HT</th><th class="r">Taxes</th><th class="r">Total TTC</th><th>Statut</th><th></th></tr></thead>
                 <tbody>
                   ${invoices.invoices.length ? invoices.invoices.map((i) => `
                     <tr>
                       <td><strong>${esc(i.number)}</strong></td>
                       <td>${esc(i.clientName)}</td>
                       <td class="small">${fmtDate(i.createdAt, false)}</td>
-                      <td class="r">${money(i.subtotal)}</td>
-                      <td class="r">${money(i.vat)}</td>
+                      <td class="r">${money(i.ht ?? (i.vatMode === 'inclus' ? i.total - (i.taxTotal ?? i.vat ?? 0) : i.subtotal))}</td>
+                      <td class="r">${money(i.taxTotal ?? i.vat ?? 0)}</td>
                       <td class="r"><strong>${money(i.total)}</strong></td>
                       <td><span class="pill ${i.status === 'annulée' ? 'pill-danger' : 'pill-success'}">${esc(i.status)}</span></td>
                       <td class="r"><a class="btn btn-sm" target="_blank" rel="noopener" href="${invoiceUrl(i.id)}" title="Imprimer la facture">${icon('print')}</a></td>
@@ -196,6 +199,12 @@ export async function renderAccounting(root, ctx) {
 
   function legalSettings() {
     const c = invoices.company;
+    const taxRowHtml = (t = {}) => `
+      <div class="row lg-tax-row" style="gap:6px">
+        <input class="input lg-tax-name" placeholder="Nom de la taxe" value="${esc(t.name || '')}" style="flex:1" />
+        <input class="input lg-tax-rate" type="number" min="0" max="30" step="0.5" placeholder="%" value="${esc(t.rate ?? '')}" style="width:90px" />
+        <button type="button" class="btn btn-ghost btn-sm lg-tax-rm" title="Retirer cette taxe">✕</button>
+      </div>`;
     const m = openModal({
       title: 'Mentions légales des factures',
       body: `
@@ -217,17 +226,36 @@ export async function renderAccounting(root, ctx) {
         <div class="grid-2" style="margin-top:10px">
           <div class="field"><label>Taux de TVA (%)</label>
             <input class="input" id="lg-rate" type="number" min="0" max="30" step="0.5" value="${c.vatRate || 18}" /></div>
-          <div class="field"><label>Prix affichés</label>
+          <div class="field"><label>Présentation des prix</label>
             <select class="input" id="lg-mode">
-              <option value="exclu" ${c.vatMode === 'exclu' ? 'selected' : ''}>Hors taxes (TVA ajoutée)</option>
-              <option value="inclus" ${c.vatMode === 'inclus' ? 'selected' : ''}>TTC (TVA incluse)</option>
+              <option value="inclus" ${c.vatMode !== 'exclu' ? 'selected' : ''}>Toutes taxes comprises (TTC)</option>
+              <option value="exclu" ${c.vatMode === 'exclu' ? 'selected' : ''}>Hors taxes (taxes ajoutées)</option>
             </select></div>
         </div>
-        <div class="hint">En Côte d’Ivoire, le taux standard de TVA est de 18 %. La facture imprimée affiche le montant HT,
-          la TVA (18 %) et le total TTC, avec les mentions IFU, RCCM et numéro de TVA.</div>`,
+        <div class="field" style="margin-top:12px"><label>Taxes additionnelles comprises dans le prix (facultatif)</label>
+          <div id="lg-taxes" class="stack" style="gap:6px">
+            ${(c.additionalTaxes || []).map((t) => taxRowHtml(t)).join('')}
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="lg-tax-add" style="align-self:flex-start;margin-top:6px">+ Ajouter une taxe</button>
+          <span class="help">Nom + taux % de chaque taxe en plus de la TVA (par exemple une taxe locale). Elles sont détaillées sur la facture remise au client.</span>
+        </div>
+        <div class="hint">En Côte d’Ivoire, le taux standard de TVA est de 18 %. La facture client est présentée
+          toutes taxes comprises (TTC) par défaut : prix TTC, détail de la TVA et des autres taxes, total HT,
+          avec les mentions IFU, RCCM et numéro de TVA.</div>`,
       footer: '<button class="btn" data-cancel>Annuler</button><button class="btn btn-primary" data-ok>Enregistrer</button>',
     });
     m.overlay.querySelector('[data-cancel]').addEventListener('click', () => m.close());
+    const taxesBox = m.overlay.querySelector('#lg-taxes');
+    taxesBox?.addEventListener('click', (e) => {
+      const btn = e.target.closest('.lg-tax-rm');
+      if (btn) btn.closest('.lg-tax-row')?.remove();
+    });
+    m.overlay.querySelector('#lg-tax-add')?.addEventListener('click', () => {
+      const rows = taxesBox.querySelectorAll('.lg-tax-row');
+      if (rows.length >= 5) return toast('5 taxes additionnelles maximum', { type: 'danger' });
+      taxesBox.insertAdjacentHTML('beforeend', taxRowHtml());
+      taxesBox.querySelector('.lg-tax-row:last-child .lg-tax-name')?.focus();
+    });
     m.overlay.querySelector('[data-ok]').addEventListener('click', async () => {
       try {
         await api.put('/api/accounting/settings', {
@@ -238,6 +266,12 @@ export async function renderAccounting(root, ctx) {
           vatEnabled: m.overlay.querySelector('#lg-vat').checked,
           vatRate: Number(m.overlay.querySelector('#lg-rate').value || 18),
           vatMode: m.overlay.querySelector('#lg-mode').value,
+          additionalTaxes: [...m.overlay.querySelectorAll('.lg-tax-row')]
+            .map((row) => ({
+              name: row.querySelector('.lg-tax-name').value.trim(),
+              rate: Number(row.querySelector('.lg-tax-rate').value || 0),
+            }))
+            .filter((t) => t.name && t.rate > 0),
           invoicesEnabled: true,
         });
         m.close();
@@ -250,38 +284,284 @@ export async function renderAccounting(root, ctx) {
   async function newInvoice() {
     let sales = [];
     try { sales = await api.get('/api/sales?limit=20'); } catch { sales = []; }
+    const co = invoices.company || {};
+    const defaultTaxMode = co.vatMode === 'exclu' ? 'exclu' : 'inclus';
+    let mode = 'manual';
+    let captureFile = null;
+    let captureUrl = '';
+    let captureData = null;
+    let captureItems = [];
+    let captureBusy = false;
+
     const m = openModal({
       title: 'Nouvelle facture',
+      wide: true,
+      onClose: () => { if (captureUrl) URL.revokeObjectURL(captureUrl); },
       body: `
-        <div class="field"><label>Facturer une vente existante</label>
-          <select class="input" id="inv-sale">
-            <option value="">— Facture libre (service, travaux…) —</option>
-            ${sales.map((s) => `<option value="${esc(s.id)}">${esc(s.number)} · ${money(s.total)} · ${esc(s.clientName || 'Client comptant')}</option>`).join('')}
-          </select></div>
-        <div id="inv-free">
-          <div class="grid-2">
-            <div class="field"><label>Client</label><input class="input" id="inv-client" placeholder="Nom du client" /></div>
-            <div class="field"><label>Adresse (facultatif)</label><input class="input" id="inv-addr" /></div>
+        <div class="segmented" style="margin-bottom:14px">
+          <button type="button" data-inv-mode="manual" class="active">✍️ Saisie manuelle</button>
+          <button type="button" data-inv-mode="capture">📷 Capture d’une facture</button>
+        </div>
+
+        <div id="inv-manual">
+          <div class="field"><label>Facturer une vente existante</label>
+            <select class="input" id="inv-sale">
+              <option value="">— Facture libre (service, travaux…) —</option>
+              ${sales.map((s) => `<option value="${esc(s.id)}">${esc(s.number)} · ${money(s.total)} · ${esc(s.clientName || 'Client comptant')}</option>`).join('')}
+            </select></div>
+          <div id="inv-free">
+            <div class="grid-2">
+              <div class="field"><label>Client</label><input class="input" id="inv-client" placeholder="Nom du client" /></div>
+              <div class="field"><label>Adresse (facultatif)</label><input class="input" id="inv-addr" /></div>
+            </div>
+            <div class="grid-2">
+              <div class="field"><label>Désignation</label><input class="input" id="inv-item" placeholder="Ex : prestation de livraison" /></div>
+              <div class="field"><label>Montant</label><input class="input" id="inv-amount" type="number" min="0" step="100" /></div>
+            </div>
           </div>
-          <div class="grid-2">
-            <div class="field"><label>Désignation</label><input class="input" id="inv-item" placeholder="Ex : prestation de livraison" /></div>
-            <div class="field"><label>Montant</label><input class="input" id="inv-amount" type="number" min="0" step="100" /></div>
+        </div>
+
+        <div id="inv-capture" hidden>
+          <div class="insight info"><span class="ii">📷</span><div>
+            <strong>Capture automatique :</strong> prenez en photo ou importez la facture reçue
+            (photo nette, bien droite, bonne lumière). Client, articles, quantités et prix seront
+            remplis automatiquement — vous pourrez tout corriger avant d’émettre.
+          </div></div>
+          <input type="file" id="cap-file" accept="image/*" capture="environment" hidden />
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:10px">
+            <button type="button" class="btn" id="cap-pick">📷 Prendre / importer la facture</button>
+            <button type="button" class="btn btn-primary" id="cap-run" disabled>🔍 Lire la capture automatiquement</button>
           </div>
+          <div id="cap-preview" style="margin-top:10px"></div>
+          <div id="cap-status"></div>
+          <div id="cap-result" hidden>
+            <div class="grid-2" style="margin-top:12px">
+              <div class="field"><label>Client</label><input class="input" id="cap-client" placeholder="Nom du client lu sur la facture" /></div>
+              <div class="field"><label>Adresse (facultatif)</label><input class="input" id="cap-addr" /></div>
+              <div class="field"><label>Téléphone (facultatif)</label><input class="input" id="cap-phone" /></div>
+            </div>
+            <div class="field"><label>Articles lus automatiquement — vérifiez et corrigez si besoin</label>
+              <div id="cap-items"></div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" id="cap-add">+ Ajouter un article</button>
+            <div id="cap-totals" style="margin-top:10px"></div>
+            <div id="cap-detected" class="small muted" style="margin-top:8px"></div>
+            <details style="margin-top:8px">
+              <summary class="small muted">Texte lu sur la capture</summary>
+              <pre id="cap-raw" style="white-space:pre-wrap;font-size:.72rem;max-height:180px;overflow:auto;background:var(--bg-soft);padding:10px;border-radius:10px"></pre>
+            </details>
+          </div>
+        </div>
+
+        <div class="field" style="margin-top:14px"><label>Présentation des taxes sur la facture remise au client</label>
+          <select class="input" id="inv-tax-mode">
+            <option value="inclus" ${defaultTaxMode === 'inclus' ? 'selected' : ''}>Toutes taxes comprises (TTC) — TVA et taxes incluses dans les prix</option>
+            <option value="exclu" ${defaultTaxMode === 'exclu' ? 'selected' : ''}>Hors taxes — TVA et taxes ajoutées au total HT</option>
+          </select>
+          <span class="help">Côte d’Ivoire : TVA ${esc(co.vatRate || 18)} %${(co.additionalTaxes || []).length ? ` + ${(co.additionalTaxes || []).length} autre(s) taxe(s) configurée(s)` : ''}, détaillée(s) sur la facture.</span>
         </div>
         <div class="field"><label>Note (facultatif)</label><input class="input" id="inv-note" /></div>`,
       footer: '<button class="btn" data-cancel>Annuler</button><button class="btn btn-primary" data-ok>Émettre la facture</button>',
     });
-    const sel = m.overlay.querySelector('#inv-sale');
-    const free = m.overlay.querySelector('#inv-free');
+
+    const $ = (s) => m.overlay.querySelector(s);
+    const sel = $('#inv-sale');
+    const free = $('#inv-free');
+    const taxModeSel = $('#inv-tax-mode');
+
+    /* ----- Aperçu des taxes (miroir du calcul serveur) ----- */
+    function taxDefs() {
+      const defs = [];
+      if (co.vatEnabled) defs.push({ name: 'TVA', rate: Number(co.vatRate || 18) });
+      for (const t of co.additionalTaxes || []) defs.push({ name: t.name, rate: Number(t.rate || 0) });
+      return defs.filter((t) => t.rate > 0);
+    }
+    function previewTotals(amount) {
+      const defs = taxDefs();
+      const base = Math.round(Number(amount) || 0);
+      const taxMode = taxModeSel.value;
+      if (!defs.length || base <= 0) return { taxMode, defs, ht: base, taxTotal: 0, total: base, taxes: [] };
+      const combined = defs.reduce((s, t) => s + t.rate, 0);
+      if (taxMode === 'inclus') {
+        const ht = Math.round(base / (1 + combined / 100));
+        const taxes = defs.map((d) => ({ ...d, amount: Math.round(ht * d.rate / 100) }));
+        const adjust = base - ht - taxes.reduce((s, t) => s + t.amount, 0);
+        if (adjust) {
+          const main = taxes.find((t) => t.name === 'TVA') || taxes[0];
+          main.amount = Math.max(0, main.amount + adjust);
+        }
+        const taxTotal = taxes.reduce((s, t) => s + t.amount, 0);
+        return { taxMode, defs, ht: base - taxTotal, taxTotal, total: base, taxes };
+      }
+      const taxes = defs.map((d) => ({ ...d, amount: Math.round(base * d.rate / 100) }));
+      const taxTotal = taxes.reduce((s, t) => s + t.amount, 0);
+      return { taxMode, defs, ht: base, taxTotal, total: base + taxTotal, taxes };
+    }
+    function totalsHtml(amount) {
+      const p = previewTotals(amount);
+      if (!p.defs.length) {
+        return `<div class="total-line"><span>Aucune taxe applicable</span><span>${money(p.total)}</span></div>
+          <div class="total-line big"><span>Total</span><span>${money(p.total)}</span></div>`;
+      }
+      const detail = p.taxes.map((t) => `${esc(t.name)} ${t.rate} % : ${money(t.amount)}`).join(' · ');
+      return `<div class="total-line"><span>Total HT</span><span>${money(p.ht)}</span></div>
+        <div class="total-line"><span>${p.taxMode === 'inclus' ? 'Dont taxes comprises' : 'Taxes ajoutées'} (${detail})</span><span>${money(p.taxTotal)}</span></div>
+        <div class="total-line big"><span>Total TTC — toutes taxes comprises</span><span>${money(p.total)}</span></div>`;
+    }
+    function captureTotalAmount() {
+      return captureItems.reduce((s, it) => s + (Number(it.qty) || 0) * (Number(it.price) || 0), 0);
+    }
+    function renderCaptureItems() {
+      const box = $('#cap-items');
+      if (!box) return;
+      const inclus = taxModeSel.value === 'inclus';
+      box.innerHTML = captureItems.length ? `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Désignation</th><th style="width:90px">Qté</th><th style="width:150px">Prix ${inclus ? 'TTC' : 'HT'}</th><th class="num" style="width:140px">Total ${inclus ? 'TTC' : 'HT'}</th><th style="width:44px"></th></tr></thead>
+          <tbody>${captureItems.map((it, i) => `
+            <tr>
+              <td><input class="input cap-name" data-i="${i}" value="${esc(it.name || '')}" placeholder="Désignation" /></td>
+              <td><input class="input cap-qty" data-i="${i}" type="number" min="0" step="any" value="${esc(it.qty ?? 1)}" /></td>
+              <td><input class="input cap-price" data-i="${i}" type="number" min="0" step="any" value="${esc(it.price ?? 0)}" /></td>
+              <td class="num strong cap-total">${money((Number(it.qty) || 0) * (Number(it.price) || 0))}</td>
+              <td><button type="button" class="btn btn-ghost btn-sm" data-rm="${i}" title="Retirer">✕</button></td>
+            </tr>`).join('')}
+          </tbody>
+        </table></div>`
+        : `<div class="insight warning"><span class="ii">⚠️</span><div>Aucun article détecté dans la capture. Ajoutez les lignes à la main, ou basculez en saisie manuelle.</div></div>`;
+      const totalsBox = $('#cap-totals');
+      if (totalsBox) totalsBox.innerHTML = totalsHtml(captureTotalAmount());
+      box.querySelectorAll('.cap-name').forEach((el) => el.addEventListener('input', (e) => {
+        captureItems[Number(e.target.dataset.i)].name = e.target.value;
+      }));
+      const onNum = (e) => {
+        const i = Number(e.target.dataset.i);
+        if (e.target.classList.contains('cap-qty')) captureItems[i].qty = e.target.value;
+        else captureItems[i].price = e.target.value;
+        const cell = e.target.closest('tr')?.querySelector('.cap-total');
+        if (cell) cell.textContent = money((Number(captureItems[i].qty) || 0) * (Number(captureItems[i].price) || 0));
+        if (totalsBox) totalsBox.innerHTML = totalsHtml(captureTotalAmount());
+      };
+      box.querySelectorAll('.cap-qty, .cap-price').forEach((el) => el.addEventListener('input', onNum));
+      box.querySelectorAll('[data-rm]').forEach((btn) => btn.addEventListener('click', () => {
+        captureItems.splice(Number(btn.dataset.rm), 1);
+        renderCaptureItems();
+      }));
+    }
+
+    /* ----- Choix du mode : manuel ou capture ----- */
+    function setMode(next) {
+      mode = next;
+      m.overlay.querySelectorAll('[data-inv-mode]').forEach((b) => b.classList.toggle('active', b.dataset.invMode === next));
+      $('#inv-manual').hidden = next !== 'manual';
+      $('#inv-capture').hidden = next !== 'capture';
+    }
+    m.overlay.querySelectorAll('[data-inv-mode]').forEach((btn) => btn.addEventListener('click', () => setMode(btn.dataset.invMode)));
     sel.addEventListener('change', () => { free.hidden = !!sel.value; });
+    taxModeSel.addEventListener('change', () => renderCaptureItems());
+
+    /* ----- Capture : photo, lecture OCR, remplissage ----- */
+    function setOcrStatus(kind, msg) {
+      const boxEl = $('#cap-status');
+      if (!boxEl) return;
+      boxEl.innerHTML = msg
+        ? `<div class="insight ${kind || 'info'}" style="margin-top:10px"><span class="ii">${kind === 'danger' ? '⛔' : kind === 'warning' ? '⚠️' : kind === 'success' ? '✅' : '📷'}</span><div>${esc(msg)}</div></div>`
+        : '';
+    }
+    $('#cap-pick')?.addEventListener('click', () => $('#cap-file')?.click());
+    $('#cap-file')?.addEventListener('change', (e) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        setOcrStatus('danger', 'Ce fichier n’est pas une image. Prenez une photo de la facture.');
+        return;
+      }
+      if (file.size > 12 * 1024 * 1024) {
+        setOcrStatus('danger', 'Photo trop lourde (12 Mo maximum).');
+        return;
+      }
+      captureFile = file;
+      if (captureUrl) URL.revokeObjectURL(captureUrl);
+      captureUrl = URL.createObjectURL(file);
+      $('#cap-preview').innerHTML = `<img src="${esc(captureUrl)}" alt="Facture capturée" style="max-width:100%;max-height:280px;border-radius:10px;border:1px solid var(--border)" />`;
+      $('#cap-run').disabled = false;
+      setOcrStatus('info', `Photo prête (${file.name || 'capture'}). Lancez la lecture automatique.`);
+    });
+    $('#cap-run')?.addEventListener('click', async () => {
+      if (!captureFile || captureBusy) return;
+      captureBusy = true;
+      const btn = $('#cap-run');
+      btn.disabled = true;
+      const progressLabel = (info) => {
+        const status = String(info?.status || '');
+        if (status.includes('recognizing')) return `Lecture des articles… ${Math.round((Number(info.progress) || 0) * 100)} %`;
+        if (status.includes('traineddata') || status.includes('language')) return 'Chargement du français pour l’OCR…';
+        if (status.includes('core')) return 'Chargement du moteur de lecture…';
+        return 'Lecture de la capture…';
+      };
+      setOcrStatus('info', 'Lecture de la capture… (la première fois, le lecteur français se prépare quelques secondes.)');
+      try {
+        const parsed = await recognizeInvoiceImage(captureFile, {
+          onProgress: (info) => setOcrStatus('info', progressLabel(info)),
+        });
+        captureData = parsed;
+        captureItems = parsed.items.map((it) => ({ name: it.name, qty: it.qty, price: it.price }));
+        if (!captureItems.length) captureItems = [{ name: '', qty: 1, price: 0 }];
+        if (parsed.clientName) $('#cap-client').value = parsed.clientName;
+        if (parsed.clientAddress) $('#cap-addr').value = parsed.clientAddress;
+        if (parsed.clientPhone) $('#cap-phone').value = parsed.clientPhone;
+        const detected = [];
+        if (parsed.invoiceNumber) detected.push(`N° source : ${parsed.invoiceNumber}`);
+        if (parsed.date) detected.push(`Date source : ${parsed.date}`);
+        if (parsed.totals?.totalTtc) detected.push(`Total lu sur la capture : ${money(parsed.totals.totalTtc)}`);
+        $('#cap-detected').textContent = detected.join(' · ');
+        $('#cap-raw').textContent = parsed.rawText || '';
+        if (!$('#inv-note').value.trim() && (parsed.invoiceNumber || parsed.date)) {
+          $('#inv-note').value = `D’après la facture capturée${parsed.invoiceNumber ? ` n° ${parsed.invoiceNumber}` : ''}${parsed.date ? ` du ${parsed.date}` : ''} — lignes lues automatiquement puis vérifiées.`;
+        }
+        $('#cap-result').hidden = false;
+        renderCaptureItems();
+        if (parsed.items.length) {
+          setOcrStatus('success', `${parsed.items.length} article(s) lu(s) automatiquement. Vérifiez les désignations, quantités et prix avant d’émettre.`);
+        } else {
+          setOcrStatus('warning', 'Aucun article n’a pu être lu sur cette photo : reprenez-en une plus nette, ou complétez les lignes à la main ci-dessous.');
+        }
+      } catch (err) {
+        setOcrStatus('danger', `${err.message} Vous pouvez aussi basculer en « Saisie manuelle ».`);
+      } finally {
+        captureBusy = false;
+        btn.disabled = !captureFile;
+      }
+    });
+    $('#cap-add')?.addEventListener('click', () => {
+      captureItems.push({ name: '', qty: 1, price: 0 });
+      renderCaptureItems();
+    });
+
     m.overlay.querySelector('[data-cancel]').addEventListener('click', () => m.close());
     m.overlay.querySelector('[data-ok]').addEventListener('click', async () => {
-      const body = { note: m.overlay.querySelector('#inv-note').value };
-      if (sel.value) body.saleId = sel.value;
-      else {
-        body.clientName = m.overlay.querySelector('#inv-client').value;
-        body.clientAddress = m.overlay.querySelector('#inv-addr').value;
-        body.items = [{ name: m.overlay.querySelector('#inv-item').value || 'Prestation', qty: 1, price: Number(m.overlay.querySelector('#inv-amount').value || 0) }];
+      const body = { note: $('#inv-note').value, vatMode: taxModeSel.value };
+      if (mode === 'manual' && sel.value) {
+        body.saleId = sel.value;
+      } else if (mode === 'manual') {
+        body.clientName = $('#inv-client').value;
+        body.clientAddress = $('#inv-addr').value;
+        body.items = [{ name: $('#inv-item').value || 'Prestation', qty: 1, price: Number($('#inv-amount').value || 0) }];
+        body.source = 'manual';
+      } else {
+        if (!captureData) return m.setError('Lancez d’abord la lecture de la capture, ou basculez en saisie manuelle.');
+        const items = captureItems
+          .map((it) => ({ name: String(it.name || '').trim(), qty: Number(it.qty || 0), price: Number(it.price || 0) }))
+          .filter((it) => it.name && it.qty > 0);
+        if (!items.length) return m.setError('Ajoutez au moins un article lu ou saisi dans la capture.');
+        if (items.some((it) => !(it.price >= 0))) return m.setError('Prix invalide sur un article.');
+        body.clientName = $('#cap-client').value;
+        body.clientAddress = $('#cap-addr').value;
+        body.clientPhone = $('#cap-phone').value;
+        body.items = items;
+        body.source = 'capture';
+        body.sourceRef = captureData.invoiceNumber || '';
+        body.sourceDate = captureData.date || '';
       }
       try {
         const res = await api.post('/api/invoices', body);

@@ -35,6 +35,7 @@ const publicToken = () => crypto.randomBytes(9).toString('base64url').replace(/[
 /* ------------------------------------------------------------------ */
 export function migrationCommerce(db) {
   const s = db.settings;
+  if (!db.meta || typeof db.meta !== 'object') db.meta = {};
   const ownerCountry = String(s.paymentCountry || s.ownerPhoneCountry || 'CI').trim().toUpperCase() || 'CI';
   const defaults = {
     loyaltyEnabled: false,
@@ -65,7 +66,13 @@ export function migrationCommerce(db) {
        ne s'applique que si le réglage n'a jamais été enregistré. */
     vatEnabled: ownerCountry === 'CI',
     vatRate: 18,
-    vatMode: 'exclu',              // exclu = prix HT | inclus = prix TTC
+    /* Facture client toutes taxes comprises par défaut en Côte d’Ivoire :
+       les prix saisis sont TTC et la TVA (18 %) est incluse dedans. */
+    vatMode: ownerCountry === 'CI' ? 'inclus' : 'exclu',
+    /* Taxes additionnelles éventuelles (nom + taux %), elles aussi
+       comprises dans le prix TTC quand vatMode = 'inclus'.
+       Exemple : [{ name: 'Taxe locale', rate: 2 }] */
+    additionalTaxes: [],
     invoiceYear: 0,
     /* Fidélité avancée */
     loyaltyRedeemOnline: true,
@@ -75,6 +82,14 @@ export function migrationCommerce(db) {
   };
   for (const [k, v] of Object.entries(defaults)) {
     if (s[k] === undefined) s[k] = v;
+  }
+  /* Une seule fois : les installations ivoiriennes déjà créées avec le
+     mode « HT + TVA ajoutée » par défaut passent en présentation
+     toutes taxes comprises (TTC), comme demandé pour la facture remise
+     au client. Les réglages faits ensuite restent libres. */
+  if (ownerCountry === 'CI' && !db.meta.invoiceTaxesTtcV1) {
+    if (s.vatMode === 'exclu') s.vatMode = 'inclus';
+    db.meta.invoiceTaxesTtcV1 = true;
   }
   for (const key of ['cashSessions', 'stockCounts', 'promotions', 'expenses']) {
     if (!Array.isArray(db[key])) db[key] = [];

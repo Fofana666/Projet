@@ -17,6 +17,7 @@ export async function renderAccounting(root, ctx) {
   let invoices = null;
   let currency = null;
   let year = new Date().getFullYear();
+  const invoiceUrl = (id) => `/facture/${encodeURIComponent(id)}?token=${encodeURIComponent(state.token || '')}${state.store ? `&store=${encodeURIComponent(state.store)}` : ''}`;
 
   root.innerHTML = '<div class="center"><div class="spinner"></div></div>';
 
@@ -121,7 +122,7 @@ export async function renderAccounting(root, ctx) {
               </div>
               <div>
                 <div class="stat-label">TVA</div>
-                <div class="stat-value sm">${co.vatEnabled ? `${co.vatRate}% (${co.vatMode})` : 'désactivée'}</div>
+                <div class="stat-value sm">${co.vatEnabled ? `${co.vatRate || 18}% — Côte d’Ivoire (${co.vatMode === 'inclus' ? 'TTC' : 'HT + TVA'})` : 'désactivée'}</div>
               </div>
               <div>
                 <div class="stat-label">Mentions</div>
@@ -146,7 +147,7 @@ export async function renderAccounting(root, ctx) {
                       <td class="r">${money(i.vat)}</td>
                       <td class="r"><strong>${money(i.total)}</strong></td>
                       <td><span class="pill ${i.status === 'annulée' ? 'pill-danger' : 'pill-success'}">${esc(i.status)}</span></td>
-                      <td class="r"><a class="btn btn-sm" target="_blank" rel="noopener" href="/facture/${esc(i.id)}">${icon('print')}</a></td>
+                      <td class="r"><a class="btn btn-sm" target="_blank" rel="noopener" href="${invoiceUrl(i.id)}" title="Imprimer la facture">${icon('print')}</a></td>
                     </tr>`).join('') : `<tr><td colspan="8">${emptyState('file', 'Aucune facture',
     'Créez une facture depuis une vente ou pour un service. La numérotation est continue : aucun trou, même en cas d\'annulation.')}</td></tr>`}
                 </tbody>
@@ -212,7 +213,7 @@ export async function renderAccounting(root, ctx) {
         </div>
         <label class="row" style="gap:9px;align-items:center;margin-top:8px">
           <input type="checkbox" id="lg-vat" ${c.vatEnabled ? 'checked' : ''} style="width:20px;height:20px;accent-color:var(--brand-600)" />
-          <span>Appliquer la TVA sur les factures</span></label>
+          <span>Appliquer la TVA sur les factures — Côte d’Ivoire (18 % par défaut)</span></label>
         <div class="grid-2" style="margin-top:10px">
           <div class="field"><label>Taux de TVA (%)</label>
             <input class="input" id="lg-rate" type="number" min="0" max="30" step="0.5" value="${c.vatRate || 18}" /></div>
@@ -222,8 +223,8 @@ export async function renderAccounting(root, ctx) {
               <option value="inclus" ${c.vatMode === 'inclus' ? 'selected' : ''}>TTC (TVA incluse)</option>
             </select></div>
         </div>
-        <div class="hint">Ces mentions apparaissent sur chaque facture — exigées par la DGI (Côte d'Ivoire),
-          la DGI (Sénégal), la DGI (Burkina) et les autres administrations de la zone.</div>`,
+        <div class="hint">En Côte d’Ivoire, le taux standard de TVA est de 18 %. La facture imprimée affiche le montant HT,
+          la TVA (18 %) et le total TTC, avec les mentions IFU, RCCM et numéro de TVA.</div>`,
       footer: '<button class="btn" data-cancel>Annuler</button><button class="btn btn-primary" data-ok>Enregistrer</button>',
     });
     m.overlay.querySelector('[data-cancel]').addEventListener('click', () => m.close());
@@ -286,7 +287,7 @@ export async function renderAccounting(root, ctx) {
         const res = await api.post('/api/invoices', body);
         m.close();
         toast(`Facture ${res.invoice.number} émise`, { type: 'success' });
-        window.open(`/facture/${res.invoice.id}`, '_blank');
+        window.open(invoiceUrl(res.invoice.id), '_blank');
         load();
       } catch (err) { toast(err.message, { type: 'danger' }); }
     });

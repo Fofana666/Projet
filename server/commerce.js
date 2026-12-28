@@ -35,6 +35,7 @@ const publicToken = () => crypto.randomBytes(9).toString('base64url').replace(/[
 /* ------------------------------------------------------------------ */
 export function migrationCommerce(db) {
   const s = db.settings;
+  const ownerCountry = String(s.paymentCountry || s.ownerPhoneCountry || 'CI').trim().toUpperCase() || 'CI';
   const defaults = {
     loyaltyEnabled: false,
     loyaltyPointPerAmount: 1000,       // 1 point par 1 000 FCFA dépensés
@@ -59,7 +60,10 @@ export function migrationCommerce(db) {
     companyTaxId: '',              // IFU / NIF
     companyRccm: '',               // RCCM
     vatNumber: '',                 // numéro de TVA
-    vatEnabled: false,
+    /* Côte d'Ivoire : TVA standard de 18 % active par défaut sur les
+       factures (modifiable/désactivable dans Mentions légales). Ce défaut
+       ne s'applique que si le réglage n'a jamais été enregistré. */
+    vatEnabled: ownerCountry === 'CI',
     vatRate: 18,
     vatMode: 'exclu',              // exclu = prix HT | inclus = prix TTC
     invoiceYear: 0,

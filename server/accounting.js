@@ -23,6 +23,18 @@ const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).cat
   return res.status(status).json({ error: status >= 500 ? 'Erreur serveur' : (err?.message || 'Requête refusée'), ...(err?.extra || {}) });
 });
 const round = (n) => Math.round(Number(n) || 0);
+const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+}[c]));
+const fmtRateFr = (n) => Number(n || 0).toLocaleString('fr-FR', {
+  minimumFractionDigits: 0, maximumFractionDigits: 2,
+});
+const fmtDateTimeFr = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? escHtml(iso || '')
+    : d.toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' });
+};
 
 /* ------------------------------------------------------------------ */
 /*  Plan de comptes (extrait SYSCOHADA révisé, adapté au commerce)     */
@@ -164,12 +176,172 @@ export function nextInvoiceNumber(db) {
   return `${prefix}${String(last + 1).padStart(4, '0')}`;
 }
 
+export function vatRateOf(db = getDb()) {
+  const raw = db.settings?.vatRate;
+  const rate = Number(raw);
+  return raw === undefined || raw === null || raw === '' || Number.isNaN(rate) ? 18 : rate;
+}
+
 export function vatOf(amount, db = getDb()) {
   const s = db.settings;
   if (!s.vatEnabled) return 0;
-  const rate = Number(s.vatRate || 18);
+  const rate = vatRateOf(db);
   if (s.vatMode === 'inclus') return round(amount - amount / (1 + rate / 100));
   return round(amount * (rate / 100));
+}
+
+function invoiceVatInfo(invoice) {
+  const subtotal = round(invoice.subtotal);
+  const vat = round(invoice.vat);
+  const total = round(invoice.total);
+  const mode = invoice.vatMode === 'inclus' || invoice.vatMode === 'exclu'
+    ? invoice.vatMode
+    : (vat > 0 && subtotal === total ? 'inclus' : 'exclu');
+  const applicable = typeof invoice.vatApplicable === 'boolean'
+    ? invoice.vatApplicable
+    : vat > 0 || total > subtotal;
+  return {
+    subtotal,
+    vat,
+    total,
+    mode,
+    applicable,
+    rate: Number(invoice.vatRate || 0),
+    ht: mode === 'inclus' ? total - vat : subtotal,
+  };
+}
+
+function invoicePage(invoice, db) {
+  const s = db.settings || {};
+  const store = (db.stores || []).find((x) => x.id === invoice.storeId) || null;
+  const info = invoiceVatInfo(invoice);
+  const currency = invoice.currency || s.currency || 'FCFA';
+  const money = (n) => `${round(n).toLocaleString('fr-FR')} ${escHtml(currency)}`;
+  const countryCode = String(s.paymentCountry || s.ownerPhoneCountry || 'CI').trim().toUpperCase() || 'CI';
+  const isCI = countryCode === 'CI';
+  const countryName = isCI ? 'Côte d’Ivoire' : countryCode;
+  const taxAuthority = isCI ? 'Direction Générale des Impôts (DGI)' : 'administration fiscale compétente';
+  const sellerName = store?.name || s.businessName || 'Entreprise';
+  const sellerAddress = store?.address || s.address || '';
+  const sellerPhone = store?.phone || s.phone || '';
+  const legalLines = [
+    ['IFU / NIF', s.companyTaxId],
+    ['RCCM', s.companyRccm],
+    ['N° TVA', s.vatNumber],
+  ].filter(([, v]) => String(v || '').trim());
+  const paid = round(invoice.paid);
+  const due = info.total - paid;
+  const cancelled = invoice.status === 'annulée';
+  const rows = (invoice.items || []).map((it) => {
+    const qty = Number(it.qty || 0);
+    const price = Number(it.price || 0);
+    const lineTotal = it.lineTotal === undefined ? round(qty * price) : round(it.lineTotal);
+    return `<tr><td>${escHtml(it.name || 'Article')}</td><td class="c">${escHtml(qty)}</td><td class="r">${money(price)}</td><td class="r">${money(lineTotal)}</td></tr>`;
+  }).join('');
+
+  const vatBlock = info.applicable && info.rate > 0
+    ? `
+      <div class="vat-box">
+        <div class="vat-head"><span>TVA — ${escHtml(countryName)}</span><span>${fmtRateFr(info.rate)} %</span></div>
+        <div class="vat-row"><span>TVA ${fmtRateFr(info.rate)} % (${info.mode === 'inclus' ? 'incluse' : 'ajoutée'})</span><strong>${money(info.vat)}</strong></div>
+        <p>${info.mode === 'inclus'
+          ? `La TVA de ${fmtRateFr(info.rate)} % est incluse dans le total TTC : le montant hors taxes est de ${money(info.ht)}.`
+          : `La TVA de ${fmtRateFr(info.rate)} % est ajoutée au montant hors taxes pour obtenir le total TTC.`}</p>
+      </div>`
+    : `
+      <div class="vat-box muted-box">
+        <div class="vat-head"><span>TVA — ${escHtml(countryName)}</span><span>—</span></div>
+        <div class="vat-row"><span>TVA non applicable sur cette facture</span><strong>${money(0)}</strong></div>
+      </div>`;
+
+  return `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Facture ${escHtml(invoice.number || '')} — ${escHtml(sellerName)}</title>
+<style>
+  :root{color-scheme:light}
+  *{box-sizing:border-box}
+  body{margin:0;padding:20px;background:#f1f5f9;color:#0f172a;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  .sheet{max-width:840px;margin:0 auto;background:#fff;border-radius:14px;padding:34px;box-shadow:0 12px 34px rgba(15,23,42,.12);position:relative}
+  .sheet:before{content:"";position:absolute;inset:0 0 auto 0;height:6px;border-radius:14px 14px 0 0;background:linear-gradient(90deg,#009e60 0 34%,#fff 34% 66%,#f77f00 66%)}
+  header{display:flex;justify-content:space-between;gap:24px;padding-top:4px}
+  h1{font-size:15px;margin:0 0 6px} .seller{font-size:22px;font-weight:800;margin:0} .doc{font-size:28px;font-weight:800;letter-spacing:.04em;text-align:right;margin:0}
+  .muted{color:#64748b;font-size:13px;line-height:1.55} .small{font-size:12px}
+  .legal{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}.legal span{border:1px solid #e2e8f0;border-radius:999px;padding:3px 9px;background:#f8fafc}
+  .badge{display:inline-block;margin-top:8px;padding:4px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700}
+  .badge.cancelled{background:#fee2e2;color:#991b1b}
+  .parties{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:26px 0}
+  .box{border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px}.box h2{font-size:12px;text-transform:uppercase;color:#64748b;margin:0 0 8px;letter-spacing:.06em}.box p{margin:0;line-height:1.55}
+  table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:14px}
+  th{font-size:12px;text-transform:uppercase;color:#64748b;text-align:left;padding:8px;border-bottom:2px solid #e2e8f0}
+  td{padding:9px 8px;border-bottom:1px solid #eef2f7;vertical-align:top}.c{text-align:center}.r{text-align:right;white-space:nowrap}
+  .totals{width:360px;margin-left:auto}
+  .tot{display:flex;justify-content:space-between;gap:16px;padding:7px 0;font-size:14px}
+  .tot.grand{font-size:20px;font-weight:800;border-top:2px solid #0f172a;margin-top:6px;padding-top:12px}
+  .vat-box{border:2px solid #009e60;background:#f0fdf4;border-radius:12px;padding:14px 16px;margin:18px 0 8px}
+  .vat-box.muted-box{border-color:#cbd5e1;background:#f8fafc}
+  .vat-head{display:flex;justify-content:space-between;font-size:13px;font-weight:800;text-transform:uppercase;letter-spacing:.05em;color:#065f46}
+  .muted-box .vat-head{color:#475569}
+  .vat-row{display:flex;justify-content:space-between;gap:16px;padding:8px 0 2px;font-size:15px}
+  .vat-box p{margin:4px 0 0;font-size:12px;color:#475569;line-height:1.5}
+  .note{border-left:4px solid #f77f00;background:#fff7ed;padding:10px 12px;border-radius:0 8px 8px 0;margin-top:20px;font-size:13px}
+  footer{margin-top:28px;padding-top:14px;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px;line-height:1.6}
+  .actions{text-align:center;margin-top:18px}.btn{border:0;border-radius:10px;background:#0f766e;color:#fff;padding:11px 18px;font-size:14px;font-weight:700;cursor:pointer}
+  @media(max-width:640px){body{padding:10px}.sheet{padding:22px}header,.parties{grid-template-columns:1fr;display:block}.doc{text-align:left;margin-top:14px}.totals{width:100%}}
+  @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;border-radius:0;max-width:none}.actions{display:none}}
+</style></head><body>
+<main class="sheet">
+  <header>
+    <div>
+      <p class="seller">${escHtml(sellerName)}</p>
+      ${sellerAddress ? `<p class="muted" style="margin:4px 0 0">${escHtml(sellerAddress)}</p>` : ''}
+      ${sellerPhone ? `<p class="muted" style="margin:0">Tél : ${escHtml(sellerPhone)}</p>` : ''}
+      ${legalLines.length ? `<div class="legal small">${legalLines.map(([k, v]) => `<span><strong>${escHtml(k)} :</strong> ${escHtml(v)}</span>`).join('')}</div>` : ''}
+    </div>
+    <div>
+      <h1 class="doc">FACTURE</h1>
+      <p style="margin:4px 0 0;text-align:right"><strong>${escHtml(invoice.number || '')}</strong></p>
+      <p class="muted" style="margin:2px 0 0;text-align:right">Émise le ${fmtDateTimeFr(invoice.createdAt)}</p>
+      <p style="margin:6px 0 0;text-align:right"><span class="badge ${cancelled ? 'cancelled' : ''}">${escHtml(invoice.status || 'émise')}</span></p>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box"><h2>Facturé à</h2><p><strong>${escHtml(invoice.clientName || 'Client comptant')}</strong>
+      ${invoice.clientAddress ? `<br/>${escHtml(invoice.clientAddress)}` : ''}
+      ${invoice.clientPhone ? `<br/>Tél : ${escHtml(invoice.clientPhone)}` : ''}</p></div>
+    <div class="box"><h2>Émetteur</h2><p><strong>${escHtml(sellerName)}</strong>
+      ${sellerAddress ? `<br/>${escHtml(sellerAddress)}` : ''}
+      ${sellerPhone ? `<br/>Tél : ${escHtml(sellerPhone)}` : ''}
+      ${s.companyTaxId ? `<br/>IFU / NIF : ${escHtml(s.companyTaxId)}` : ''}
+      ${s.companyRccm ? `<br/>RCCM : ${escHtml(s.companyRccm)}` : ''}
+      ${s.vatNumber ? `<br/>N° TVA : ${escHtml(s.vatNumber)}` : ''}</p></div>
+  </section>
+
+  <table>
+    <thead><tr><th>Désignation</th><th class="c">Qté</th><th class="r">Prix unitaire</th><th class="r">Montant</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+
+  <section class="totals" aria-label="Totaux et TVA">
+    <div class="tot"><span>Total HT</span><span>${money(info.ht)}</span></div>
+    ${vatBlock}
+    <div class="tot grand"><span>Total TTC</span><span>${money(info.total)}</span></div>
+    ${paid ? `<div class="tot"><span>Montant payé</span><span>${money(paid)}</span></div>` : ''}
+    ${due > 0 ? `<div class="tot"><span>Reste à payer</span><strong>${money(due)}</strong></div>` : ''}
+  </section>
+
+  ${invoice.note ? `<div class="note">${escHtml(invoice.note)}</div>` : ''}
+  ${cancelled && invoice.cancelledAt ? `<div class="note"><strong>Facture annulée le ${fmtDateTimeFr(invoice.cancelledAt)}.</strong>${invoice.cancelReason ? ` Motif : ${escHtml(invoice.cancelReason)}` : ''}</div>` : ''}
+
+  <footer>
+    ${info.applicable && info.rate > 0
+      ? `TVA au taux de ${fmtRateFr(info.rate)} % applicable en ${escHtml(countryName)} — ${escHtml(taxAuthority)}. `
+      : `TVA non applicable sur cette facture. `}
+    Facture ${escHtml(invoice.number || '')} émise le ${fmtDateTimeFr(invoice.createdAt)}.
+  </footer>
+</main>
+<div class="actions"><button class="btn" onclick="window.print()">Imprimer / Enregistrer en PDF</button></div>
+</body></html>`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -297,7 +469,10 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
       clientAddress: String(b.clientAddress || ''),
       items,
       subtotal,
-      vatRate: Number(db.settings.vatRate || 0),
+      vatRate: vatRateOf(db),
+      vatMode: db.settings.vatMode === 'inclus' ? 'inclus' : 'exclu',
+      vatApplicable: !!db.settings.vatEnabled,
+      currency: db.settings.currency || 'FCFA',
       vat,
       total,
       paid: sale ? round(sale.paid) : round(b.paid ?? 0),
@@ -343,6 +518,25 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
     save({ immediate: true });
     audit({ action: 'invoice_cancel', actor: req.user, storeId: inv.storeId, target: inv.id, label: `Facture ${inv.number} annulée`, severity: 'warning' });
     res.json({ invoice: inv });
+  }));
+
+  /* Page imprimable de la facture (lien utilisé dans Comptabilité).
+     Le jeton peut venir du header ou de ?token=... : la page s'ouvre dans
+     un nouvel onglet, sans accès aux autres données de l'application. */
+  app.get('/facture/:id', requireAuth, requirePerm('reports.view'), wrap((req, res) => {
+    const db = getDb();
+    const scope = scopeOf(req);
+    const invoice = (db.invoices || []).find((i) => i.id === req.params.id);
+    if (!invoice) fail(404, 'Facture introuvable');
+    if (invoice.storeId && scope.id && invoice.storeId !== scope.id) {
+      fail(403, 'Facture hors de la boutique courante');
+    }
+    res.set({
+      'Cache-Control': 'no-store',
+      'X-Robots-Tag': 'noindex, nofollow',
+      'Referrer-Policy': 'no-referrer',
+    });
+    res.type('html').send(invoicePage(invoice, db));
   }));
 
   /* ------------------------- Multi-devises ----------------------- */

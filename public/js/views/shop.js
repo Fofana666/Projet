@@ -1,5 +1,6 @@
 import { api, state } from '../api.js';
 import { esc, icon, money, num, toast, openModal } from '../ui.js';
+import { openReturnModal } from '../return-modal.js';
 
 const emoji = (product) => {
   const name = String(product.name || '').toLowerCase();
@@ -122,8 +123,21 @@ export async function renderShopSales(root, ctx) {
 
   function showSale(sale) {
     if (!sale) return;
-    const m = openModal({ title: `Vente ${sale.number}`, body: `<div class="shop-receipt"><p>${esc(sale.cashierName || '')} · ${esc(new Date(sale.createdAt).toLocaleString('fr-FR'))}</p>${(sale.items || []).map((item) => `<div><span>${num(item.qty)} × ${esc(item.name)}</span><strong>${money(item.lineTotal ?? item.price * item.qty)}</strong></div>`).join('')}<div class="shop-receipt-total"><span>Total</span><strong>${money(sale.total)}</strong></div><p>${sale.cancelled ? 'Vente annulée' : Number(sale.due) > 0 ? `Reste à payer : ${money(sale.due)}` : 'Payée'}</p></div>`, footer: '<button class="btn btn-primary" data-close>Fermer</button>' });
+    const canReturn = !sale.cancelled && (state.user?.role === 'owner' || sale.cashierId === state.user?.id);
+    const m = openModal({ title: `Vente ${sale.number}`, body: `<div class="shop-receipt"><p>${esc(sale.cashierName || '')} · ${esc(new Date(sale.createdAt).toLocaleString('fr-FR'))}</p>${(sale.items || []).map((item) => `<div><span>${num(item.qty)} × ${esc(item.name)}</span><strong>${money(item.lineTotal ?? item.price * item.qty)}</strong></div>`).join('')}<div class="shop-receipt-total"><span>Total</span><strong>${money(sale.total)}</strong></div><p>${sale.cancelled ? 'Vente annulée' : Number(sale.due) > 0 ? `Reste à payer : ${money(sale.due)}` : 'Payée'}</p>${Number(sale.correctedQty || 0) > 0 ? `<p>✏️ Correction(s) de saisie sans effet stock/argent : ${num(sale.correctedQty)} article(s).</p>` : ''}</div>`, footer: `${canReturn ? '<button class="btn" id="shop-return">↩️ Retour / échange / correction</button>' : ''}<button class="btn btn-primary" data-close>Fermer</button>` });
     m.overlay.querySelector('[data-close]').addEventListener('click', () => m.close());
+    m.overlay.querySelector('#shop-return')?.addEventListener('click', async () => {
+      m.close();
+      await openReturnModal(sale, {
+        onDone: async () => {
+          try {
+            const from = new Date(); from.setDate(from.getDate() - 6); from.setHours(0, 0, 0, 0);
+            sales = await api.get(`/api/sales?from=${encodeURIComponent(from.toISOString())}&limit=1000`);
+          } catch { /* liste inchangée */ }
+          paint();
+        },
+      });
+    });
   }
 
   root.querySelector('#shop-sell').addEventListener('click', () => ctx.navigate('pos'));

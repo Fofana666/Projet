@@ -5,6 +5,7 @@ import {
   statePill, initials, downloadText, debounce,
 } from '../ui.js';
 import { activityOf, isSimpleShop } from '../activities.js';
+import { openReturnModal } from '../return-modal.js';
 
 export async function renderPos(root, ctx) {
   let products = [];
@@ -708,6 +709,7 @@ export async function renderPos(root, ctx) {
       wide: false,
       footer: `
         <button class="btn" data-close>Fermer</button>
+        ${!offlineReceipt && s.id ? `<button class="btn" id="fix-receipt">↩️ Article/quantité erronés ? Corriger / échanger</button>` : ''}
         ${!simple ? `<button class="btn" id="wa-receipt" title="Envoyer au propriétaire">💬</button>
         <button class="btn" id="dl-receipt">${icon('download')}</button>` : ''}
         ${state.settings.thermalEnabled ? `<button class="btn" id="thermal-receipt">${icon('print')} Ticket ${state.settings.thermalWidth || '58'} mm</button>` : ''}
@@ -733,6 +735,12 @@ export async function renderPos(root, ctx) {
       } catch {
         toast('Impossible de préparer le message', { type: 'danger' });
       }
+    });
+    /* Erreur de saisie détectée juste après validation (mauvais article ou
+       mauvaise quantité) : retour, échange ou correction sans effet. */
+    m.overlay.querySelector('#fix-receipt')?.addEventListener('click', async () => {
+      m.close();
+      await openReturnModal(s, { onDone: () => ctx.navigate?.('pos') });
     });
     m.overlay.querySelector('#print-receipt')?.addEventListener('click', () => window.print());
     m.overlay.querySelector('#dl-receipt')?.addEventListener('click', () => {

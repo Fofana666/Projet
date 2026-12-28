@@ -7,7 +7,7 @@ const CACHE_PREFIX = 'gestistock-v';
 const SHELL = [
   '/', '/index.html', '/styles.css', '/manifest.webmanifest',
   '/js/app.js', '/js/api.js', '/js/ui.js', '/js/storage.js', '/js/activities.js',
-  '/js/version.js', '/js/updates.js', '/js/offline.js', '/js/invoice-ocr.js', '/js/support-access.js', '/js/push.js',
+  '/js/version.js', '/js/updates.js', '/js/offline.js', '/js/invoice-ocr.js', '/js/return-modal.js', '/js/support-access.js', '/js/push.js',
   '/js/views/auth.js', '/js/views/dashboard.js', '/js/views/live.js', '/js/views/pos.js',
   '/js/views/products.js', '/js/views/sales.js', '/js/views/notifications.js',
   '/js/views/clients.js', '/js/views/purchases.js', '/js/views/transfers.js',

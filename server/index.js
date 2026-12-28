@@ -21,6 +21,7 @@ import {
 } from './whatsapp.js';
 import {
   hashPinAsync, verifyPinAsync, issueToken, readToken, can, createUserAsync, publicUser, ROLES,
+  generateAccessCode,
 } from './auth.js';
 import { audit, diffFields, AUDIT_LABELS, scrubAudit, sanitizeAuditEntry } from './audit.js';
 import {
@@ -3348,6 +3349,39 @@ app.put('/api/users/:id', requireAuth, wrap(async (req, res) => {
   }
   save();
   res.json(publicUser(user));
+}));
+
+/* Régénération du code d’accès d’un employé par le propriétaire.
+   Le code en clair n’est renvoyé qu’une fois (à communiquer à l’employé) ;
+   l’ancien code et les sessions ouvertes avec lui cessent de fonctionner. */
+app.post('/api/users/:id/access-code', requireAuth, requirePerm('users.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  const user = db.users.find((u) => u.id === req.params.id);
+  if (!user) fail(404, 'Utilisateur introuvable');
+  if (user.role === 'developer') fail(400, 'Le développeur utilise une invitation temporaire');
+  if (user.id === req.user.id) fail(400, 'Pour votre propre code, utilisez « Changer mon code PIN »');
+  let code = String(req.body?.pin || '').trim();
+  if (code && !/^\d{4,8}$/.test(code)) fail(400, 'Le code d’accès doit contenir 4 à 8 chiffres');
+  if (!code) code = generateAccessCode();
+  user.pinHash = await hashPinAsync(code);
+  user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+  save();
+  audit({
+    action: 'access_code_reset',
+    actor: req.user,
+    target: user.id,
+    label: `Nouveau code d’accès généré — ${user.name} (${ROLES[user.role]?.label || user.role})`,
+    after: { role: user.role },
+    severity: 'warning',
+  });
+  notify({
+    type: 'info',
+    title: 'Code d’accès régénéré',
+    message: `Un nouveau code d’accès a été généré pour ${user.name} (${ROLES[user.role]?.label || user.role}). Communiquez-le-lui directement — l’ancien ne fonctionne plus.`,
+    actor: req.user.name,
+    severity: 'warning',
+  });
+  res.json({ code, user: publicUser(user) });
 }));
 
 app.delete('/api/users/:id', requireAuth, requirePerm('users.manage'), wrap((req, res) => {

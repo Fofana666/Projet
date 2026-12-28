@@ -69,6 +69,27 @@ export async function verifyPinAsync(pin, stored) {
   return verifyLegacyPinAsync(pin, stored);
 }
 
+/* Code d’accès employé : 6 chiffres aléatoires, jamais un code faible
+   ou devinable (123456, 111111…). Généré côté serveur quand le
+   propriétaire régénère le code d’un employé depuis l’écran Équipe. */
+const WEAK_ACCESS_CODES = new Set([
+  '123456', '654321', '12345', '1234', '1111', '0000', '2222', '3333',
+  '4444', '5555', '6666', '7777', '8888', '9999', '112233', '121212', '123123',
+]);
+
+export function generateAccessCode() {
+  let code = '';
+  do {
+    code = String(crypto.randomInt(100000, 1000000));
+  } while (
+    WEAK_ACCESS_CODES.has(code)
+    || /^(\d)\1+$/.test(code)
+    || [...code].every((d, i) => i === 0 || Number(d) === Number(code[i - 1]) + 1)
+    || [...code].every((d, i) => i === 0 || Number(d) === Number(code[i - 1]) - 1)
+  );
+  return code;
+}
+
 /* ------------------------------------------------------------------ */
 /*  Jetons signés (sans dépendance externe)                            */
 /* ------------------------------------------------------------------ */
@@ -125,32 +146,35 @@ export function readToken(token) {
 export const ROLES = {
   owner: {
     label: 'Propriétaire',
-    description: 'Accès complet, notifications et rapports',
+    description: 'Accès complet : réglages, équipe et codes d’accès, comptabilité, marges et rapports',
     perms: ['*', 'stores.manage', 'settings.manage', 'users.manage', 'reports.view'],
   },
   caissier: {
-    label: 'Caissier / gérant',
-    description: 'Encaissement, ventes du jour, consultation du stock',
+    label: 'Caissier',
+    description: 'Encaisse les ventes ; voit ses ventes et le stock en consultation. Pas de réglages, pas de marges',
     perms: [
       'pos.use', 'sales.create', 'sales.view.own',
       'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
       'reports.daily',
     ],
   },
-  /* Gérant : tient la caisse ET suit les ventes de sa boutique (hors
+  /* Gérant : bras droit du propriétaire dans SA boutique — tient la caisse
+     ET suit les ventes de sa boutique et son équipe, voit le stock (hors
      marges, dépenses, comptabilité et réglages, réservés au propriétaire). */
   gerant: {
     label: 'Gérant',
-    description: 'Encaissement + suivi des ventes de sa boutique',
+    description: 'Bras droit dans sa boutique : encaisse, suit les ventes de sa boutique et l’équipe, voit le stock. Pas de marges ni de comptabilité',
     perms: [
       'pos.use', 'sales.create', 'sales.view.own',
       'products.view', 'stock.view', 'clients.manage', 'notifications.view.own',
-      'reports.daily', 'reports.store', 'pressing.manage',
+      'reports.daily', 'reports.store', 'reports.stock', 'pressing.manage',
     ],
   },
+  /* Magasinier : stock uniquement — réceptions, inventaire, lots,
+     fournisseurs. Aucun accès caisse/ventes (rôle distinct du caissier). */
   magasinier: {
     label: 'Magasinier',
-    description: 'Réception marchandises, inventaire, stock (validation du propriétaire requise)',
+    description: 'Réception marchandises, inventaire, lots et stock. Pas de caisse',
     perms: [
       'products.view', 'stock.view', 'stock.manage',
       'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own',

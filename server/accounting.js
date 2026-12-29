@@ -320,12 +320,17 @@ function invoicePage(invoice, db) {
   ].filter(([, v]) => String(v || '').trim());
   const paid = round(invoice.paid);
   const due = info.total - paid;
+  /* Vente d’origine éventuelle : mode de paiement et vendeur sur la facture */
+  const saleLink = invoice.saleId ? (db.sales || []).find((x) => x.id === invoice.saleId) || null : null;
   const cancelled = invoice.status === 'annulée';
   const rows = (invoice.items || []).map((it) => {
     const qty = Number(it.qty || 0);
     const price = Number(it.price || 0);
     const lineTotal = it.lineTotal === undefined ? round(qty * price) : round(it.lineTotal);
-    return `<tr><td>${escHtml(it.name || 'Article')}</td><td class="c">${escHtml(qty)}</td><td class="r">${money(price)}</td><td class="r">${money(lineTotal)}</td></tr>`;
+    const promoLine = Number(it.saved) > 0
+      ? `<br/><span class="small muted">Promotion${it.promoLabel ? ` (${escHtml(it.promoLabel)})` : ''} : −${money(it.saved)} (déjà déduite du prix)</span>`
+      : '';
+    return `<tr><td>${escHtml(it.name || 'Article')}${promoLine}</td><td class="c">${escHtml(qty)}</td><td class="r">${money(price)}</td><td class="r">${money(lineTotal)}</td></tr>`;
   }).join('');
 
   const taxRows = info.taxes.map((t) => `
@@ -419,8 +424,11 @@ function invoicePage(invoice, db) {
     <div class="tot"><span>Total HT</span><span>${money(info.ht)}</span></div>
     ${vatBlock}
     <div class="tot grand"><span>Total TTC</span><span>${money(info.total)}</span></div>
+    ${saleLink?.paymentMethod ? `<div class="tot"><span>Mode de paiement</span><span>${escHtml(saleLink.paymentMethod)}</span></div>` : ''}
     ${paid ? `<div class="tot"><span>Montant payé</span><span>${money(paid)}</span></div>` : ''}
+    ${paid > info.total ? `<div class="tot"><span>Rendu</span><span>${money(paid - info.total)}</span></div>` : ''}
     ${due > 0 ? `<div class="tot"><span>Reste à payer</span><strong>${money(due)}</strong></div>` : ''}
+    ${saleLink?.cashierName ? `<div class="tot"><span>Vendeur</span><span>${escHtml(saleLink.cashierName)}</span></div>` : ''}
   </section>
 
   ${invoice.note ? `<div class="note">${escHtml(invoice.note)}</div>` : ''}
@@ -542,12 +550,18 @@ export function mountAccounting(app, { requireAuth, requirePerm, scopeOf, writeS
     }
     const client = db.clients.find((c) => c.id === (b.clientId || sale?.clientId));
     const items = sale
-      ? sale.items.map((it) => ({ name: it.name, qty: it.qty, price: it.price, lineTotal: it.lineTotal }))
+      ? sale.items.map((it) => ({
+        name: it.name, qty: it.qty, price: it.price, lineTotal: it.lineTotal,
+        ...(it.promoLabel ? { promoLabel: String(it.promoLabel).slice(0, 60) } : {}),
+        saved: Math.max(0, Number(it.saved) || 0),
+      }))
       : (Array.isArray(b.items) ? b.items : []).map((it) => ({
         name: String(it.name || 'Article'),
         qty: Number(it.qty || 1),
         price: round(it.price),
         lineTotal: round(Number(it.qty || 1) * Number(it.price || 0)),
+        ...(it.promoLabel ? { promoLabel: String(it.promoLabel).slice(0, 60) } : {}),
+        saved: Math.max(0, Number(it.saved) || 0),
       }));
     if (!items.length) fail(400, 'Aucune ligne à facturer');
     const subtotal = items.reduce((s, it) => s + it.lineTotal, 0);

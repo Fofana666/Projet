@@ -607,6 +607,9 @@ tbody tr:hover { background: color-mix(in srgb, var(--bg-soft) 60%, transparent)
 .receipt .r-sep { border-top: 1px dashed #94a3b8; margin: 8px 0; }
 .receipt .r-total { font-weight: 700; font-size: .9rem; }
 .receipt .r-foot { text-align: center; margin-top: 12px; font-size: .74rem; }
+.receipt .r-item { margin-bottom: 6px; }
+.receipt .r-muted { color: #64748b; font-size: .82em; }
+.receipt .r-promo { background: #dcfce7; color: #166534; font-size: .68em; font-weight: 700; padding: 1px 5px; border-radius: 6px; text-transform: uppercase; vertical-align: 1px; }
 
 @media print {
   body * { visibility: hidden !important; }

@@ -2,6 +2,7 @@ import { api, state, setToken, setStore } from '../api.js';
 import { icon, toast, esc, initials, openModal, fmtDate } from '../ui.js';
 import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY } from '../activities.js';
 import { supportPortal } from '../support-access.js';
+import { generateAccessCode } from '../roles.js';
 
 const SIDE = `
   <div class="auth-side">
@@ -236,14 +237,41 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div><div class="brand-name">GestiStock</div>
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
-          <h2 style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : ownerOnly ? 'Autorisation développeur' : 'Qui êtes-vous ?'}</h2>
-          <p class="muted small" style="margin-bottom:16px">${supportOnly ? 'Deux accès sur cette page : le code d’accès fourni par le propriétaire pour le diagnostic, ou l’Espace concepteur avec votre clé pour accorder une période d’essai.' : ownerOnly ? 'Connectez-vous avec le compte propriétaire pour créer ou révoquer une invitation.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
-          <div class="user-pick" id="user-pick" ${supportOnly ? 'hidden' : ''}></div>
-          <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
-          <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
-          ${supportOnly ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Saisir le code d’accès</button>` : ''}
-          ${supportOnly ? `<button class="btn btn-ghost btn-block" id="editor-login" style="margin-top:4px" hidden>${icon('key')} Espace concepteur</button>` : ''}
-          ${portal ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Retour à l’application</button>' : ''}
+          ${!supportOnly && !portal && !demoCredentials?.length ? `<div class="segmented" style="display:flex;margin-bottom:16px">
+            <button type="button" data-auth-tab="login" class="active" style="flex:1">🔑 Se connecter</button>
+            <button type="button" data-auth-tab="create" style="flex:1">👑 Créer un compte propriétaire</button>
+          </div>` : ''}
+          <h2 id="auth-title" style="font-size:1.35rem;margin-bottom:4px">${supportOnly ? 'Accès développeur' : ownerOnly ? 'Autorisation développeur' : 'Qui êtes-vous ?'}</h2>
+          <p class="muted small" id="auth-sub" style="margin-bottom:16px">${supportOnly ? 'Deux accès sur cette page : le code d’accès fourni par le propriétaire pour le diagnostic, ou l’Espace concepteur avec votre clé pour accorder une période d’essai.' : ownerOnly ? 'Connectez-vous avec le compte propriétaire pour créer ou révoquer une invitation.' : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.'}</p>
+          <div id="auth-login-pane">
+            <div class="user-pick" id="user-pick" ${supportOnly ? 'hidden' : ''}></div>
+            <div id="pin-zone" style="margin-top:18px" ${supportOnly ? 'hidden' : ''}></div>
+            <div id="login-msg" class="small" style="margin-top:12px;min-height:20px"></div>
+            ${supportOnly ? `<button class="btn btn-ghost btn-block" id="support-login" style="margin-top:10px">${icon('code')} Saisir le code d’accès</button>` : ''}
+            ${supportOnly ? `<button class="btn btn-ghost btn-block" id="editor-login" style="margin-top:4px" hidden>${icon('key')} Espace concepteur</button>` : ''}
+            ${portal ? '<button class="btn btn-ghost btn-block" id="support-normal" style="margin-top:4px">Retour à l’application</button>' : ''}
+          </div>
+          ${!supportOnly && !portal && !demoCredentials?.length ? `<div id="auth-create-pane" hidden>
+            <div class="insight info" style="margin-bottom:14px"><span class="ii">👑</span><div>
+              Nouveau compte <strong>propriétaire</strong> : accès complet à la boutique, comme le premier propriétaire. La création doit être autorisée par le code PIN d’un propriétaire actuel.
+            </div></div>
+            <div class="field"><label>Nom du nouveau propriétaire *</label>
+              <input class="input" id="co-name" autocomplete="name" placeholder="Ex : Awa Traoré" /></div>
+            <div class="field"><label>Téléphone</label>
+              <input class="input" id="co-phone" inputmode="tel" placeholder="+225 …" /></div>
+            <div class="field"><label>Son code d’accès *</label>
+              <div class="row" style="gap:6px">
+                <input class="input" id="co-pin" type="password" inputmode="numeric" maxlength="8" placeholder="4 à 8 chiffres" style="flex:1" />
+                <button class="btn btn-ghost" id="co-gen" type="button" title="Générer un code à 6 chiffres">🎲 Générer</button>
+                <button class="btn btn-ghost" id="co-show" type="button" title="Afficher / masquer le code">👁</button>
+              </div>
+              <span class="help">C’est ce code que le nouveau propriétaire utilisera pour se connecter, avec son nom.</span></div>
+            <div class="field"><label>Code PIN d’un propriétaire actuel *</label>
+              <input class="input" id="co-ownerpin" type="password" inputmode="numeric" maxlength="8" placeholder="Autorisation du propriétaire actuel" />
+              <span class="help">Sans ce code, aucun compte propriétaire ne peut être créé depuis cet écran.</span></div>
+            <div id="co-msg" class="small" style="min-height:20px;margin-bottom:8px"></div>
+            <button class="btn btn-primary btn-block" id="co-submit">👑 Créer le compte propriétaire</button>
+          </div>` : ''}
           ${demoCredentials?.length ? `<div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border)" class="small muted">
             Démonstration locale uniquement :
             ${demoCredentials.map((u) => `<div><strong>${esc(u.name)}</strong> (${esc(u.role)}) · PIN <strong>${esc(u.pin)}</strong></div>`).join('')}
@@ -257,6 +285,58 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     const msg = root.querySelector('#login-msg');
     let pin = '';
     let errorState = false;
+
+    /* ----- Deux parties sur l’écran : se connecter / créer un propriétaire ----- */
+    const loginPane = root.querySelector('#auth-login-pane');
+    const createPane = root.querySelector('#auth-create-pane');
+    function setAuthTab(tab) {
+      const create = tab === 'create';
+      root.querySelectorAll('[data-auth-tab]').forEach((b) => b.classList.toggle('active', b.dataset.authTab === tab));
+      if (loginPane) loginPane.hidden = create;
+      if (createPane) createPane.hidden = !create;
+      const title = root.querySelector('#auth-title');
+      const sub = root.querySelector('#auth-sub');
+      if (title) title.textContent = create ? 'Nouveau compte propriétaire' : 'Qui êtes-vous ?';
+      if (sub) sub.textContent = create
+        ? 'Créez un accès propriétaire complet, autorisé par le code PIN d’un propriétaire actuel.'
+        : 'Choisissez votre profil, saisissez son PIN complet, puis appuyez sur OK.';
+      if (create) root.querySelector('#co-name')?.focus();
+    }
+    root.querySelectorAll('[data-auth-tab]').forEach((b) => b.addEventListener('click', () => setAuthTab(b.dataset.authTab)));
+    const coPin = root.querySelector('#co-pin');
+    root.querySelector('#co-gen')?.addEventListener('click', () => {
+      if (coPin) { coPin.value = generateAccessCode(); coPin.type = 'text'; }
+      const toggle = root.querySelector('#co-show');
+      if (toggle) toggle.textContent = '🙈';
+    });
+    root.querySelector('#co-show')?.addEventListener('click', (e) => {
+      if (!coPin) return;
+      coPin.type = coPin.type === 'password' ? 'text' : 'password';
+      e.currentTarget.textContent = coPin.type === 'password' ? '👁' : '🙈';
+    });
+    root.querySelector('#co-submit')?.addEventListener('click', async (event) => {
+      const btn = event.currentTarget;
+      const cmsg = root.querySelector('#co-msg');
+      const failMsg = (text) => { if (cmsg) cmsg.innerHTML = `<span style="color:var(--red-500);font-weight:600">${esc(text)}</span>`; };
+      const name = root.querySelector('#co-name')?.value.trim() || '';
+      const phone = root.querySelector('#co-phone')?.value.trim() || '';
+      const newPin = coPin?.value.trim() || '';
+      const ownerPin = root.querySelector('#co-ownerpin')?.value.trim() || '';
+      if (name.length < 2) return failMsg('Indiquez le nom du nouveau propriétaire.');
+      if (!/^\d{4,8}$/.test(newPin)) return failMsg('Choisissez (ou générez) un code d’accès de 4 à 8 chiffres.');
+      if (ownerPin.length < 4) return failMsg('Indiquez le code PIN d’un propriétaire actuel pour autoriser la création.');
+      btn.disabled = true;
+      if (cmsg) cmsg.innerHTML = '<span class="muted">Création du compte…</span>';
+      try {
+        const data = await api.post('/api/auth/register-owner', { name, phone, pin: newPin, ownerPin });
+        toast(`Compte propriétaire créé pour ${name} — bienvenue !`, { type: 'success' });
+        if (data.token) finish(data);
+        else { setAuthTab('login'); await loadUsers(); }
+      } catch (err) {
+        failMsg(err.message);
+        btn.disabled = false;
+      }
+    });
 
     async function loadUsers() {
       try {
@@ -352,6 +432,8 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
     }
 
     function keyHandler(e) {
+      const cp = root.querySelector('#auth-create-pane');
+      if (cp && !cp.hidden) return;
       if (!app.selected || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
       if (/^[0-9]$/.test(e.key)) {
         if (errorState) { errorState = false; pin = ''; }

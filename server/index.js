@@ -565,6 +565,61 @@ app.get('/api/auth/users-public', wrap((req, res) => {
   });
 }));
 
+/* Création d’un nouveau compte propriétaire depuis l’écran de connexion.
+   Sécurité : aucun compte public libre — il faut connaître le code PIN
+   d’un propriétaire actuel, vérifié ici (tentatives limitées par IP).
+   Le nouveau propriétaire est connecté aussitôt après création. */
+app.post('/api/auth/register-owner', wrap(async (req, res) => {
+  const db = getDb();
+  if (!db.users.length) fail(400, 'Aucune boutique configurée : utilisez d’abord la création du commerce');
+  const ip = clientIp(req);
+  throttle(`register-owner:${ip}`);
+  const name = String(req.body?.name || '').trim();
+  const phone = String(req.body?.phone || '').trim();
+  let pin = String(req.body?.pin || '').trim();
+  const ownerPin = String(req.body?.ownerPin || '').trim();
+  if (name.length < 2) fail(400, 'Le nom du nouveau propriétaire est trop court');
+  if (!ownerPin) fail(400, 'Indiquez le code PIN d’un propriétaire actuel pour autoriser la création');
+  if (pin && !/^\d{4,8}$/.test(pin)) fail(400, 'Le code d’accès doit contenir 4 à 8 chiffres');
+  const owners = db.users.filter((u) => u.role === 'owner' && u.active !== false);
+  let authorizer = null;
+  for (const owner of owners) {
+    if (await verifyPinAsync(ownerPin, owner.pinHash)) { authorizer = owner; break; }
+  }
+  if (!authorizer) {
+    audit({
+      action: 'firewall_block', actor: null, label: `Création de propriétaire refusée (${name.slice(0, 30)})`,
+      reason: 'Code du propriétaire actuel incorrect', severity: 'warning',
+    });
+    fail(403, 'Code du propriétaire actuel incorrect : création refusée');
+  }
+  if (!pin) pin = generateAccessCode();
+  const user = await createUserAsync({ name, pin, role: 'owner', phone });
+  const allStoreIds = db.stores.map((s) => s.id);
+  user.storeIds = allStoreIds;
+  user.activeStoreId = db.meta.currentStoreId && allStoreIds.includes(db.meta.currentStoreId)
+    ? db.meta.currentStoreId : (allStoreIds[0] || '');
+  save();
+  audit({
+    action: 'user_create',
+    actor: authorizer,
+    target: user.id,
+    label: `${user.name} (Propriétaire, créé depuis l’écran de connexion)`,
+    after: { role: 'owner', storeIds: allStoreIds },
+    ownerAuthorized: true,
+  });
+  notify({
+    type: 'info',
+    title: 'Nouveau compte propriétaire',
+    message: `${user.name} a créé un compte propriétaire sur GestiStock (autorisé par ${authorizer.name}).`,
+    actor: authorizer.name,
+    severity: 'warning',
+  });
+  const session = createSession(user, { ip, agent: clientAgent(req), hours: db.settings.sessionHours || 12 });
+  const token = issueToken(user, Number(db.settings.sessionHours || 12) / 24, { sessionId: session.id });
+  res.status(201).json({ code: pin, token, user: publicUser(user) });
+}));
+
 app.post('/api/auth/login', wrap(async (req, res) => {
   const db = getDb();
   const b = req.body || {};

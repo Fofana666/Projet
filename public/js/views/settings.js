@@ -24,7 +24,7 @@ export async function renderSettings(root, ctx) {
   const UI = {
     thermal: [
       switchRow('thermalEnabled', 'Activer le ticket thermique', 'Afficher le bouton « Ticket 58 mm » après chaque vente.'),
-      switchRow('autoPrintThermal', 'Imprimer automatiquement le ticket', 'Ouvre la fenêtre d’impression après la vente.'),
+      switchRow('autoPrintThermal', 'Imprimer automatiquement le ticket thermique', 'Ouvre le ticket 58/80 mm après la vente — uniquement si la facture A4 automatique est désactivée.'),
       switchRow('printQrReceipt', 'Ajouter un QR code sur le ticket', 'Permet de retrouver la vente depuis un téléphone.'),
     ].join(''),
   };
@@ -327,7 +327,7 @@ export async function renderSettings(root, ctx) {
           ${switchRow('allowNegativeStock', 'Autoriser les stocks négatifs', 'Déconseillé : permet de vendre sans stock disponible.')}
           ${switchRow('requirePinForCancel', 'Code propriétaire pour annuler', 'Un caissier ne peut pas annuler seul une vente.')}
           ${switchRow('requirePinForDiscount', 'Code propriétaire pour forte remise', 'Au-delà du pourcentage autorisé ci-dessous.')}
-          ${switchRow('autoPrintReceipt', 'Imprimer le reçu automatiquement', 'Ouvre la boîte d’impression après chaque vente.')}
+          ${switchRow('autoPrintReceipt', 'Imprimer automatiquement la facture A4', 'Après chaque vente, ouvre la facture grand format (A4) prête pour l’imprimante classique — c’est le document remis au client par défaut.')}
           <div class="form-grid" style="margin-top:14px">
             <div class="field"><label>Remise max. sans validation (%)</label>
               <input class="input" id="max-discount" inputmode="numeric" value="${state.settings.maxDiscountPercent ?? 20}" /></div>

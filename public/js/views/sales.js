@@ -234,12 +234,19 @@ export async function renderSales(root, ctx) {
           Règlements partiels : ${s.payments.map((p) => `${money(p.amount)} (${fmtDate(p.at, false)})`).join(' · ')}</div></div>` : ''}`,
       footer: `
         <button class="btn" data-close>Fermer</button>
+        <button class="btn btn-primary" id="sale-invoice-a4" title="Facture grand format A4, à imprimer sur imprimante classique">🧾 Facture A4</button>
         <button class="btn" id="share-receipt">${icon('whatsapp')} Envoyer le reçu</button>
         ${canCancel ? `<button class="btn" id="return-sale">↩️ Retour / échange / correction</button>` : ''}
         ${canCancel ? `<button class="btn btn-danger" id="cancel-sale">${icon('x')} Annuler la vente</button>` : ''}`,
     });
 
     m.overlay.querySelector('#return-sale')?.addEventListener('click', () => { m.close(); openReturn(s); });
+
+    /* Facture A4 grand format (imprimante classique) : document complet
+       remis au client, avec le détail HT/TVA et les mentions légales. */
+    m.overlay.querySelector('#sale-invoice-a4')?.addEventListener('click', () => {
+      window.open(`/api/print/invoice/${s.id}?token=${state.token}`, '_blank');
+    });
 
     /* Reçu client : lien public /r/<jeton> — à envoyer par WhatsApp.
        Aucune donnée sensible : uniquement les lignes du ticket. */

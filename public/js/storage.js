@@ -28,24 +28,31 @@ export const storage = {
 
   get(key) {
     if (probe()) {
-      try { return window.localStorage.getItem(key); } catch { /* bascule mémoire */ }
+      try {
+        const v = window.localStorage.getItem(key);
+        if (v !== null) return v;
+      } catch { /* bascule mémoire */ }
     }
+    /* Repli mémoire même quand le stockage semble disponible : un refus
+       transitoire au démarrage ne doit pas faire perdre la session. */
     return memory.has(key) ? memory.get(key) : null;
   },
 
   set(key, value) {
     memory.set(key, String(value));
-    if (probe()) {
-      try { window.localStorage.setItem(key, String(value)); return true; } catch { /* mémoire seule */ }
+    try {
+      window.localStorage.setItem(key, String(value));
+      localOk = true;
+      return true;
+    } catch {
+      localOk = false;
+      return false;
     }
-    return false;
   },
 
   remove(key) {
     memory.delete(key);
-    if (probe()) {
-      try { window.localStorage.removeItem(key); } catch { /* mémoire seule */ }
-    }
+    try { window.localStorage.removeItem(key); } catch { /* mémoire seule */ }
   },
 };
 

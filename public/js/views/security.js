@@ -526,9 +526,9 @@ export async function renderSecurity(root) {
           <div class="card-pad stack">
             <div class="field"><label>Plafond de dépense employé (${esc(s.currency || 'FCFA')})</label>
               <input class="input" type="number" min="0" step="500" id="max-exp" value="${Number(s.maxExpenseEmployee || 0)}" /></div>
-            <div class="field"><label>Durée d’une session (heures)</label>
-              <input class="input" type="number" min="1" max="168" id="sess-hours" value="${Number(s.sessionHours || 12)}" />
-              <div class="hint">Au-delà, il faut se reconnecter. 8 h est un bon compromis.</div></div>
+            <div class="field"><label>Délai d’inactivité avant déconnexion (heures)</label>
+              <input class="input" type="number" min="1" max="720" id="sess-hours" value="${Number(s.sessionHours || 168)}" />
+              <div class="hint">La session est renouvelée à chaque utilisation : en rouvrant l’application, on reprend la session ouverte sans se reconnecter. Déconnexion seulement après ce délai sans ouvrir l’application (168 h = 7 jours par défaut, 720 h = 30 jours).</div></div>
             <div class="field"><label>Tentatives avant blocage d’un compte</label>
               <input class="input" type="number" min="3" max="20" id="max-attempts" value="${Number(s.maxLoginAttempts || 6)}" /></div>
             <div class="field"><label>Durée du blocage (minutes)</label>
@@ -586,7 +586,7 @@ export async function renderSecurity(root) {
       const patch = {};
       box.querySelectorAll('[data-rule]').forEach((i) => { patch[i.dataset.rule] = i.checked; });
       patch.maxExpenseEmployee = Number(box.querySelector('#max-exp').value || 0);
-      patch.sessionHours = Math.min(168, Math.max(1, Number(box.querySelector('#sess-hours').value || 12)));
+      patch.sessionHours = Math.min(720, Math.max(1, Number(box.querySelector('#sess-hours').value || 168)));
       patch.maxLoginAttempts = Math.min(20, Math.max(3, Number(box.querySelector('#max-attempts').value || 6)));
       patch.lockoutMinutes = Math.min(120, Math.max(1, Number(box.querySelector('#lock-min').value || 15)));
       patch.ownerUnlockMinutes = Math.min(60, Math.max(1, Number(box.querySelector('#unlock-min').value || 10)));

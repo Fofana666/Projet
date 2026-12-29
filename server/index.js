@@ -538,8 +538,8 @@ app.post('/api/setup', wrap(async (req, res) => {
         : ' Ajoutez votre numéro dans les paramètres pour recevoir les alertes WhatsApp.'),
     severity: 'success',
   });
-  const session = createSession(owner, { ip: clientIp(req), agent: clientAgent(req), hours: settings.sessionHours || 12 });
-  const token = issueToken(owner, Number(settings.sessionHours || 12) / 24, { sessionId: session.id });
+  const session = createSession(owner, { ip: clientIp(req), agent: clientAgent(req), hours: settings.sessionHours || 168 });
+  const token = issueToken(owner, Number(settings.sessionHours || 168) / 24, { sessionId: session.id });
   res.status(201).json({
     token,
     user: publicUser(owner),
@@ -616,8 +616,8 @@ app.post('/api/auth/register-owner', wrap(async (req, res) => {
     actor: authorizer.name,
     severity: 'warning',
   });
-  const session = createSession(user, { ip, agent: clientAgent(req), hours: db.settings.sessionHours || 12 });
-  const token = issueToken(user, Number(db.settings.sessionHours || 12) / 24, { sessionId: session.id });
+  const session = createSession(user, { ip, agent: clientAgent(req), hours: db.settings.sessionHours || 168 });
+  const token = issueToken(user, Number(db.settings.sessionHours || 168) / 24, { sessionId: session.id });
   res.status(201).json({ code: pin, token, user: publicUser(user) });
 }));
 
@@ -784,10 +784,10 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   const session = createSession(user, {
     ip,
     agent: clientAgent(req),
-    hours: db.settings.sessionHours || 12,
+    hours: db.settings.sessionHours || 168,
   });
   res.json({
-    token: issueToken(user, Math.max(1, Number(db.settings.sessionHours || 12)) / 24, { sessionId: session.id }),
+    token: issueToken(user, Math.max(1, Number(db.settings.sessionHours || 168)) / 24, { sessionId: session.id }),
     session: { id: session.id, device: deviceLabel(clientAgent(req)), expiresAt: session.expiresAt },
     user: publicUser(user),
     store: st ? mainStoreOut(st) : null,

@@ -124,7 +124,16 @@ export function readToken(token) {
     if (sig.length !== expected.length) return null;
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
     const data = unb64(payload);
-    if (!data.exp || data.exp < Date.now()) return null;
+    if (!data.exp || data.exp < Date.now()) {
+      /* Jeton de session suivie (appareil connecté) : l’expiration est
+         portée par l’enregistrement de session côté serveur — renouvelée
+         à chaque utilisation, révocable par appareil. L’ancien jeton reste
+         donc acceptable tant que la session est active : revenir dans
+         l’application reprend la session au lieu de reconnecter.
+         Les jetons sans session et les jetons support gardent leur
+         expiration intégrée. */
+      if (!data.sid || data.kind) return null;
+    }
     if (data.kind === 'support') {
       if (data.role !== 'developer' || !data.inviteId || !data.sid) return null;
       return supportSessionActive(data.inviteId, data.sid) ? data : null;

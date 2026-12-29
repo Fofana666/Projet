@@ -98,7 +98,7 @@ export function defaultSettings() {
     aiBriefingHour: '07:00',     // heure d'envoi du briefing (HH:MM)
     aiBriefingEnabled: true,     // briefing automatique du matin
     // Sécurité renforcée
-    sessionHours: 12,            // durée de vie d'une session (heures)
+    sessionHours: 168,           // inactivité avant déconnexion (heures) — session renouvelée à chaque utilisation
     maxLoginAttempts: 6,         // tentatives avant blocage
     lockoutMinutes: 15,          // durée du blocage
     ownerUnlockMinutes: 10,      // validité du déverrouillage propriétaire
@@ -280,6 +280,23 @@ export function migrate(database) {
   if (Number(db2.meta.subscriptionPaywall || 0) < 3) {
     delete db2.settings.subscriptionTrialDays;
     db2.meta.subscriptionPaywall = 3;
+  }
+  /* Sessions coulissantes : l’ancien délai fixe de 12 h (défaut d’usine)
+     renvoyait tout le monde à la connexion chaque jour. On passe au nouveau
+     défaut (7 jours d’inactivité, renouvelés à chaque utilisation) et on
+     prolonge les sessions ouvertes pour qu’aucune reconnexion ne soit
+     exigée par cette migration. Une fois seulement. */
+  if (Number(db2.meta.sessionSliding || 0) < 1) {
+    if (Number(db2.settings.sessionHours || 0) === 12) db2.settings.sessionHours = 168;
+    const lifeMs = Number(db2.settings.sessionHours || 168) * 3600000;
+    for (const sess of db2.sessions || []) {
+      if (!sess || sess.revokedAt) continue;
+      const base = new Date(sess.lastSeenAt || sess.createdAt || Date.now()).getTime();
+      const extended = new Date(base + lifeMs).getTime();
+      const current = new Date(sess.expiresAt || 0).getTime();
+      if (Number.isFinite(extended) && extended > current) sess.expiresAt = new Date(extended).toISOString();
+    }
+    db2.meta.sessionSliding = 1;
   }
   if (!Array.isArray(db2.stores)) db2.stores = [];
 

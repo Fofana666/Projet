@@ -22,6 +22,13 @@ const cloudflareRuntime = () => {
 
 const HOUR = 3600000;
 
+/* Durée de vie par défaut d’une session (heures) : elle est RENOUVELÉE à
+   chaque utilisation (session coulissante) — l’application reprend la
+   session ouverte quand on revient, sans renvoyer à la connexion. Seuls
+   la déconnexion, la révocation par appareil ou l’inactivité prolongée
+   (ce délai) la ferment. Réglable dans Paramètres → Sécurité. */
+export const DEFAULT_SESSION_HOURS = 168;
+
 /* ------------------------------------------------------------------ */
 /*  Mots de passe : scrypt, format lisible et vérifiable               */
 /* ------------------------------------------------------------------ */
@@ -228,7 +235,7 @@ export function sessionsOf(userId) {
 export function createSession(user, { ip = '', agent = '', hours = 0 } = {}) {
   const db = getDb();
   db.sessions = db.sessions || [];
-  const lifeHours = Number(hours || db.settings.sessionHours || 12);
+  const lifeHours = Number(hours || db.settings.sessionHours || DEFAULT_SESSION_HOURS);
   const session = {
     id: uid('ses_'),
     userId: user.id,
@@ -258,6 +265,11 @@ export function touchSession(sessionId) {
   const age = Date.now() - new Date(s.lastSeenAt).getTime();
   if (age > 60000) {
     s.lastSeenAt = nowISO();
+    /* Session coulissante : chaque utilisation repousse l’échéance du
+       délai d’inactivité — revenir dans l’application reprend la session
+       ouverte au lieu de renvoyer à la connexion. */
+    const lifeMs = Number(db.settings.sessionHours || DEFAULT_SESSION_HOURS) * HOUR;
+    if (lifeMs > 0) s.expiresAt = new Date(Date.now() + lifeMs).toISOString();
     save();
   }
   return s;

@@ -401,7 +401,7 @@ function subscriptionWall() {
           <button class="btn ${p.id === 'annual' ? 'btn-primary' : ''} btn-block" data-buy="${esc(p.id)}" ${busy ? 'disabled' : ''}>Payer ${moneyIn(p.price, p.currency)}</button>
         </div>`).join('')}
       </div>
-      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'Démonstration')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
+      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'prestataire')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
     body.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => buy(b.dataset.buy)));
   }
 

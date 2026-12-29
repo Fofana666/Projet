@@ -48,10 +48,11 @@ import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './l
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
-import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile } from './payments.js';
+import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile, demoPaymentsAllowed } from './payments.js';
 import {
   mountBilling, subscriptionSummary, runSubscriptionCheck, startOrResumeSubscription,
   subscriptionGate, isSubscriptionBlocked, isSubscriptionExempt, paywallEnabled, billingEnv,
+  billingSettings,
 } from './billing.js';
 import { mountReplenish } from './replenish.js';
 import { mountCatalog, variantStockMove, createLot, consumeLots, checkExpiringLots, inventoryKpis } from './catalog.js';
@@ -3271,7 +3272,7 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
     'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour',
     'aiEnabled', 'employeeLock', 'requirePinForStockAdjust', 'requirePinForProductEdit',
-    'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock',
+    'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock', 'demoPaymentsEnabled',
     'pushEnabled', 'requirePinForReturn', 'subscriptionEnabled'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
@@ -3641,6 +3642,9 @@ function paymentPage(order, db) {
   const rows = (order.items || []).map((it) => `<tr><td>${esc(it.productName)}${it.variantName ? ` — ${esc(it.variantName)}` : ''}${isSubscription && order.periodDays ? `<br/><span class="muted">${esc(order.periodDays)} jours d’accès à GestiStock</span>` : ''}</td><td class="c">${esc(it.qty)}</td><td class="r">${money((Number(it.unitPrice) || 0) * (Number(it.qty) || 0) - (Number(it.discount) || 0))}</td></tr>`).join('');
   const pending = order.status === 'pending';
   const demo = order.provider === 'demo';
+  /* Une commande démo ne peut être « payée » que si la démo a été
+     explicitement autorisée ; sinon la page refuse tout encaissement. */
+  const demoAllowed = demoPaymentsAllowed(isSubscription ? billingSettings(db.settings) : db.settings);
   const checkout = order.checkoutUrl || '';
   const safeCheckout = /^https?:\/\//.test(checkout) ? checkout.replace(/"/g, '%22') : '';
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3674,11 +3678,12 @@ function paymentPage(order, db) {
     ${order.discount ? `<div class="tot"><span>Remise</span><span>-${money(order.discount)}</span></div>` : ''}
     <div class="tot big"><span>Total à payer</span><span>${money(order.total)}</span></div>
     ${pending && safeCheckout && !demo ? `<a class="cta" href="${safeCheckout}">Payer ${money(order.total)} maintenant</a>` : ''}
-    ${pending && demo ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
+    ${pending && demo && demoAllowed ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
       <button class="cta ghost" id="demo-fail">Simuler un refus</button>` : ''}
+    ${pending && demo && !demoAllowed ? `<div class="msg warn">⛔ Paiements simulés désactivés sur cette boutique : aucun paiement ne peut être validé sans un vrai prestataire (Stripe, Mollie, Paystack). Contactez le commerçant.</div>` : ''}
     ${order.status === 'paid' ? (isSubscription
-    ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
-    : `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
+    ? `<div class="msg${demo ? ' warn' : ''}">${demo ? '⚠️ Paiement SIMULÉ confirmé (démonstration) — aucun montant réel n’a été encaissé.' : `✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}.`} Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
+    : `<div class="msg${demo ? ' warn' : ''}">${demo ? '⚠️ Paiement SIMULÉ confirmé (démonstration) — aucun montant réel n’a été encaissé.' : `✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}.`} Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
     ${order.status === 'failed' ? `<div class="msg warn">${isSubscription ? 'Le paiement n’a pas abouti. Relancez le paiement de l’abonnement depuis l’application.' : 'Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.'}</div>` : ''}
     ${order.status === 'expired' ? `<div class="msg warn">${isSubscription ? 'Cette demande d’abonnement a expiré. Relancez le paiement depuis l’application pour ouvrir les menus.' : 'Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.'}</div>` : ''}
     ${order.status === 'refunded' ? `<div class="msg warn">${isSubscription ? 'Ce paiement d’abonnement a été remboursé : l’accès à l’application est suspendu.' : 'Cette commande a été remboursée.'}</div>` : ''}

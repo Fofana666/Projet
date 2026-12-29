@@ -72,7 +72,7 @@ const SETUP_BODY = {
 test('abonnement = paiement avant l’accès : propriétaire bloqué, paiement, ouverture, remboursement', {
   skip: expressAvailable ? false : 'npm install requis pour le test HTTP Express',
 }, async (t) => {
-  const { base, request } = await launchServer(t, { GESTISTOCK_EDITOR_KEY: 'cle-concepteur-de-test-1234567890' });
+  const { base, request } = await launchServer(t, { GESTISTOCK_EDITOR_KEY: 'cle-concepteur-de-test-1234567890', GESTISTOCK_DEMO_PAYMENTS: '1' });
 
   const setup = await request('/api/setup', { method: 'POST', body: SETUP_BODY });
   assert.equal(setup.status, 201, JSON.stringify(setup.data));
@@ -428,6 +428,7 @@ test('mode éditeur : GESTISTOCK_BILLING=1 impose l’abonnement et ses réglage
     GESTISTOCK_BILLING_TRIAL_DAYS: '0',
     GESTISTOCK_BILLING_GRACE_DAYS: '2',
     GESTISTOCK_BILLING_PROVIDER: 'demo',
+    GESTISTOCK_DEMO_PAYMENTS: '1',
   });
 
   const setup = await request('/api/setup', { method: 'POST', body: SETUP_BODY });
@@ -715,9 +716,16 @@ test('états d’abonnement calculés dans le temps : requis, essai du concepteu
     for (const key of Object.keys(editorEnv)) delete process.env[key];
     delete process.env.GESTISTOCK_EDITOR_KEY;
     Object.assign(process.env, prevEnv);
-    /* Sans clé éditeur, l’abonnement passe par la page de démonstration (jamais les clés du commerçant) */
+    /* Sans clé éditeur et sans démo explicitement autorisée, l’abonnement NE passe
+       JAMAIS par la démonstration (un faux paiement validerait l’abonnement) ni par
+       les clés du commerçant : prestataire réel non configuré, clés effacées. */
     const local = billing.billingSettings(settings, {});
-    assert.equal(local.paymentProvider, 'demo');
+    assert.equal(local.paymentProvider, 'stripe');
+    assert.equal(local.stripeSecretKey, '', 'les clés du commerçant ne doivent jamais encaisser l’abonnement');
+    assert.equal(local.paystackSecretKey, '');
+    /* Avec la démo explicitement autorisée (réglage boutique), retour à la page de test */
+    const demoLocal = billing.billingSettings({ ...settings, demoPaymentsEnabled: true }, {});
+    assert.equal(demoLocal.paymentProvider, 'demo');
 
     save();
     process.env.GESTISTOCK_DATA_DIR = previous ?? '';

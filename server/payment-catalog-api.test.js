@@ -266,7 +266,7 @@ test('paiement en ligne, réassort, variantes, lots, retours et KPI de stock', {
 
   const settings = await request('/api/settings', {
     method: 'PUT', token,
-    body: { onlinePaymentsEnabled: true, paymentProvider: 'demo', paymentAutoExpireMinutes: 30, paymentReserveStock: true },
+    body: { onlinePaymentsEnabled: true, paymentProvider: 'demo', demoPaymentsEnabled: true, paymentAutoExpireMinutes: 30, paymentReserveStock: true },
   });
   assert.equal(settings.status, 200, JSON.stringify(settings.data));
   assert.equal(settings.data.onlinePaymentsEnabled, true);
@@ -313,7 +313,10 @@ test('paiement en ligne, réassort, variantes, lots, retours et KPI de stock', {
   const sales = await request('/api/sales?limit=10', { token });
   const onlineSale = sales.data.find((s) => s.id === detail.data.saleId);
   assert.ok(onlineSale, 'vente visible dans les ventes');
-  assert.equal(onlineSale.paymentMethod, 'en ligne');
+  /* Commande passée par la démo (explicitement autorisée pour ce test) :
+     la vente est marquée simulée, jamais comme un encaissement réel. */
+  assert.equal(onlineSale.paymentMethod, 'en ligne (simulé)');
+  assert.equal(onlineSale.simulated, true);
   assert.equal(onlineSale.onlineOrderNumber, order.number);
   assert.equal(onlineSale.total, order.total);
   const stockAfter = (await request('/api/products', { token })).data.find((p) => p.id === product1.id).stock;
@@ -385,7 +388,7 @@ test('paiement en ligne, réassort, variantes, lots, retours et KPI de stock', {
   assert.equal(fakeOrder.status, 502, JSON.stringify(fakeOrder.data));
 
   /* On repasse en démo pour créer une commande puis on envoie un webhook Stripe sur cette commande */
-  await request('/api/settings', { method: 'PUT', token, body: { paymentProvider: 'demo' } });
+  await request('/api/settings', { method: 'PUT', token, body: { paymentProvider: 'demo', demoPaymentsEnabled: true } });
   const order4 = await request('/api/payment-orders', { method: 'POST', token, body: { items: [{ productId: product1.id, qty: 1 }] } });
   assert.equal(order4.status, 201, JSON.stringify(order4.data));
   const event = {

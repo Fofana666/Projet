@@ -383,6 +383,7 @@ export async function renderSettings(root, ctx) {
           </div>
           ${switchRow('onlinePaymentsEnabled', 'Activer les paiements en ligne', 'Affiche l’écran Paiements en ligne et permet de créer des liens de paiement.')}
           ${switchRow('paymentReserveStock', 'Réserver le stock pendant l’attente', 'Bloque les articles de la commande jusqu’au paiement ou à l’expiration du lien.')}
+          ${switchRow('demoPaymentsEnabled', '⚠️ Autoriser les paiements simulés (mode démo)', 'TEST UNIQUEMENT : la page de démonstration peut alors valider une commande SANS aucun encaissement réel. À ne jamais activer en production.')}
           <div class="form-grid" style="margin-top:14px">
             <div class="field">
               <label>Prestataire</label>
@@ -391,7 +392,7 @@ export async function renderSettings(root, ctx) {
                 <option value="stripe" ${state.settings.paymentProvider === 'stripe' ? 'selected' : ''}>Stripe (carte — Europe, Amérique du Nord)</option>
                 <option value="mollie" ${state.settings.paymentProvider === 'mollie' ? 'selected' : ''}>Mollie (carte — Europe)</option>
                 <option value="paystack" ${state.settings.paymentProvider === 'paystack' ? 'selected' : ''}>Paystack (carte & Mobile Money — Afrique)</option>
-                <option value="demo" ${state.settings.paymentProvider === 'demo' ? 'selected' : ''}>Démonstration (page locale de test)</option>
+                <option value="demo" ${state.settings.paymentProvider === 'demo' ? 'selected' : ''}>Démonstration SIMULÉE (test uniquement — aucun encaissement réel)</option>
               </select>
               <span class="help" id="op-provider-hint">Le pays et la devise de la boutique déterminent le prestataire par défaut.</span>
             </div>
@@ -883,6 +884,7 @@ export async function renderSettings(root, ctx) {
     const payload = {
       onlinePaymentsEnabled: root.querySelector('#online-payments-card input[data-key="onlinePaymentsEnabled"]')?.checked ?? false,
       paymentReserveStock: root.querySelector('#online-payments-card input[data-key="paymentReserveStock"]')?.checked ?? true,
+      demoPaymentsEnabled: root.querySelector('#online-payments-card input[data-key="demoPaymentsEnabled"]')?.checked ?? false,
       paymentProvider: root.querySelector('#op-provider').value,
       paymentCountry: root.querySelector('#op-country').value.trim().toUpperCase(),
       paymentAutoExpireMinutes: Number(root.querySelector('#op-expire').value) || 30,
@@ -907,7 +909,7 @@ export async function renderSettings(root, ctx) {
   root.querySelector('#op-test').addEventListener('click', async () => {
     try {
       const prov = await api.get('/api/payments/providers');
-      const labels = { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration' };
+      const labels = { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration (simulé)' };
       const lines = (prov.patterns || []).map((p) => `• ${esc(p.zone)} : <strong>${esc(p.provider)}</strong> (${esc(p.methods)})`).join('<br/>');
       if (prov.ready) showOp(true, `Prestataire ${esc(prov.label)} prêt${prov.enabled ? '' : ' — activez les paiements en ligne pour l’utiliser'}.`);
       else showOp(false, `Le prestataire <strong>${esc(labels[prov.provider] || prov.provider)}</strong> attend ses clés : ${esc((prov.missing || []).join(', '))}.<br/>${lines}`);

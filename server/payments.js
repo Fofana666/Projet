@@ -64,6 +64,17 @@ const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
 /* ------------------------------------------------------------------ */
 /*  Choix du prestataire                                                */
 /* ------------------------------------------------------------------ */
+/* Paiements simulés (« démo ») : INTERDITS par défaut. Un paiement simulé
+   ne doit jamais valider une vente ni un abonnement dans une boutique
+   réelle sans que quelqu’un l’ait explicitement activé pour tester :
+   soit par la variable serveur GESTISTOCK_DEMO_PAYMENTS=1 (opérateur de
+   l’instance), soit par le réglage « Autoriser les paiements simulés »
+   de la boutique. Sans cela, aucun repli automatique vers la démo. */
+export function demoPaymentsAllowed(settings = {}) {
+  const envDemo = ['1', 'true', 'yes'].includes(String(process.env.GESTISTOCK_DEMO_PAYMENTS || '').toLowerCase());
+  return envDemo || settings?.demoPaymentsEnabled === true;
+}
+
 export function providerFor(settings = getDb().settings) {
   const configured = String(settings.paymentProvider || 'auto');
   const country = String(settings.paymentCountry || settings.ownerPhoneCountry || '').toUpperCase();
@@ -77,20 +88,27 @@ export function providerFor(settings = getDb().settings) {
   }
   if (['EUR', 'USD', 'GBP', 'CHF', 'CAD'].includes(baseCurrency)) return 'stripe';
   if (['NGN', 'GHS', 'KES', 'ZAR'].includes(baseCurrency)) return 'paystack';
-  return 'demo';
+  /* Devises d’Afrique de l’Ouest / centrale (FCFA…) : Paystack.
+     Dernier repli : Stripe — sans ses clés, la création de commande est
+     bloquée. Jamais la démo en implicite : elle validerait un paiement
+     que personne n’a réellement encaissé. */
+  if (['XOF', 'XAF', 'GNF', 'MGA', 'RWF', 'BIF', 'DJF', 'KMF', 'UGX'].includes(baseCurrency)) return 'paystack';
+  return 'stripe';
 }
 
 export function providerLabel(provider) {
-  return { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration' }[provider] || provider;
+  return { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration (simulé)' }[provider] || provider;
 }
 
 export function providerStatus(settings = getDb().settings) {
   const provider = providerFor(settings);
+  /* La démo n’est « prête » que si un humain l’a explicitement autorisée
+     (variable serveur ou réglage boutique) : sinon, pas de clés = bloqué. */
   const ready = {
     stripe: !!settings.stripeSecretKey,
     mollie: !!settings.mollieApiKey,
     paystack: !!settings.paystackSecretKey,
-    demo: true,
+    demo: demoPaymentsAllowed(settings),
   }[provider] || false;
   const missing = {
     stripe: ['stripeSecretKey', 'stripeWebhookSecret'],
@@ -148,6 +166,7 @@ const purposeCredentials = (purpose, settings) => {
 function orderOut(o, d = getDb()) {
   return {
     ...o,
+    simulated: o.simulated === true || o.provider === 'demo',
     statusLabel: TXT[o.status] || o.status,
     storeName: d.stores?.find((s) => s.id === o.storeId)?.name || o.storeName || '',
     saleNumber: o.saleId ? (d.sales.find((s) => s.id === o.saleId)?.number || o.saleNumber || '') : (o.saleNumber || ''),
@@ -177,6 +196,11 @@ async function createSession(order, settings, baseUrl, fetchImpl = globalThis.fe
   };
 
   if (provider === 'demo') {
+    /* Garde-fou : sans autorisation explicite, la démo ne doit jamais
+       servir de page de paiement « prête à encaisser ». */
+    if (!demoPaymentsAllowed(credentialsFor(order, settings))) {
+      throw Object.assign(new Error('Paiements simulés (démo) non autorisés sur cette instance : aucun paiement réel ne serait encaissé. Configurez un prestataire réel (Stripe, Mollie, Paystack) ou, pour tester, activez explicitement la démo (réglage « Autoriser les paiements simulés » ou GESTISTOCK_DEMO_PAYMENTS=1).'), { status: 409, code: 'demo_payments_not_allowed' });
+    }
     return { checkoutUrl: `${base}/p/${order.token}`, providerId: `demo_${order.id}`, kind: 'demo' };
   }
   if (provider === 'stripe') {
@@ -248,7 +272,10 @@ async function createSession(order, settings, baseUrl, fetchImpl = globalThis.fe
 
 async function verifySession(order, settings = getDb().settings, fetchImpl = globalThis.fetch) {
   const provider = order.provider;
-  if (provider === 'demo') return 'paid';
+  /* La démo ne « confirme » un paiement que si elle a été explicitement
+     autorisée (test). Sinon : aucun statut ne peut devenir « payé » —
+     c’est ce qui empêchait un faux paiement d’être validé automatiquement. */
+  if (provider === 'demo') return demoPaymentsAllowed(credentialsFor(order, settings)) ? 'paid' : 'pending';
   if (provider === 'stripe') {
     const response = await fetchImpl(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(order.providerId)}`, {
       headers: { Authorization: `Bearer ${settings.stripeSecretKey}` },
@@ -439,7 +466,8 @@ export function completeOnlineSale(order, { actorName = 'Paiement en ligne' } = 
     total: total > 0 ? total : Number(order.total || 0),
     paid: total > 0 ? total : Number(order.total || 0),
     change: 0,
-    paymentMethod: 'en ligne',
+    paymentMethod: order.provider === 'demo' ? 'en ligne (simulé)' : 'en ligne',
+    simulated: order.provider === 'demo' || order.simulated === true,
     clientId: order.clientId || '',
     clientName: order.customerName || d.clients.find((c) => c.id === order.clientId)?.name || 'Client en ligne',
     clientPhone: order.customerPhone || '',
@@ -540,6 +568,16 @@ export function markPaid(order, { providerRef = '', actorName = 'Paiement en lig
       save({ immediate: true });
       return false;
     }
+    if ((order.provider === 'demo' || order.simulated) && wasPending) {
+      order.simulated = true;
+      audit({ action: 'payment_paid_simulated', actor: { id: 'system', name: actorName, role: 'owner' }, storeId: order.storeId, target: order.id, label: `Commande ${order.number} payée EN MODE SIMULÉ (aucun encaissement réel)`, severity: 'warning', after: { total: order.total, provider: order.provider, simulated: true } });
+      notify({
+        type: 'online_payment', severity: 'warning', storeId: order.storeId,
+        title: '⚠️ Paiement simulé — aucun argent reçu',
+        message: `La commande ${order.number} a été validée par la DÉMONSTRATION (pas de vrai paiement). Montant simulé : ${Number(order.total).toLocaleString('fr-FR')} ${order.currency}.`,
+        actor: actorName, meta: { orderId: order.id, storeId: order.storeId, simulated: true },
+      });
+    }
     save({ immediate: true });
     return true;
   }
@@ -557,13 +595,27 @@ export function markPaid(order, { providerRef = '', actorName = 'Paiement en lig
     return false;
   }
   if (wasPending) {
-    audit({ action: 'payment_paid', actor: { id: 'system', name: actorName, role: 'owner' }, storeId: order.storeId, target: order.id, label: `Commande ${order.number} payée · vente ${sale?.number || ''}`, severity: 'success', after: { total: order.total, provider: order.provider } });
-    notify({
-      type: 'online_payment', severity: 'success', storeId: order.storeId,
-      title: 'Paiement en ligne reçu',
-      message: `Commande ${order.number} payée (${Number(order.total).toLocaleString('fr-FR')} ${order.currency})${sale?.number ? ` · vente ${sale.number}` : ''}.`,
-      actor: actorName, meta: { orderId: order.id, saleId: order.saleId, storeId: order.storeId },
-    });
+    if (order.provider === 'demo' || order.simulated) {
+      /* Paiement simulé (mode démo explicitement autorisé) : il ne doit
+         jamais ressembler à de l’argent réel dans les alertes et le
+         journal — sinon le propriétaire croit avoir été payé. */
+      order.simulated = true;
+      audit({ action: 'payment_paid_simulated', actor: { id: 'system', name: actorName, role: 'owner' }, storeId: order.storeId, target: order.id, label: `Commande ${order.number} payée EN MODE SIMULÉ (aucun encaissement réel) · vente ${sale?.number || ''}`, severity: 'warning', after: { total: order.total, provider: order.provider, simulated: true } });
+      notify({
+        type: 'online_payment', severity: 'warning', storeId: order.storeId,
+        title: '⚠️ Paiement simulé — aucun argent reçu',
+        message: `La commande ${order.number} a été validée par la DÉMONSTRATION (pas de vrai paiement). Montant simulé : ${Number(order.total).toLocaleString('fr-FR')} ${order.currency}. Désactivez les paiements simulés en production.`,
+        actor: actorName, meta: { orderId: order.id, saleId: order.saleId, storeId: order.storeId, simulated: true },
+      });
+    } else {
+      audit({ action: 'payment_paid', actor: { id: 'system', name: actorName, role: 'owner' }, storeId: order.storeId, target: order.id, label: `Commande ${order.number} payée · vente ${sale?.number || ''}`, severity: 'success', after: { total: order.total, provider: order.provider } });
+      notify({
+        type: 'online_payment', severity: 'success', storeId: order.storeId,
+        title: 'Paiement en ligne reçu',
+        message: `Commande ${order.number} payée (${Number(order.total).toLocaleString('fr-FR')} ${order.currency})${sale?.number ? ` · vente ${sale.number}` : ''}.`,
+        actor: actorName, meta: { orderId: order.id, saleId: order.saleId, storeId: order.storeId },
+      });
+    }
   }
   save({ immediate: true });
   return true;
@@ -911,6 +963,9 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
     }
     const provider = providerFor(settings);
     const status = providerStatus(settings);
+    if (provider === 'demo' && !demoPaymentsAllowed(settings)) {
+      raise(409, 'Paiements simulés (démo) non autorisés : aucun paiement réel ne serait encaissé. Configurez un prestataire réel (Stripe, Mollie, Paystack) dans Paramètres → Paiements en ligne, ou activez « Autoriser les paiements simulés » pour tester.', { code: 'demo_payments_not_allowed' });
+    }
     if (!status.ready) raise(400, `Prestataire ${status.label} non configuré : renseignez ses clés dans Paramètres → Paiements en ligne`);
     const baseCurrency = settings.currency || 'FCFA';
     const currency = isoCurrency(req.body?.currency || baseCurrency);
@@ -932,6 +987,7 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
       storeName: store.name || settings.businessName || '',
       status: 'pending',
       provider,
+      simulated: provider === 'demo',
       providerId: '',
       providerRef: `gs_${crypto.randomBytes(10).toString('hex')}`,
       checkoutUrl: '',
@@ -1080,6 +1136,12 @@ export function mountPayments(app, { requireAuth, requirePerm, writeStore, scope
   app.post('/api/payment-orders/public/:token/demo-pay', safe(async (req, res) => {
     const order = orders().find((o) => o.token === req.params.token);
     if (!order) raise(404, 'Commande introuvable');
+    /* Aucun paiement simulé ne peut valider une commande si la démo n’a
+       pas été explicitement autorisée : sinon n’importe quel lien public
+       suffirait à marquer « payé » un achat jamais encaissé. */
+    if (!demoPaymentsAllowed(credentialsFor(order, getDb().settings))) {
+      raise(403, 'Paiements simulés désactivés : cette commande ne peut pas être validée sans un vrai prestataire de paiement.');
+    }
     if (order.provider !== 'demo') raise(400, 'Cette commande passe par un vrai prestataire de paiement');
     if (order.status !== 'pending') raise(409, `Cette commande est déjà « ${TXT[order.status] || order.status} »`);
     const outcome = String(req.body?.outcome || 'paid');

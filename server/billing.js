@@ -45,7 +45,7 @@ import { firewallCheck, firewallHit, firewallReset } from './firewall.js';
 import {
   createSession, verifySession, providerFor, providerLabel, providerStatus, publicBaseUrl,
   markPaid, markExpired, markFailed, PAYMENT_STATUS_LABELS, isZeroDecimal, isoCurrency,
-  registerOrderPurpose,
+  registerOrderPurpose, demoPaymentsAllowed,
 } from './payments.js';
 import {
   editorKeyConfigured, verifyEditorKey, issueTrialGrantCode, verifyTrialGrantCode,
@@ -142,11 +142,24 @@ export function billingSettings(settings = getDb().settings, env = process.env) 
     if (cfg.mollieApiKey) out.mollieApiKey = cfg.mollieApiKey;
     if (cfg.paystackSecretKey) out.paystackSecretKey = cfg.paystackSecretKey;
     if (cfg.country) out.paymentCountry = cfg.country;
-  } else {
-    /* Aucune clé éditeur : l’abonnement s’encaisse sur la page locale de
-       démonstration. Les clés du commerçant servent à SES ventes en ligne,
-       jamais à encaisser l’abonnement qu’il doit à l’éditeur. */
+  } else if (demoPaymentsAllowed(out)) {
+    /* Aucune clé éditeur, mais la démo est EXPLICITEMENT autorisée
+       (GESTISTOCK_DEMO_PAYMENTS=1 ou réglage boutique) : l’abonnement
+       s’encaisse sur la page locale de démonstration, pour tester. */
     out.paymentProvider = 'demo';
+  } else {
+    /* Aucune clé éditeur et démo non autorisée : surtout pas de démo
+       implicite — elle validerait un abonnement sans aucun argent reçu.
+       On pointe vers un vrai prestataire non configuré : la création de
+       la commande d’abonnement sera bloquée tant que l’éditeur n’a pas
+       configuré ses clés. Les clés du commerçant restent réservées à
+       SES ventes en ligne, jamais à encaisser son abonnement : on les
+       efface donc ici pour ne jamais encaisser l’abonnement dessus. */
+    out.paymentProvider = 'stripe';
+    out.stripeSecretKey = '';
+    out.stripeWebhookSecret = '';
+    out.mollieApiKey = '';
+    out.paystackSecretKey = '';
   }
   return out;
 }
@@ -533,6 +546,7 @@ export async function createSubscriptionOrder({
     sellerName: seller,
     status: 'pending',
     provider,
+    simulated: provider === 'demo',
     providerId: '',
     providerRef: `gs_sub_${crypto.randomBytes(10).toString('hex')}`,
     checkoutUrl: '',

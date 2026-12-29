@@ -117,6 +117,7 @@ export function defaultSettings() {
     requirePinForReprint: false,
     // Paiements en ligne (checkout hébergé : Stripe, Mollie, Paystack ou démonstration)
     onlinePaymentsEnabled: false,
+    demoPaymentsEnabled: false,   // paiements SIMULÉS (démo) : test uniquement, JAMAIS en production
     paymentProvider: 'auto',      // auto | stripe | mollie | paystack | demo
     paymentCountry: '',           // code ISO à 2 lettres (vide = pays du numéro propriétaire)
     paymentAutoExpireMinutes: 30, // durée de réservation du stock

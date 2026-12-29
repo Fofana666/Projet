@@ -45,15 +45,19 @@ L’éditeur configure l’abonnement et **encaisse lui-même** via des variable
 | `GESTISTOCK_EDITOR_KEY` | Clé secrète du **concepteur** (16 caractères minimum, identique sur l’instance émettrice et sur celles qui acceptent les codes) : active la console `/developpeur` et l’émission de codes d’essai signés. Sans elle, la console est désactivée et aucun essai ne peut être accordé. | — |
 | `GESTISTOCK_BILLING_GRACE_DAYS` | Délai de grâce après l’échéance avant blocage | `3` |
 | `GESTISTOCK_BILLING_REMINDER_DAYS` | Premier rappel avant l’échéance (puis J-3 et J-1) | `7` |
-| `GESTISTOCK_BILLING_PROVIDER` | `stripe`, `mollie`, `paystack` ou `demo` (page locale de test) | `demo` si aucune clé |
+| `GESTISTOCK_BILLING_PROVIDER` | `stripe`, `mollie`, `paystack` ou `demo` (page locale de test, uniquement si la démo est explicitement autorisée — voir ci-dessous) | — (aucun paiement possible sans clés) |
+| `GESTISTOCK_DEMO_PAYMENTS` | `1` = autorise les **paiements simulés** (démo) sur cette instance, pour tester. **Jamais en production** : un paiement simulé valide la commande sans aucun encaissement réel. | absent (démo interdite) |
 | `GESTISTOCK_BILLING_STRIPE_SECRET_KEY` / `GESTISTOCK_BILLING_STRIPE_WEBHOOK_SECRET` | Clés **éditeur** Stripe pour encaisser l’abonnement | — |
 | `GESTISTOCK_BILLING_MOLLIE_API_KEY` | Clé **éditeur** Mollie | — |
 | `GESTISTOCK_BILLING_PAYSTACK_SECRET_KEY` | Clé **éditeur** Paystack | — |
 | `GESTISTOCK_BILLING_COUNTRY` | Pays de l’éditeur (zone du prestataire) | — |
 
-Sans clé éditeur, l’abonnement s’encaisse sur la **page de démonstration** `/p/<jeton>`
-(aucun montant réel n’est débité) : les clés du commerçant ne sont **jamais** utilisées
-pour l’abonnement.
+Sans clé éditeur **et sans démo explicitement autorisée par l’opérateur du serveur**
+(`GESTISTOCK_DEMO_PAYMENTS=1`, réservé aux tests de l’éditeur), **aucun paiement
+d’abonnement n’est possible** : la création de la commande est bloquée plutôt que de
+valider un faux paiement. Le réglage boutique « Autoriser les paiements simulés » ne
+concerne que les ventes en ligne du commerçant — il ne débloque **jamais** l’abonnement.
+Les clés du commerçant ne sont **jamais** utilisées pour l’abonnement.
 
 ### Réglages locaux (application de démonstration / auto-hébergée)
 

@@ -28,6 +28,7 @@ export const AUDIT_LABELS = {
   user_create: 'Création de compte',
   user_update: 'Modification de compte',
   user_delete: 'Suppression de compte',
+  access_code_reset: 'Code d’accès régénéré',
   store_create: 'Création de boutique',
   store_update: 'Modification de boutique',
   store_activity_update: 'Changement d’activité',

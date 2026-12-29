@@ -45,7 +45,7 @@ import { firewallCheck, firewallHit, firewallReset } from './firewall.js';
 import {
   createSession, verifySession, providerFor, providerLabel, providerStatus, publicBaseUrl,
   markPaid, markExpired, markFailed, PAYMENT_STATUS_LABELS, isZeroDecimal, isoCurrency,
-  registerOrderPurpose,
+  registerOrderPurpose, envDemoPaymentsAllowed,
 } from './payments.js';
 import {
   editorKeyConfigured, verifyEditorKey, issueTrialGrantCode, verifyTrialGrantCode,
@@ -133,6 +133,14 @@ export function billingSettings(settings = getDb().settings, env = process.env) 
   if (cfg.annualPrice !== null) out.subscriptionAnnualPrice = cfg.annualPrice;
   if (cfg.graceDays !== null) out.subscriptionGraceDays = cfg.graceDays;
   if (cfg.reminderDays !== null) out.subscriptionReminderDays = cfg.reminderDays;
+  /* L’abonnement dû à l’éditeur ne peut JAMAIS être validé par un paiement
+     simulé autorisé seulement par le commerçant dans ses réglages : pour
+     l’abonnement, seule la variable serveur de l’opérateur
+     (GESTISTOCK_DEMO_PAYMENTS=1, p. ex. pour les tests de l’éditeur) compte.
+     Le réglage boutique « paiements simulés » ne vaut que pour les ventes
+     en ligne de la boutique elle-même. */
+  const envDemo = envDemoPaymentsAllowed();
+  out.demoPaymentsEnabled = envDemo;
   const editorKeys = cfg.stripeSecretKey || cfg.mollieApiKey || cfg.paystackSecretKey || cfg.provider;
   if (editorKeys) {
     out.paymentProvider = cfg.provider
@@ -142,11 +150,25 @@ export function billingSettings(settings = getDb().settings, env = process.env) 
     if (cfg.mollieApiKey) out.mollieApiKey = cfg.mollieApiKey;
     if (cfg.paystackSecretKey) out.paystackSecretKey = cfg.paystackSecretKey;
     if (cfg.country) out.paymentCountry = cfg.country;
-  } else {
-    /* Aucune clé éditeur : l’abonnement s’encaisse sur la page locale de
-       démonstration. Les clés du commerçant servent à SES ventes en ligne,
-       jamais à encaisser l’abonnement qu’il doit à l’éditeur. */
+  } else if (envDemo) {
+    /* Aucune clé éditeur, mais l’opérateur du serveur a explicitement
+       autorisé la démo (GESTISTOCK_DEMO_PAYMENTS=1) : l’abonnement
+       s’encaisse sur la page locale de démonstration, pour tester.
+       (Le réglage boutique, lui, ne suffit jamais pour l’abonnement.) */
     out.paymentProvider = 'demo';
+  } else {
+    /* Aucune clé éditeur et démo non autorisée : surtout pas de démo
+       implicite — elle validerait un abonnement sans aucun argent reçu.
+       On pointe vers un vrai prestataire non configuré : la création de
+       la commande d’abonnement sera bloquée tant que l’éditeur n’a pas
+       configuré ses clés. Les clés du commerçant restent réservées à
+       SES ventes en ligne, jamais à encaisser son abonnement : on les
+       efface donc ici pour ne jamais encaisser l’abonnement dessus. */
+    out.paymentProvider = 'stripe';
+    out.stripeSecretKey = '';
+    out.stripeWebhookSecret = '';
+    out.mollieApiKey = '';
+    out.paystackSecretKey = '';
   }
   return out;
 }
@@ -533,6 +555,7 @@ export async function createSubscriptionOrder({
     sellerName: seller,
     status: 'pending',
     provider,
+    simulated: provider === 'demo',
     providerId: '',
     providerRef: `gs_sub_${crypto.randomBytes(10).toString('hex')}`,
     checkoutUrl: '',

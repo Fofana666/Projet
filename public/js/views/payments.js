@@ -16,7 +16,7 @@ const STATUS = {
 
 export async function renderPayments(root, ctx) {
   let data = { orders: [], counts: {} };
-  let providers = { enabled: false, ready: false, provider: 'demo', label: 'Démonstration', webhookUrls: {} };
+  let providers = { enabled: false, ready: false, provider: 'demo', label: 'Démonstration (simulé)', webhookUrls: {} };
   let filter = 'all';
   let search = '';
   let reco = null;

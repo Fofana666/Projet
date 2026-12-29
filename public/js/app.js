@@ -38,6 +38,7 @@ import { renderLots } from './views/lots.js';
 import { renderInventory } from './views/inventory.js';
 import { renderSubscription } from './views/subscription.js';
 import { ACTIVITIES, ACTIVITY_IDS, PRESSING_MOBILE_TABS, SHOP_MANAGER_VIEWS, SHOP_MOBILE_TABS, activityOf, isSimpleShop } from './activities.js';
+import { ROLE_PERMS, ROLE_INFO } from './roles.js';
 
 /* ------------------------------------------------------------------ */
 /*  Définition des écrans                                              */
@@ -75,16 +76,9 @@ const VIEWS = {
   settings: { label: 'Paramètres', short: 'Réglages', icon: 'settings', perm: null, render: renderSettings, group: '5 · Alertes & réglages' },
 };
 
-const PERMS = {
-  owner: ['*'],
-  caissier: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
-    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily'],
-  gerant: ['pos.use', 'sales.create', 'sales.view.own', 'products.view',
-    'stock.view', 'clients.manage', 'notifications.view.own', 'reports.daily', 'reports.store', 'pressing.manage'],
-  magasinier: ['products.view', 'stock.view', 'stock.manage',
-    'purchases.manage', 'suppliers.manage', 'reports.stock', 'notifications.view.own'],
-  developer: ['support.view'],
-};
+/* Matrice des droits par rôle : source unique dans roles.js,
+   synchronisée avec ROLES côté serveur (server/auth.js). */
+const PERMS = ROLE_PERMS;
 
 function currentActivity() { return activityOf(state.settings, state.stores, state.store); }
 
@@ -407,7 +401,7 @@ function subscriptionWall() {
           <button class="btn ${p.id === 'annual' ? 'btn-primary' : ''} btn-block" data-buy="${esc(p.id)}" ${busy ? 'disabled' : ''}>Payer ${moneyIn(p.price, p.currency)}</button>
         </div>`).join('')}
       </div>
-      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'Démonstration')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
+      <p class="small muted" style="margin-top:10px;text-align:left">Paiement via <strong>${esc(provider.label || 'prestataire')}</strong>${provider.ready === false ? ' — prestataire non configuré, contactez l’éditeur de GestiStock.' : ''}. L’accès s’ouvre automatiquement dès la confirmation du paiement.</p>`;
     body.querySelectorAll('[data-buy]').forEach((b) => b.addEventListener('click', () => buy(b.dataset.buy)));
   }
 
@@ -526,7 +520,7 @@ export function renderShell({ reset = false } = {}) {
   if (nav.wallTimer) { clearInterval(nav.wallTimer); nav.wallTimer = null; }
   const views = visibleViews();
   if (reset || !views.find(([k]) => k === nav.current)) nav.current = defaultView();
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
+  const roleLabel = ROLE_INFO[state.user.role]?.label || state.user.role;
   const isOwner = state.user.role === 'owner';
   const isSupport = state.user.role === 'developer';
   const privatePortal = !!portal();
@@ -714,7 +708,7 @@ export async function openStoreSwitcher() {
 /* Menu complet sur téléphone */
 function openMenuSheet() {
   const views = visibleViews();
-  const roleLabel = { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[state.user.role] || state.user.role;
+  const roleLabel = ROLE_INFO[state.user.role]?.label || state.user.role;
   const m = openModal({
     title: 'Tous les écrans',
     body: `

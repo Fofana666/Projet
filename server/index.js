@@ -21,6 +21,7 @@ import {
 } from './whatsapp.js';
 import {
   hashPinAsync, verifyPinAsync, issueToken, readToken, can, createUserAsync, publicUser, ROLES,
+  generateAccessCode,
 } from './auth.js';
 import { audit, diffFields, AUDIT_LABELS, scrubAudit, sanitizeAuditEntry } from './audit.js';
 import {
@@ -47,10 +48,11 @@ import { broadcastSale, broadcastCancelled, broadcastCash, mountLive } from './l
 import { mountCommerce, migrationCommerce, promoForProduct, tierOf, loyaltySummary } from './commerce.js';
 import { mountTransfers } from './transfers.js';
 import { mountAccounting, postSale, postExpense, postPurchase, vatOf, journals } from './accounting.js';
-import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile } from './payments.js';
+import { mountPayments, paymentWebhookRoute, expirePendingOrders, runDailyReconcile, demoPaymentsAllowed } from './payments.js';
 import {
   mountBilling, subscriptionSummary, runSubscriptionCheck, startOrResumeSubscription,
   subscriptionGate, isSubscriptionBlocked, isSubscriptionExempt, paywallEnabled, billingEnv,
+  billingSettings,
 } from './billing.js';
 import { mountReplenish } from './replenish.js';
 import { mountCatalog, variantStockMove, createLot, consumeLots, checkExpiringLots, inventoryKpis } from './catalog.js';
@@ -437,6 +439,13 @@ app.get('/api/health', (req, res) => {
   });
 });
 
+/* Version en ligne : les applications déjà ouvertes l’interrogent pour
+   appliquer automatiquement une nouvelle version dès sa mise en ligne. */
+app.get('/api/version', (req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.json({ version: APP_VERSION, swVersion: `gestistock-v${APP_VERSION}`, time: nowISO() });
+});
+
 app.get('/api/setup/status', wrap((req, res) => {
   const db = getDb();
   const owner = db.users.find((u) => u.role === 'owner' && u.active !== false);
@@ -555,6 +564,61 @@ app.get('/api/auth/users-public', wrap((req, res) => {
         roleLabel: ROLES[u.role]?.label || u.role,
       })),
   });
+}));
+
+/* Création d’un nouveau compte propriétaire depuis l’écran de connexion.
+   Sécurité : aucun compte public libre — il faut connaître le code PIN
+   d’un propriétaire actuel, vérifié ici (tentatives limitées par IP).
+   Le nouveau propriétaire est connecté aussitôt après création. */
+app.post('/api/auth/register-owner', wrap(async (req, res) => {
+  const db = getDb();
+  if (!db.users.length) fail(400, 'Aucune boutique configurée : utilisez d’abord la création du commerce');
+  const ip = clientIp(req);
+  throttle(`register-owner:${ip}`);
+  const name = String(req.body?.name || '').trim();
+  const phone = String(req.body?.phone || '').trim();
+  let pin = String(req.body?.pin || '').trim();
+  const ownerPin = String(req.body?.ownerPin || '').trim();
+  if (name.length < 2) fail(400, 'Le nom du nouveau propriétaire est trop court');
+  if (!ownerPin) fail(400, 'Indiquez le code PIN d’un propriétaire actuel pour autoriser la création');
+  if (pin && !/^\d{4,8}$/.test(pin)) fail(400, 'Le code d’accès doit contenir 4 à 8 chiffres');
+  const owners = db.users.filter((u) => u.role === 'owner' && u.active !== false);
+  let authorizer = null;
+  for (const owner of owners) {
+    if (await verifyPinAsync(ownerPin, owner.pinHash)) { authorizer = owner; break; }
+  }
+  if (!authorizer) {
+    audit({
+      action: 'firewall_block', actor: null, label: `Création de propriétaire refusée (${name.slice(0, 30)})`,
+      reason: 'Code du propriétaire actuel incorrect', severity: 'warning',
+    });
+    fail(403, 'Code du propriétaire actuel incorrect : création refusée');
+  }
+  if (!pin) pin = generateAccessCode();
+  const user = await createUserAsync({ name, pin, role: 'owner', phone });
+  const allStoreIds = db.stores.map((s) => s.id);
+  user.storeIds = allStoreIds;
+  user.activeStoreId = db.meta.currentStoreId && allStoreIds.includes(db.meta.currentStoreId)
+    ? db.meta.currentStoreId : (allStoreIds[0] || '');
+  save();
+  audit({
+    action: 'user_create',
+    actor: authorizer,
+    target: user.id,
+    label: `${user.name} (Propriétaire, créé depuis l’écran de connexion)`,
+    after: { role: 'owner', storeIds: allStoreIds },
+    ownerAuthorized: true,
+  });
+  notify({
+    type: 'info',
+    title: 'Nouveau compte propriétaire',
+    message: `${user.name} a créé un compte propriétaire sur GestiStock (autorisé par ${authorizer.name}).`,
+    actor: authorizer.name,
+    severity: 'warning',
+  });
+  const session = createSession(user, { ip, agent: clientAgent(req), hours: db.settings.sessionHours || 12 });
+  const token = issueToken(user, Number(db.settings.sessionHours || 12) / 24, { sessionId: session.id });
+  res.status(201).json({ code: pin, token, user: publicUser(user) });
 }));
 
 app.post('/api/auth/login', wrap(async (req, res) => {
@@ -2022,16 +2086,24 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
   }
   if (items.length === 0) fail(400, 'Ajoutez au moins un produit');
   const total = items.reduce((s, it) => s + it.lineTotal, 0);
+  const supplierNameFromBody = String(b.supplierName || '').trim().slice(0, 200);
+  const source = b.source === 'capture' ? 'capture' : '';
   const purchase = {
     id: uid('pur_'),
     storeId: writeStore(req)?.id || '',
     number: `AC-${String(inStore(db.purchases, { id: writeStore(req)?.id }).length + 1).padStart(4, '0')}`,
     supplierId: b.supplierId || '',
-    supplierName: db.suppliers.find((s) => s.id === b.supplierId)?.name || b.supplierName || '',
+    supplierName: db.suppliers.find((s) => s.id === b.supplierId)?.name || supplierNameFromBody,
     items,
     total,
     paid: Number(b.paid ?? total),
     note: String(b.note || ''),
+    ...(source ? {
+      source,
+      sourceRef: String(b.sourceRef || '').trim().slice(0, 80),
+      sourceDate: String(b.sourceDate || '').trim().slice(0, 20),
+      sourceFileName: String(b.sourceFileName || '').trim().slice(0, 120),
+    } : {}),
     createdBy: req.user.name,
     createdAt: nowISO(),
   };
@@ -2065,7 +2137,10 @@ app.post('/api/purchases', requireAuth, requirePerm('purchases.manage'), wrap(as
     target: purchase.id,
     label: `Réception ${purchase.number}`,
     before: { stock: null },
-    after: { items: items.map((it) => `${it.name} +${it.qty}`).join(', ') },
+    after: {
+      items: items.map((it) => `${it.name} +${it.qty}`).join(', '),
+      ...(purchase.source ? { source: purchase.source, sourceRef: purchase.sourceRef, sourceDate: purchase.sourceDate } : {}),
+    },
     reason: 'Réception de marchandise',
     ownerAuthorized: authz.byOwner || !!b.ownerPin,
   });
@@ -3197,7 +3272,7 @@ app.put('/api/settings', requireAuth, requirePerm('settings.manage'), wrap((req,
     'requirePinForDiscount', 'autoPrintReceipt', 'thermalEnabled', 'autoPrintThermal',
     'printQrReceipt', 'waUseTemplate', 'waSendPhoto', 'alertIncludeHour',
     'aiEnabled', 'employeeLock', 'requirePinForStockAdjust', 'requirePinForProductEdit',
-    'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock',
+    'requirePinForExpense', 'requirePinForReprint', 'onlinePaymentsEnabled', 'paymentReserveStock', 'demoPaymentsEnabled',
     'pushEnabled', 'requirePinForReturn', 'subscriptionEnabled'];
   if (req.body?.ownerPhone !== undefined) {
     const country = String(req.body.ownerPhoneCountry || db.settings.ownerPhoneCountry || 'CI').toUpperCase();
@@ -3337,6 +3412,39 @@ app.put('/api/users/:id', requireAuth, wrap(async (req, res) => {
   }
   save();
   res.json(publicUser(user));
+}));
+
+/* Régénération du code d’accès d’un employé par le propriétaire.
+   Le code en clair n’est renvoyé qu’une fois (à communiquer à l’employé) ;
+   l’ancien code et les sessions ouvertes avec lui cessent de fonctionner. */
+app.post('/api/users/:id/access-code', requireAuth, requirePerm('users.manage'), wrap(async (req, res) => {
+  const db = getDb();
+  const user = db.users.find((u) => u.id === req.params.id);
+  if (!user) fail(404, 'Utilisateur introuvable');
+  if (user.role === 'developer') fail(400, 'Le développeur utilise une invitation temporaire');
+  if (user.id === req.user.id) fail(400, 'Pour votre propre code, utilisez « Changer mon code PIN »');
+  let code = String(req.body?.pin || '').trim();
+  if (code && !/^\d{4,8}$/.test(code)) fail(400, 'Le code d’accès doit contenir 4 à 8 chiffres');
+  if (!code) code = generateAccessCode();
+  user.pinHash = await hashPinAsync(code);
+  user.tokenVersion = Number(user.tokenVersion || 0) + 1;
+  save();
+  audit({
+    action: 'access_code_reset',
+    actor: req.user,
+    target: user.id,
+    label: `Nouveau code d’accès généré — ${user.name} (${ROLES[user.role]?.label || user.role})`,
+    after: { role: user.role },
+    severity: 'warning',
+  });
+  notify({
+    type: 'info',
+    title: 'Code d’accès régénéré',
+    message: `Un nouveau code d’accès a été généré pour ${user.name} (${ROLES[user.role]?.label || user.role}). Communiquez-le-lui directement — l’ancien ne fonctionne plus.`,
+    actor: req.user.name,
+    severity: 'warning',
+  });
+  res.json({ code, user: publicUser(user) });
 }));
 
 app.delete('/api/users/:id', requireAuth, requirePerm('users.manage'), wrap((req, res) => {
@@ -3534,6 +3642,9 @@ function paymentPage(order, db) {
   const rows = (order.items || []).map((it) => `<tr><td>${esc(it.productName)}${it.variantName ? ` — ${esc(it.variantName)}` : ''}${isSubscription && order.periodDays ? `<br/><span class="muted">${esc(order.periodDays)} jours d’accès à GestiStock</span>` : ''}</td><td class="c">${esc(it.qty)}</td><td class="r">${money((Number(it.unitPrice) || 0) * (Number(it.qty) || 0) - (Number(it.discount) || 0))}</td></tr>`).join('');
   const pending = order.status === 'pending';
   const demo = order.provider === 'demo';
+  /* Une commande démo ne peut être « payée » que si la démo a été
+     explicitement autorisée ; sinon la page refuse tout encaissement. */
+  const demoAllowed = demoPaymentsAllowed(isSubscription ? billingSettings(db.settings) : db.settings);
   const checkout = order.checkoutUrl || '';
   const safeCheckout = /^https?:\/\//.test(checkout) ? checkout.replace(/"/g, '%22') : '';
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -3567,11 +3678,12 @@ function paymentPage(order, db) {
     ${order.discount ? `<div class="tot"><span>Remise</span><span>-${money(order.discount)}</span></div>` : ''}
     <div class="tot big"><span>Total à payer</span><span>${money(order.total)}</span></div>
     ${pending && safeCheckout && !demo ? `<a class="cta" href="${safeCheckout}">Payer ${money(order.total)} maintenant</a>` : ''}
-    ${pending && demo ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
+    ${pending && demo && demoAllowed ? `<button class="cta" id="demo-pay">Payer ${money(order.total)} (démonstration)</button>
       <button class="cta ghost" id="demo-fail">Simuler un refus</button>` : ''}
+    ${pending && demo && !demoAllowed ? `<div class="msg warn">⛔ Paiements simulés désactivés sur cette boutique : aucun paiement ne peut être validé sans un vrai prestataire (Stripe, Mollie, Paystack). Contactez le commerçant.</div>` : ''}
     ${order.status === 'paid' ? (isSubscription
-    ? `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
-    : `<div class="msg">✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}. Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
+    ? `<div class="msg${demo ? ' warn' : ''}">${demo ? '⚠️ Paiement SIMULÉ confirmé (démonstration) — aucun montant réel n’a été encaissé.' : `✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}.`} Votre abonnement est actif${order.subscriptionUntil ? ` jusqu’au ${new Date(order.subscriptionUntil).toLocaleDateString('fr-FR')}` : ''}. Revenez dans l’application : l’accès est rouvert.</div>`
+    : `<div class="msg${demo ? ' warn' : ''}">${demo ? '⚠️ Paiement SIMULÉ confirmé (démonstration) — aucun montant réel n’a été encaissé.' : `✅ Paiement confirmé${order.paidAt ? ` le ${new Date(order.paidAt).toLocaleString('fr-FR')}` : ''}.`} Votre commande est enregistrée${order.saleNumber ? ` (reçu ${esc(order.saleNumber)})` : ''}.</div>`) : ''}
     ${order.status === 'failed' ? `<div class="msg warn">${isSubscription ? 'Le paiement n’a pas abouti. Relancez le paiement de l’abonnement depuis l’application.' : 'Le paiement n’a pas abouti. Vous pouvez demander un nouveau lien au commerçant.'}</div>` : ''}
     ${order.status === 'expired' ? `<div class="msg warn">${isSubscription ? 'Cette demande d’abonnement a expiré. Relancez le paiement depuis l’application pour ouvrir les menus.' : 'Cette commande a expiré. Contactez le commerçant pour recevoir un nouveau lien de paiement.'}</div>` : ''}
     ${order.status === 'refunded' ? `<div class="msg warn">${isSubscription ? 'Ce paiement d’abonnement a été remboursé : l’accès à l’application est suspendu.' : 'Cette commande a été remboursée.'}</div>` : ''}

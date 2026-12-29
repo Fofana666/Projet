@@ -171,8 +171,12 @@ function returnOut(db, r) {
   return {
     ...r,
     storeName: r.storeName || store?.name || '',
-    typeLabel: r.type === 'echange' ? 'Échange' : 'Retour',
+    typeLabel: r.type === 'echange' ? 'Échange' : r.type === 'correction' ? 'Correction de saisie' : 'Retour',
   };
+}
+
+function returnTypeLabel(type) {
+  return type === 'echange' ? 'Échange' : type === 'correction' ? 'Correction de saisie' : 'Retour';
 }
 
 /* ------------------------------------------------------------------ */
@@ -519,7 +523,17 @@ export function mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeO
         qty, unitPrice, lineTotal, restock: raw.restock !== false, reason: clean(raw.reason, 200),
       });
     }
-    const type = b.type === 'echange' ? 'echange' : 'retour';
+    const type = b.type === 'echange' || b.type === 'correction' ? b.type : 'retour';
+    /* Correction d’erreur de saisie : la marchandise réelle et l’argent réel
+       sont déjà corrects, seule la trace de la vente validée est fausse.
+       Ni réintégration au stock, ni remboursement — uniquement une trace. */
+    const isCorrection = type === 'correction';
+    const restockedByProduct = new Map();
+    if (!isCorrection) {
+      for (const it of items) {
+        if (it.restock) restockedByProduct.set(it.productId, (restockedByProduct.get(it.productId) || 0) + Number(it.qty || 0));
+      }
+    }
     let exchangeTotal = 0;
     const exchangeItems = [];
     for (const raw of Array.isArray(b.exchangeItems) ? b.exchangeItems : []) {
@@ -528,7 +542,9 @@ export function mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeO
       if (product.storeId && sale.storeId && product.storeId !== sale.storeId) fail(400, `Le produit « ${product.name} » n’appartient pas à cette boutique`);
       const qty = roundQty(raw.qty);
       if (!(qty > 0)) fail(400, `Quantité d’échange invalide pour « ${product.name} »`);
-      if (product.kind !== 'service' && Number(product.stock || 0) < qty && !db.settings.allowNegativeStock) fail(409, `Stock insuffisant pour l’échange « ${product.name} » (disponible : ${product.stock})`);
+      /* L’article rendu (réintégré) compte dans le disponible pour l’échange. */
+      const available = Number(product.stock || 0) + (restockedByProduct.get(product.id) || 0);
+      if (product.kind !== 'service' && available < qty && !db.settings.allowNegativeStock) fail(409, `Stock insuffisant pour l’échange « ${product.name} » (disponible : ${available})`);
       let price = Number(raw.price ?? product.price ?? 0);
       let variant = null;
       if (raw.variantId) {
@@ -543,9 +559,15 @@ export function mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeO
         qty, price, lineTotal, kind: product.kind || 'product',
       });
     }
+    if (isCorrection) {
+      if (exchangeItems.length) fail(400, 'Une correction de saisie ne comporte pas d’article d’échange : choisissez le mode Échange');
+      if (!clean(b.reason, 300)) fail(400, 'Indiquez le motif de la correction (ex. : mauvaise quantité validée par le magasinier)');
+      for (const it of items) it.restock = false;
+    }
     const maxRefund = round(totalReturned);
-    const requestedRefund = b.refundAmount === undefined || b.refundAmount === null || b.refundAmount === ''
-      ? Math.max(0, round(totalReturned - exchangeTotal)) : round(b.refundAmount);
+    const requestedRefund = isCorrection ? 0
+      : (b.refundAmount === undefined || b.refundAmount === null || b.refundAmount === ''
+        ? Math.max(0, round(totalReturned - exchangeTotal)) : round(b.refundAmount));
     if (requestedRefund < 0) fail(400, 'Montant remboursé invalide');
     if (requestedRefund > round(sale.total || 0) + 0.01) fail(400, `Le remboursement ne peut pas dépasser le total de la vente (${sale.total})`);
     if (requestedRefund > maxRefund + 0.01 && b.refundAmount !== undefined) {
@@ -602,13 +624,17 @@ export function mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeO
     if (db.returns.length > 2000) db.returns.length = 2000;
     const prevReturned = Number(sale.returnedTotal || 0);
     sale.returnedTotal = round(prevReturned + requestedRefund);
-    sale.returnedQty = (sale.returnedQty || 0) + items.reduce((s, i) => s + i.qty, 0);
+    if (isCorrection) {
+      sale.correctedQty = (sale.correctedQty || 0) + items.reduce((s, i) => s + i.qty, 0);
+    } else {
+      sale.returnedQty = (sale.returnedQty || 0) + items.reduce((s, i) => s + i.qty, 0);
+    }
     sale.hasReturns = true;
     sale.lastReturnAt = at;
     if (requestedRefund > 0 && method !== 'avoir') {
       try {
         postExpense(db, {
-          id: uid('exp_'), storeId: entry.storeId, label: `${type === 'echange' ? 'Échange' : 'Retour'} ${entry.number} — vente ${sale.number}`,
+          id: uid('exp_'), storeId: entry.storeId, label: `${returnTypeLabel(type)} ${entry.number} — vente ${sale.number}`,
           category: 'Retour marchandise', amount: requestedRefund, paymentMethod: method === 'en ligne' ? 'en ligne' : method,
           date: at.slice(0, 10), supplier: entry.clientName || 'Client', note: entry.reason, createdAt: at,
           createdBy: actorName, returnId: entry.id,
@@ -618,14 +644,14 @@ export function mountCatalog(app, { requireAuth, requirePerm, writeStore, scopeO
     save({ immediate: true });
     audit({
       action: 'return_create', actor: authz.delegatedTo || authz.actor || req.user, storeId: entry.storeId, target: entry.id,
-      label: `${type === 'echange' ? 'Échange' : 'Retour'} ${entry.number} · vente ${sale.number} · remboursé ${requestedRefund}`,
+      label: `${returnTypeLabel(type)} ${entry.number} · vente ${sale.number} · remboursé ${requestedRefund}`,
       before: { returnedTotal: prevReturned }, after: { refundAmount: requestedRefund, items: items.length, exchangeItems: exchangeItems.length },
       reason: entry.reason, ownerAuthorized: authz.byOwner || !!b.ownerPin, severity: 'warning',
     });
     notify({
       type: 'return', severity: 'warning', storeId: entry.storeId,
-      title: `${type === 'echange' ? 'Échange' : 'Retour'} marchandise · ${entry.number}`,
-      message: `${items.map((i) => `${i.qty}× ${i.name}`).join(', ')} ${type === 'echange' ? 'échangé(s)' : 'retourné(s)'} sur la vente ${sale.number}${requestedRefund ? ` · remboursé ${requestedRefund} ${db.settings.currency || ''}` : ''}.`,
+      title: `${returnTypeLabel(type)} · ${entry.number}`,
+      message: `${items.map((i) => `${i.qty}× ${i.name}`).join(', ')} ${type === 'echange' ? 'échangé(s)' : isCorrection ? 'corrigé(s) — sans effet sur le stock ni sur l’argent' : 'retourné(s)'} sur la vente ${sale.number}${requestedRefund ? ` · remboursé ${requestedRefund} ${db.settings.currency || ''}` : ''}.`,
       actor: actorName, meta: { returnId: entry.id, saleId: sale.id, storeId: entry.storeId },
     });
     res.status(201).json({ ...returnOut(db, entry), sale: { id: sale.id, number: sale.number, returnedTotal: sale.returnedTotal } });
@@ -646,4 +672,4 @@ function productByIdOrFail(db, id) {
   return product;
 }
 
-export { lotOut, returnOut };
+export { lotOut, returnOut, returnTypeLabel };

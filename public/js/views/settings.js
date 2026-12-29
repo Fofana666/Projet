@@ -4,6 +4,7 @@ import {
   fmtDate, initials, timeAgo,
 } from '../ui.js';
 import { ACTIVITIES, ACTIVITY_IDS, DEFAULT_ACTIVITY, activityOf, isSimpleShop } from '../activities.js';
+import { ROLE_INFO, generateAccessCode } from '../roles.js';
 import { APP_VERSION } from '../version.js';
 import { checkForAppUpdate } from '../updates.js';
 
@@ -382,6 +383,7 @@ export async function renderSettings(root, ctx) {
           </div>
           ${switchRow('onlinePaymentsEnabled', 'Activer les paiements en ligne', 'Affiche l’écran Paiements en ligne et permet de créer des liens de paiement.')}
           ${switchRow('paymentReserveStock', 'Réserver le stock pendant l’attente', 'Bloque les articles de la commande jusqu’au paiement ou à l’expiration du lien.')}
+          ${switchRow('demoPaymentsEnabled', '⚠️ Autoriser les paiements simulés (mode démo)', 'TEST UNIQUEMENT : la page de démonstration peut alors valider une commande de VOTRE BOUTIQUE sans aucun encaissement réel. À ne jamais activer en production. Ne concerne jamais l’abonnement GestiStock (celui-ci exige un vrai paiement à l’éditeur).')}
           <div class="form-grid" style="margin-top:14px">
             <div class="field">
               <label>Prestataire</label>
@@ -390,7 +392,7 @@ export async function renderSettings(root, ctx) {
                 <option value="stripe" ${state.settings.paymentProvider === 'stripe' ? 'selected' : ''}>Stripe (carte — Europe, Amérique du Nord)</option>
                 <option value="mollie" ${state.settings.paymentProvider === 'mollie' ? 'selected' : ''}>Mollie (carte — Europe)</option>
                 <option value="paystack" ${state.settings.paymentProvider === 'paystack' ? 'selected' : ''}>Paystack (carte & Mobile Money — Afrique)</option>
-                <option value="demo" ${state.settings.paymentProvider === 'demo' ? 'selected' : ''}>Démonstration (page locale de test)</option>
+                <option value="demo" ${state.settings.paymentProvider === 'demo' ? 'selected' : ''}>Démonstration SIMULÉE (test uniquement — aucun encaissement réel)</option>
               </select>
               <span class="help" id="op-provider-hint">Le pays et la devise de la boutique déterminent le prestataire par défaut.</span>
             </div>
@@ -477,7 +479,12 @@ export async function renderSettings(root, ctx) {
 
       <div class="card">
         <div class="card-head"><h3>${icon('users')} Équipe & accès</h3><div class="spacer"></div>
-          <button class="btn btn-primary btn-sm" id="add-user">${icon('plus')} Ajouter</button></div>
+          <button class="btn btn-primary btn-sm" id="add-user">${icon('plus')} Ajouter un membre</button></div>
+        <div class="card-pad" style="padding-bottom:0">
+          <div class="insight info"><span class="ii">🔑</span><div>
+            <strong>Comment donner accès à vos employés :</strong> créez un compte par personne (bouton ci-dessus), choisissez son rôle — <strong>Propriétaire</strong> (tout), <strong>Gérant</strong> (caisse + suivi de sa boutique), <strong>Caissier</strong> (caisse seulement) ou <strong>Magasinier</strong> (stock seulement) — puis générez son <strong>code d’accès</strong> et communiquez-le-lui : il se connecte avec son nom + ce code. Le code peut être régénéré à tout moment avec le bouton 🔑 ; l’ancien cesse alors de fonctionner.
+          </div></div>
+        </div>
         <div class="table-wrap" id="users-table"></div>
       </div>
 
@@ -521,17 +528,30 @@ export async function renderSettings(root, ctx) {
         </div>
         <p class="small muted">Gestion de stock & caisse avec notifications en direct · version ${esc(APP_VERSION)}</p>
         <p class="small muted" style="margin-top:4px">Fait pour les commerçants qui veulent garder l'œil sur tout.</p>
-        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Vérifier les mises à jour</button><p class="small muted" style="margin-top:6px">Les mises à jour sont automatiques ; aucune réinstallation nécessaire.</p>` : ''}
+        ${!window.__GESTISTOCK_DEMO__ ? `<button class="btn btn-sm" id="check-updates" type="button" style="margin-top:10px">${icon('refresh')} Appliquer les mises à jour</button><p class="small muted" id="update-status" style="margin-top:6px">Version installée : ${esc(APP_VERSION)}</p><p class="small muted" style="margin-top:2px">Les nouvelles versions en ligne s’installent et s’appliquent automatiquement dans l’application, sans perdre vos données. Le rechargement attend simplement la fin de votre saisie ou de votre panier en cours.</p>` : ''}
       </div>
     </div>`;
 
   /* ---------------------- Actions ------------------------- */
+  const updateStatusEl = root.querySelector('#update-status');
+  async function refreshUpdateStatus() {
+    if (!updateStatusEl) return;
+    try {
+      const data = await api.get('/api/version');
+      if (typeof data?.version !== 'string' || !data.version) return;
+      updateStatusEl.textContent = data.version === APP_VERSION
+        ? `Version installée : ${APP_VERSION} — à jour`
+        : `Version installée : ${APP_VERSION} · nouvelle version en ligne : ${data.version} (application automatique en cours)`;
+    } catch { /* version installée déjà affichée */ }
+  }
+  refreshUpdateStatus();
   root.querySelector('#check-updates')?.addEventListener('click', async (event) => {
     const button = event.currentTarget; button.disabled = true;
     try {
       const result = await checkForAppUpdate();
-      const messages = { available: 'Une mise à jour est disponible : utilisez le bouton « Mettre à jour ».', checked: 'Vérification effectuée. Si une mise à jour est disponible, elle s’installera automatiquement.', offline: 'Aucune connexion : réessayez lorsque le réseau revient.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
+      const messages = { available: 'Mise à jour détectée : elle va s’appliquer automatiquement — l’application se rechargera dès que votre saisie en cours sera terminée.', checked: 'Application à jour : aucune nouvelle version en ligne pour le moment.', offline: 'Aucune connexion : la mise à jour s’appliquera automatiquement au retour du réseau.', unavailable: 'Vérification impossible pour le moment. Réessayez plus tard.', unsupported: 'Les mises à jour automatiques ne sont pas disponibles dans ce navigateur.' };
       toast(messages[result] || messages.unavailable, { type: ['offline', 'unavailable'].includes(result) ? 'warning' : 'info', duration: 6500 });
+      refreshUpdateStatus();
     } finally { button.disabled = false; }
   });
   root.querySelector('#switch-user').addEventListener('click', async () => {
@@ -864,6 +884,7 @@ export async function renderSettings(root, ctx) {
     const payload = {
       onlinePaymentsEnabled: root.querySelector('#online-payments-card input[data-key="onlinePaymentsEnabled"]')?.checked ?? false,
       paymentReserveStock: root.querySelector('#online-payments-card input[data-key="paymentReserveStock"]')?.checked ?? true,
+      demoPaymentsEnabled: root.querySelector('#online-payments-card input[data-key="demoPaymentsEnabled"]')?.checked ?? false,
       paymentProvider: root.querySelector('#op-provider').value,
       paymentCountry: root.querySelector('#op-country').value.trim().toUpperCase(),
       paymentAutoExpireMinutes: Number(root.querySelector('#op-expire').value) || 30,
@@ -888,7 +909,7 @@ export async function renderSettings(root, ctx) {
   root.querySelector('#op-test').addEventListener('click', async () => {
     try {
       const prov = await api.get('/api/payments/providers');
-      const labels = { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration' };
+      const labels = { stripe: 'Stripe', mollie: 'Mollie', paystack: 'Paystack', demo: 'Démonstration (simulé)' };
       const lines = (prov.patterns || []).map((p) => `• ${esc(p.zone)} : <strong>${esc(p.provider)}</strong> (${esc(p.methods)})`).join('<br/>');
       if (prov.ready) showOp(true, `Prestataire ${esc(prov.label)} prêt${prov.enabled ? '' : ' — activez les paiements en ligne pour l’utiliser'}.`);
       else showOp(false, `Le prestataire <strong>${esc(labels[prov.provider] || prov.provider)}</strong> attend ses clés : ${esc((prov.missing || []).join(', '))}.<br/>${lines}`);
@@ -1172,6 +1193,7 @@ export async function renderSettings(root, ctx) {
               <td class="num small hide-mobile">${num(u.sales)}</td>
               <td>${u.active !== false ? '<span class="pill pill-success">actif</span>' : '<span class="pill pill-danger">désactivé</span>'}</td>
               <td style="text-align:right;white-space:nowrap">
+                ${u.id !== state.user.id ? `<button class="btn btn-ghost btn-sm" data-ucode="${esc(u.id)}" title="Générer un nouveau code d’accès">🔑</button>` : ''}
                 <button class="btn btn-ghost btn-sm" data-uedit="${esc(u.id)}" title="Modifier">${icon('edit')}</button>
                 ${u.id !== state.user.id ? `<button class="btn btn-ghost btn-sm" data-udel="${esc(u.id)}" title="Supprimer">${icon('trash')}</button>` : ''}
               </td>
@@ -1180,6 +1202,20 @@ export async function renderSettings(root, ctx) {
         </table>`;
       box.querySelectorAll('[data-uedit]').forEach((b) => b.addEventListener('click', () => {
         openUserForm(users.find((u) => u.id === b.dataset.uedit));
+      }));
+      box.querySelectorAll('[data-ucode]').forEach((b) => b.addEventListener('click', async () => {
+        const u = users.find((x) => x.id === b.dataset.ucode);
+        if (!u) return;
+        const ok = await confirmDialog({
+          title: `Nouveau code pour ${u.name} ?`,
+          message: `Un nouveau code d’accès (${roleLabel(u.role)}) va être généré. L’ancien code cessera de fonctionner immédiatement, et ${esc(u.name)} devra se reconnecter avec le nouveau. Pensez à le lui communiquer.`,
+          confirmLabel: 'Générer le code', danger: true,
+        });
+        if (!ok) return;
+        try {
+          const res = await api.post(`/api/users/${u.id}/access-code`, {});
+          openAccessCodeModal({ name: u.name, role: u.role, phone: u.phone, code: res.code });
+        } catch (err) { toast(err.message, { type: 'danger' }); }
       }));
       box.querySelectorAll('[data-udel]').forEach((b) => b.addEventListener('click', async () => {
         const u = users.find((x) => x.id === b.dataset.udel);
@@ -1213,12 +1249,18 @@ export async function renderSettings(root, ctx) {
         <div class="field"><label>Rôle</label>
           <select class="select" id="uf-role">
             <option value="caissier" ${user?.role === 'caissier' ? 'selected' : ''}>Caissier — encaisse les ventes</option>
-            <option value="gerant" ${user?.role === 'gerant' ? 'selected' : ''}>Gérant — encaisse et suit les ventes de sa boutique</option>
-            <option value="magasinier" ${user?.role === 'magasinier' ? 'selected' : ''}>Magasinier — gère le stock</option>
+            <option value="gerant" ${user?.role === 'gerant' ? 'selected' : ''}>Gérant — caisse + suivi de sa boutique</option>
+            <option value="magasinier" ${user?.role === 'magasinier' ? 'selected' : ''}>Magasinier — stock & réceptions (pas de caisse)</option>
             <option value="owner" ${user?.role === 'owner' ? 'selected' : ''}>Propriétaire — accès complet</option>
-          </select></div>
-        <div class="field"><label>${isEdit ? 'Nouveau code PIN (laisser vide pour ne pas changer)' : 'Code PIN *'}</label>
-          <input class="input" id="uf-pin" type="password" inputmode="numeric" maxlength="8" placeholder="4 à 8 chiffres" /></div>
+          </select>
+          <div class="insight info" id="uf-role-help" style="margin-top:8px"></div></div>
+        <div class="field"><label>${isEdit ? 'Nouveau code d’accès (laisser vide pour ne pas changer)' : 'Code d’accès *'}</label>
+          <div class="row" style="gap:6px">
+            <input class="input" id="uf-pin" type="password" inputmode="numeric" maxlength="8" placeholder="4 à 8 chiffres" style="flex:1" />
+            <button class="btn btn-ghost" id="uf-genpin" type="button" title="Générer un code à 6 chiffres">🎲 Générer</button>
+            <button class="btn btn-ghost" id="uf-showpin" type="button" title="Afficher / masquer le code">👁</button>
+          </div>
+          <span class="help">L’employé se connectera avec son nom + ce code. Après l’enregistrement, le code s’affichera pour que vous puissiez le lui communiquer.</span></div>
         ${isEdit ? `<div class="field"><label>Statut</label>
           <select class="select" id="uf-active">
             <option value="1" ${user.active !== false ? 'selected' : ''}>Actif</option>
@@ -1239,6 +1281,37 @@ export async function renderSettings(root, ctx) {
         </div>` : ''}`,
       footer: `<button class="btn" data-close>Annuler</button>
         <button class="btn btn-primary" id="uf-save">${isEdit ? 'Enregistrer' : 'Créer le compte'}</button>`,
+    });
+    const roleSelect = m.overlay.querySelector('#uf-role');
+    const pinInput = m.overlay.querySelector('#uf-pin');
+    function updateRoleHelp() {
+      const info = ROLE_INFO[roleSelect.value];
+      const help = m.overlay.querySelector('#uf-role-help');
+      if (help && info) {
+        help.innerHTML = `<span class="ii">${roleSelect.value === 'magasinier' ? '📦' : roleSelect.value === 'owner' ? '👑' : '🧾'}</span><div><strong>${esc(info.label)}.</strong> ${esc(info.description)}
+          <div style="margin-top:5px">${info.can.map((c) => `✓ ${esc(c)}`).join('<br/>')}</div></div>`;
+      }
+      /* Le gérant est rattaché à une seule boutique (radio), les autres rôles à plusieurs (cases). */
+      const boxes = [...m.overlay.querySelectorAll('[data-store]')];
+      const single = roleSelect.value === 'gerant';
+      boxes.forEach((b) => { b.type = single ? 'radio' : 'checkbox'; });
+      if (single) {
+        const checked = boxes.filter((b) => b.checked);
+        if (checked.length > 1) checked.slice(1).forEach((b) => { b.checked = false; });
+        if (!checked.length && boxes.length) boxes[0].checked = true;
+      }
+    }
+    roleSelect?.addEventListener('change', updateRoleHelp);
+    updateRoleHelp();
+    m.overlay.querySelector('#uf-genpin')?.addEventListener('click', () => {
+      if (pinInput) { pinInput.value = generateAccessCode(); pinInput.type = 'text'; }
+      const toggle = m.overlay.querySelector('#uf-showpin');
+      if (toggle) toggle.textContent = '🙈';
+    });
+    m.overlay.querySelector('#uf-showpin')?.addEventListener('click', (e) => {
+      if (!pinInput) return;
+      pinInput.type = pinInput.type === 'password' ? 'text' : 'password';
+      e.currentTarget.textContent = pinInput.type === 'password' ? '👁' : '🙈';
     });
     m.overlay.querySelector('#uf-save').addEventListener('click', async () => {
       const payload = {
@@ -1261,9 +1334,45 @@ export async function renderSettings(root, ctx) {
         else await api.post('/api/users', payload);
         m.close();
         loadUsers();
-        toast(isEdit ? 'Compte mis à jour' : 'Compte créé', { type: 'success' });
+        if (pin) {
+          openAccessCodeModal({ name: payload.name, role: payload.role, phone: payload.phone, code: pin });
+        } else {
+          toast(isEdit ? 'Compte mis à jour' : 'Compte créé', { type: 'success' });
+        }
       } catch (err) { m.setError(err.message); }
     });
+  }
+
+  /* Affiche le code d’accès nouvellement généré, à communiquer à l’employé. */
+  function openAccessCodeModal({ name, role, phone, code }) {
+    const digits = String(phone || '').replace(/[^0-9]/g, '');
+    const waText = encodeURIComponent(`Bonjour ${name}, ton code d’accès GestiStock (${roleLabel(role)}) est : ${code}. Connecte-toi avec ton nom et ce code.`);
+    const m = openModal({
+      title: `Code d’accès de ${name}`,
+      narrow: true,
+      body: `
+        <div class="insight success"><span class="ii">🔑</span><div>
+          Voici le code d’accès <strong>${esc(roleLabel(role))}</strong> de <strong>${esc(name)}</strong>. Communiquez-le-lui : il se connectera avec son nom + ce code.
+        </div></div>
+        <input class="input" id="ac-code" readonly value="${esc(code)}"
+          style="margin-top:14px;text-align:center;font-size:1.7rem;font-weight:800;letter-spacing:.35em" />
+        <p class="small muted" style="margin-top:8px">Ne le partagez qu’avec ${esc(name)}. En cas de perte ou de départ, régénérez un code avec le bouton 🔑 de la liste : l’ancien cessera de fonctionner.</p>`,
+      footer: `
+        ${digits ? `<a class="btn" href="https://wa.me/${digits}?text=${waText}" target="_blank" rel="noopener">${icon('whatsapp')} Envoyer par WhatsApp</a>` : ''}
+        <button class="btn" id="ac-copy">Copier le code</button>
+        <button class="btn btn-primary" data-close>C’est noté</button>`,
+    });
+    m.overlay.querySelector('#ac-copy')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(code);
+        toast('Code copié', { type: 'success' });
+      } catch {
+        const input = m.overlay.querySelector('#ac-code');
+        input?.select();
+        toast('Code sélectionné : copiez-le manuellement', { type: 'info' });
+      }
+    });
+    m.overlay.querySelector('#ac-code')?.addEventListener('click', (e) => e.currentTarget.select());
   }
 
   function openPinChange(user) {
@@ -1370,5 +1479,5 @@ function localNumber(phone, country = 'CI') {
 }
 
 function roleLabel(role) {
-  return { owner: 'Propriétaire', caissier: 'Caissier', gerant: 'Gérant', magasinier: 'Magasinier', developer: 'Développeur (support)' }[role] || role;
+  return ROLE_INFO[role]?.label || role || '';
 }

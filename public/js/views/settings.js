@@ -383,7 +383,7 @@ export async function renderSettings(root, ctx) {
           </div>
           ${switchRow('onlinePaymentsEnabled', 'Activer les paiements en ligne', 'Affiche l’écran Paiements en ligne et permet de créer des liens de paiement.')}
           ${switchRow('paymentReserveStock', 'Réserver le stock pendant l’attente', 'Bloque les articles de la commande jusqu’au paiement ou à l’expiration du lien.')}
-          ${switchRow('demoPaymentsEnabled', '⚠️ Autoriser les paiements simulés (mode démo)', 'TEST UNIQUEMENT : la page de démonstration peut alors valider une commande SANS aucun encaissement réel. À ne jamais activer en production.')}
+          ${switchRow('demoPaymentsEnabled', '⚠️ Autoriser les paiements simulés (mode démo)', 'TEST UNIQUEMENT : la page de démonstration peut alors valider une commande de VOTRE BOUTIQUE sans aucun encaissement réel. À ne jamais activer en production. Ne concerne jamais l’abonnement GestiStock (celui-ci exige un vrai paiement à l’éditeur).')}
           <div class="form-grid" style="margin-top:14px">
             <div class="field">
               <label>Prestataire</label>

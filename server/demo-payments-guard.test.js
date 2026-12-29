@@ -208,6 +208,20 @@ test('abonnement : sans clés éditeur ni démo autorisée, la commande est bloq
     method: 'POST', token, body: { planId: 'monthly', customerName: 'Awa' },
   });
   assert.notEqual(checkout.status, 201, 'aucune commande d’abonnement ne doit être créée');
+
+  /* Le commerçant active les paiements simulés POUR SA BOUTIQUE : cela ne
+     doit JAMAIS débloquer l’abonnement dû à l’éditeur. */
+  const merchantDemo = await request('/api/settings', {
+    method: 'PUT', token, body: { demoPaymentsEnabled: true, onlinePaymentsEnabled: true, paymentProvider: 'demo' },
+  });
+  assert.equal(merchantDemo.status, 200, JSON.stringify(merchantDemo.data));
+  const sub2 = await request('/api/subscription', { token });
+  assert.notEqual(sub2.data.provider.provider, 'demo', 'le réglage boutique ne débloque pas l’abonnement');
+  assert.equal(sub2.data.provider.ready, false);
+  const checkout2 = await request('/api/subscription/checkout', {
+    method: 'POST', token, body: { planId: 'monthly', customerName: 'Awa' },
+  });
+  assert.notEqual(checkout2.status, 201, 'l’abonnement reste bloqué malgré la démo boutique');
   assert.ok([400, 409, 502].includes(checkout.status), `statut inattendu : ${checkout.status}`);
 
   /* L’accès reste fermé : aucun abonnement n’a été « payé » fictivement */

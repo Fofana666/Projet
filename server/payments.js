@@ -70,9 +70,16 @@ const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
    soit par la variable serveur GESTISTOCK_DEMO_PAYMENTS=1 (opérateur de
    l’instance), soit par le réglage « Autoriser les paiements simulés »
    de la boutique. Sans cela, aucun repli automatique vers la démo. */
+/* Autorisation globale (opérateur du serveur uniquement, variable
+   d’environnement). C’est la SEULE qui peut valoir pour l’abonnement
+   GestiStock : le réglage « paiements simulés » d’une boutique ne doit
+   jamais permettre de valider l’abonnement dû à l’éditeur. */
+export function envDemoPaymentsAllowed() {
+  return ['1', 'true', 'yes'].includes(String(process.env.GESTISTOCK_DEMO_PAYMENTS || '').toLowerCase());
+}
+
 export function demoPaymentsAllowed(settings = {}) {
-  const envDemo = ['1', 'true', 'yes'].includes(String(process.env.GESTISTOCK_DEMO_PAYMENTS || '').toLowerCase());
-  return envDemo || settings?.demoPaymentsEnabled === true;
+  return envDemoPaymentsAllowed() || settings?.demoPaymentsEnabled === true;
 }
 
 export function providerFor(settings = getDb().settings) {

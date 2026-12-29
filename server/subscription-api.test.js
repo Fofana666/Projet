@@ -723,9 +723,20 @@ test('états d’abonnement calculés dans le temps : requis, essai du concepteu
     assert.equal(local.paymentProvider, 'stripe');
     assert.equal(local.stripeSecretKey, '', 'les clés du commerçant ne doivent jamais encaisser l’abonnement');
     assert.equal(local.paystackSecretKey, '');
-    /* Avec la démo explicitement autorisée (réglage boutique), retour à la page de test */
-    const demoLocal = billing.billingSettings({ ...settings, demoPaymentsEnabled: true }, {});
+    /* Le réglage « paiements simulés » du COMMERÇANT ne vaut que pour SES ventes :
+       il ne doit jamais débloquer l’abonnement dû à l’éditeur. */
+    const merchantDemo = billing.billingSettings({ ...settings, demoPaymentsEnabled: true }, {});
+    assert.equal(merchantDemo.paymentProvider, 'stripe', 'le réglage boutique ne débloque pas l’abonnement');
+    assert.equal(merchantDemo.demoPaymentsEnabled, false, 'la démo d’abonnement est neutralisée hors variable serveur');
+    /* Seule la variable serveur de l’éditeur/opérateur (GESTISTOCK_DEMO_PAYMENTS=1,
+       pour ses tests) autorise la page de démonstration pour l’abonnement. */
+    const previousDemoEnv = process.env.GESTISTOCK_DEMO_PAYMENTS;
+    process.env.GESTISTOCK_DEMO_PAYMENTS = '1';
+    const demoLocal = billing.billingSettings(settings, {});
     assert.equal(demoLocal.paymentProvider, 'demo');
+    assert.equal(demoLocal.demoPaymentsEnabled, true);
+    if (previousDemoEnv === undefined) delete process.env.GESTISTOCK_DEMO_PAYMENTS;
+    else process.env.GESTISTOCK_DEMO_PAYMENTS = previousDemoEnv;
 
     save();
     process.env.GESTISTOCK_DATA_DIR = previous ?? '';

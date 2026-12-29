@@ -52,10 +52,12 @@ L’éditeur configure l’abonnement et **encaisse lui-même** via des variable
 | `GESTISTOCK_BILLING_PAYSTACK_SECRET_KEY` | Clé **éditeur** Paystack | — |
 | `GESTISTOCK_BILLING_COUNTRY` | Pays de l’éditeur (zone du prestataire) | — |
 
-Sans clé éditeur **et sans démo explicitement autorisée** (`GESTISTOCK_DEMO_PAYMENTS=1`
-ou réglage boutique « Autoriser les paiements simulés »), **aucun paiement d’abonnement
-n’est possible** : la création de la commande est bloquée plutôt que de valider un faux
-paiement. Les clés du commerçant ne sont **jamais** utilisées pour l’abonnement.
+Sans clé éditeur **et sans démo explicitement autorisée par l’opérateur du serveur**
+(`GESTISTOCK_DEMO_PAYMENTS=1`, réservé aux tests de l’éditeur), **aucun paiement
+d’abonnement n’est possible** : la création de la commande est bloquée plutôt que de
+valider un faux paiement. Le réglage boutique « Autoriser les paiements simulés » ne
+concerne que les ventes en ligne du commerçant — il ne débloque **jamais** l’abonnement.
+Les clés du commerçant ne sont **jamais** utilisées pour l’abonnement.
 
 ### Réglages locaux (application de démonstration / auto-hébergée)
 

@@ -727,14 +727,21 @@ export async function renderPos(root, ctx) {
         ${!offlineReceipt && s.id ? `<button class="btn" id="fix-receipt">↩️ Article/quantité erronés ? Corriger / échanger</button>` : ''}
         ${!simple ? `<button class="btn" id="wa-receipt" title="Envoyer au propriétaire">💬</button>
         <button class="btn" id="dl-receipt">${icon('download')}</button>` : ''}
-        ${state.settings.thermalEnabled ? `<button class="btn" id="thermal-receipt">${icon('print')} Ticket ${state.settings.thermalWidth || '58'} mm</button>` : ''}
-        <button class="btn btn-primary" id="print-receipt">${icon('print')} Imprimer</button>`,
+        ${state.settings.thermalEnabled ? `<button class="btn" id="thermal-receipt" title="Ticket thermique (petit format)">${icon('print')} Ticket ${state.settings.thermalWidth || '58'} mm</button>` : ''}
+        <button class="btn" id="print-receipt">${icon('print')} Imprimer le reçu</button>
+        ${!offlineReceipt && s.id ? `<button class="btn btn-primary" id="invoice-a4">🧾 Facture A4</button>` : ''}`,
     });
 
-    /* Ticket thermique 58 / 80 mm */
+    /* Ticket thermique 58 / 80 mm (option secondaire, petit format) */
     m.overlay.querySelector('#thermal-receipt')?.addEventListener('click', () => {
       const width = state.settings.thermalWidth || '58';
       window.open(`/api/print/thermal/${s.id}?width=${width}&token=${state.token}`, '_blank');
+    });
+
+    /* Facture A4 grand format (imprimante classique) : le document remis
+       au client par défaut. */
+    m.overlay.querySelector('#invoice-a4')?.addEventListener('click', () => {
+      window.open(`/api/print/invoice/${s.id}?token=${state.token}`, '_blank');
     });
 
     /* Envoi du reçu au propriétaire par WhatsApp */
@@ -782,8 +789,12 @@ export async function renderPos(root, ctx) {
       ].filter(Boolean).join('\n');
       downloadText(`recu-${s.number}.txt`, text, 'text/plain;charset=utf-8');
     });
-    if (state.settings.autoPrintReceipt) setTimeout(() => window.print(), 400);
-    if (state.settings.autoPrintThermal) {
+    /* Impression automatique : la facture A4 (grand format) a la priorité.
+       Le ticket thermique ne s’ouvre tout seul que si la facture A4
+       automatique est désactivée — rien ne s’impose au client. */
+    if (!offlineReceipt && s.id && state.settings.autoPrintReceipt) {
+      setTimeout(() => window.open(`/api/print/invoice/${s.id}?token=${state.token}`, '_blank'), 400);
+    } else if (!offlineReceipt && s.id && state.settings.autoPrintThermal) {
       const width = state.settings.thermalWidth || '58';
       setTimeout(() => {
         window.open(`/api/print/thermal/${s.id}?width=${width}&token=${state.token}`, '_blank');

@@ -187,6 +187,27 @@ test('documents clients complets : produit, quantité, prix de vente, HT, TVA d�
     assert.ok(facHtml.includes(expected), `facture : « ${expected} » manquant`);
   }
 
+  /* ---------- Facture A4 de la vente (grand format, imprimante classique) ---------- */
+  const a4Res = await fetch(`${base}/api/print/invoice/${sale.id}?token=${encodeURIComponent(token)}`);
+  assert.equal(a4Res.status, 200);
+  const a4Html = plain(await a4Res.text());
+  for (const expected of [
+    'FACTURE', `N° ${sale.number}`, 'Boutique Complète', 'IFU/NIF : CI-IFU-2026-001',
+    'RCCM : CI-ABJ-2026-B-001', 'N° TVA : CI-TVA-18',
+    'Koffi Mensah', '0708091011',
+    'Riz parfumé 5kg', 'Promotion (Promo été)', '9 000', '18 000', '18 %',
+    'Huile 1L', '5 000',
+    'Sous-total HT 23 000', 'Remise − 1 000', 'Total HT 22 000', 'TVA (18 %) 3 960',
+    'Total TTC 25 960', 'Payé (espèces) 30 000', 'Rendu 4 040',
+    'Signature / cachet', 'PAYÉE', 'Mode de paiement',
+  ]) {
+    assert.ok(a4Html.includes(expected), `facture A4 : « ${expected} » manquant`);
+  }
+  assert.match(a4Html, /@page\{size:A4/, 'format A4 explicite pour les grandes imprimantes');
+  /* Sans session : refusé. Vente inconnue : 404. */
+  assert.equal((await fetch(`${base}/api/print/invoice/${sale.id}`)).status, 401);
+  assert.equal((await fetch(`${base}/api/print/invoice/introuvable?token=${encodeURIComponent(token)}`)).status, 404);
+
   /* ---------- Reçu caisse (POS) et détail vente : le code affiche bien le détail ---------- */
   const posSrc = fs.readFileSync(path.join(root, 'public/js/views/pos.js'), 'utf8');
   assert.match(posSrc, /Total HT/);
@@ -194,4 +215,8 @@ test('documents clients complets : produit, quantité, prix de vente, HT, TVA d�
   assert.match(posSrc, /companyTaxId/, 'le reçu caisse affiche les identifiants légaux');
   const salesSrc = fs.readFileSync(path.join(root, 'public/js/views/sales.js'), 'utf8');
   assert.match(salesSrc, /Total HT/);
+  /* La facture A4 est l’action principale (plus le ticket thermique imposé) */
+  assert.match(posSrc, /\/api\/print\/invoice\//, 'la caisse ouvre la facture A4');
+  assert.match(posSrc, /Facture A4/);
+  assert.match(salesSrc, /\/api\/print\/invoice\//, 'le détail de vente ouvre la facture A4');
 });

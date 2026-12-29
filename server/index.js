@@ -2992,6 +2992,152 @@ app.get('/api/print/thermal/:saleId', requireAuth, wrap((req, res) => {
 }));
 
 /* ------------------------------------------------------------------ */
+/*  Facture A4 de la vente (grand format, imprimable sur imprimante   */
+/*  classique) : le document remis au client par défaut. Le ticket    */
+/*  thermique reste une option secondaire, jamais imposé.             */
+/* ------------------------------------------------------------------ */
+app.get('/api/print/invoice/:saleId', requireAuth, wrap((req, res) => {
+  const db = getDb();
+  const sale = db.sales.find((x) => x.id === req.params.saleId);
+  if (!sale) fail(404, 'Vente introuvable');
+  if (sale.storeId) assertStore(req.user, sale.storeId);
+  if (!can(req.user, 'reports.view') && !can(req.user, 'reports.store') && sale.cashierId !== req.user.id) {
+    fail(403, 'Accès non autorisé');
+  }
+  const s = db.settings || {};
+  const store = db.stores.find((x) => x.id === sale.storeId);
+  const esc3 = (t) => String(t ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money3 = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR').replace(/ | /g, ' ')} ${esc3(s.currency || 'FCFA')}`;
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  /* Même détail que le reçu : HT, TVA au taux figé à la vente, fidélité. */
+  const taxRateSnap = Number(sale.taxRate ?? s.taxRate ?? 0);
+  const htBase = Math.max(0, r2(sale.subtotal) - r2(sale.discount || 0));
+  const loyaltyAdj = r2(htBase + r2(sale.tax || 0) - r2(sale.total));
+  const client = sale.clientId ? (db.clients || []).find((c) => c.id === sale.clientId) : null;
+  const official = (db.invoices || []).find((i) => i.saleId === sale.id) || null;
+  const sellerName = store?.name || s.businessName || 'Entreprise';
+  const sellerAddress = store?.address || s.address || '';
+  const sellerPhone = store?.phone || s.phone || '';
+  const legalIds = [
+    s.companyTaxId ? `IFU/NIF : ${esc3(s.companyTaxId)}` : '',
+    s.companyRccm ? `RCCM : ${esc3(s.companyRccm)}` : '',
+    s.vatNumber ? `N° TVA : ${esc3(s.vatNumber)}` : '',
+  ].filter(Boolean);
+  const due = r2(sale.total) - r2(sale.paid);
+  const statusLabel = sale.cancelled ? 'VENTE ANNULÉE' : (due > 0 ? 'PARTIELLEMENT PAYÉE' : 'PAYÉE');
+  const rows = (sale.items || []).map((it, idx) => {
+    const lineHt = r2(it.lineTotal ?? Number(it.qty || 0) * Number(it.price || 0));
+    const promo = Number(it.saved) > 0
+      ? `<br/><span class="muted">Promotion${it.promoLabel ? ` (${esc3(it.promoLabel)})` : ''} : −${money3(it.saved)} (déjà déduite du prix)</span>`
+      : '';
+    return `<tr><td class="c">${idx + 1}</td><td><strong>${esc3(it.name || 'Article')}</strong>${promo}</td><td class="c">${esc3(it.qty)}</td><td class="r">${money3(it.price)} HT</td><td class="c">${taxRateSnap ? `${taxRateSnap} %` : '—'}</td><td class="r">${money3(lineHt)}</td></tr>`;
+  }).join('');
+  const html = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Facture ${esc3(sale.number || '')} — ${esc3(sellerName)}</title>
+<style>
+  :root{color-scheme:light}
+  *{box-sizing:border-box}
+  body{margin:0;padding:24px;background:#e8edf3;color:#0f172a;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+  .sheet{max-width:820px;margin:0 auto;background:#fff;border-radius:10px;padding:40px 44px;box-shadow:0 10px 34px rgba(15,23,42,.14);position:relative}
+  .sheet:before{content:"";position:absolute;inset:0 0 auto 0;height:6px;border-radius:10px 10px 0 0;background:#0f766e}
+  header{display:flex;justify-content:space-between;gap:24px;padding-top:6px}
+  .seller{font-size:24px;font-weight:800;margin:0}
+  .doc{font-size:32px;font-weight:800;letter-spacing:.06em;text-align:right;margin:0}
+  .muted{color:#64748b;font-size:13px;line-height:1.55}
+  .legal{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;font-size:12px}.legal span{border:1px solid #e2e8f0;border-radius:999px;padding:2px 10px;background:#f8fafc}
+  .badge{display:inline-block;margin-top:8px;padding:4px 12px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:700}
+  .badge.partial{background:#fef9c3;color:#854d0e}.badge.cancelled{background:#fee2e2;color:#991b1b}
+  .parties{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:26px 0 18px}
+  .box{border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px}.box h2{font-size:12px;text-transform:uppercase;color:#64748b;margin:0 0 8px;letter-spacing:.06em}.box p{margin:0;line-height:1.55}
+  .meta{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;border:1px solid #e2e8f0;border-radius:10px;padding:12px 16px;margin-bottom:20px;font-size:13px}
+  .meta .k{color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:.05em}.meta .v{font-weight:700;margin-top:2px}
+  table{width:100%;border-collapse:collapse;margin:8px 0 18px;font-size:14px}
+  th{font-size:12px;text-transform:uppercase;color:#64748b;text-align:left;padding:8px;border-bottom:2px solid #0f172a}
+  td{padding:9px 8px;border-bottom:1px solid #eef2f7;vertical-align:top}.c{text-align:center}.r{text-align:right;white-space:nowrap}
+  .bottom{display:flex;justify-content:space-between;gap:28px;align-items:flex-start}
+  .totals{width:340px;flex:none}
+  .tot{display:flex;justify-content:space-between;gap:16px;padding:6px 0;font-size:14px}
+  .tot.grand{font-size:19px;font-weight:800;border-top:2px solid #0f172a;margin-top:6px;padding-top:10px}
+  .note{border-left:4px solid #0f766e;background:#f0fdf4;padding:10px 12px;border-radius:0 8px 8px 0;font-size:13px;max-width:420px}
+  .sig{margin-top:26px;width:280px;margin-left:auto;text-align:center}
+  .sig .zone{border:1px solid #cbd5e1;border-radius:8px;height:96px;margin-top:8px}
+  footer{margin-top:30px;padding-top:14px;border-top:1px solid #e2e8f0;color:#64748b;font-size:12px;line-height:1.6;text-align:center}
+  .actions{text-align:center;margin-top:18px}.btn{border:0;border-radius:10px;background:#0f766e;color:#fff;padding:12px 22px;font-size:15px;font-weight:700;cursor:pointer}
+  @media(max-width:640px){body{padding:10px}.sheet{padding:24px}header,.parties,.bottom{grid-template-columns:1fr;display:block}.doc{text-align:left;margin-top:12px}.meta{grid-template-columns:1fr 1fr}.totals{width:100%}}
+  @page{size:A4;margin:12mm}
+  @media print{body{background:#fff;padding:0}.sheet{box-shadow:none;border-radius:0;max-width:none;padding:0}.sheet:before{display:none}.actions{display:none}}
+</style></head><body>
+<main class="sheet">
+  <header>
+    <div>
+      <p class="seller">${esc3(sellerName)}</p>
+      ${sellerAddress ? `<p class="muted" style="margin:4px 0 0">${esc3(sellerAddress)}</p>` : ''}
+      ${sellerPhone ? `<p class="muted" style="margin:0">Tél : ${esc3(sellerPhone)}</p>` : ''}
+      ${legalIds.length ? `<div class="legal">${legalIds.map((t) => `<span>${t}</span>`).join('')}</div>` : ''}
+    </div>
+    <div>
+      <h1 class="doc">FACTURE</h1>
+      <p style="margin:4px 0 0;text-align:right"><strong>N° ${esc3(sale.number || '')}</strong></p>
+      <p class="muted" style="margin:2px 0 0;text-align:right">Émise le ${new Date(sale.createdAt).toLocaleString('fr-FR')}</p>
+      <p style="margin:6px 0 0;text-align:right"><span class="badge ${sale.cancelled ? 'cancelled' : (due > 0 ? 'partial' : '')}">${esc3(statusLabel)}</span></p>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box"><h2>Facturé à</h2><p><strong>${esc3(sale.clientName || client?.name || 'Client comptant')}</strong>
+      ${sale.clientPhone || client?.phone ? `<br/>Tél : ${esc3(sale.clientPhone || client?.phone || '')}` : ''}</p></div>
+    <div class="box"><h2>Émetteur</h2><p><strong>${esc3(sellerName)}</strong>
+      ${sellerAddress ? `<br/>${esc3(sellerAddress)}` : ''}
+      ${sellerPhone ? `<br/>Tél : ${esc3(sellerPhone)}` : ''}
+      ${legalIds.length ? `<br/>${legalIds.join('<br/>')}` : ''}</p></div>
+  </section>
+
+  <section class="meta">
+    <div><div class="k">Date de vente</div><div class="v">${new Date(sale.createdAt).toLocaleString('fr-FR')}</div></div>
+    <div><div class="k">Vendeur</div><div class="v">${esc3(sale.cashierName || '—')}</div></div>
+    <div><div class="k">Mode de paiement</div><div class="v">${esc3(sale.paymentMethod || 'espèces')}</div></div>
+    <div><div class="k">Référence</div><div class="v">Vente ${esc3(sale.number || '')}${official ? `<br/><span class="muted">Facture comptable ${esc3(official.number || '')}</span>` : ''}</div></div>
+  </section>
+
+  <table>
+    <thead><tr><th class="c">N°</th><th>Désignation</th><th class="c">Qté</th><th class="r">Prix unit. HT</th><th class="c">TVA</th><th class="r">Montant HT</th></tr></thead>
+    <tbody>${rows}</tbody>
+  </table>
+
+  <div class="bottom">
+    <div>
+      ${Number(sale.savedByPromo) > 0 ? `<div class="note">Économies promotions : <strong>${money3(sale.savedByPromo)}</strong> (déjà déduites des prix ci-dessus).</div>` : ''}
+      ${sale.cancelled ? `<div class="note" style="border-left-color:#dc2626;background:#fef2f2"><strong>Vente annulée.</strong>${sale.cancelledAt ? ` Le ${new Date(sale.cancelledAt).toLocaleString('fr-FR')}` : ''}${sale.cancelReason ? ` — motif : ${esc3(sale.cancelReason)}` : ''}</div>` : ''}
+      ${due > 0 && !sale.cancelled ? `<div class="note" style="border-left-color:#d97706;background:#fffbeb"><strong>Reste à payer : ${money3(due)}</strong> — merci de régler le solde au plus vite.</div>` : ''}
+    </div>
+    <section class="totals" aria-label="Totaux">
+      <div class="tot"><span>Sous-total HT</span><span>${money3(sale.subtotal)}</span></div>
+      ${sale.discount ? `<div class="tot"><span>Remise</span><span>− ${money3(sale.discount)}</span></div>` : ''}
+      <div class="tot"><span>Total HT</span><span><strong>${money3(htBase)}</strong></span></div>
+      ${sale.tax ? `<div class="tot"><span>TVA${taxRateSnap ? ` (${taxRateSnap} %)` : ''}</span><span>${money3(sale.tax)}</span></div>` : ''}
+      ${loyaltyAdj > 0 ? `<div class="tot"><span>Réduction fidélité</span><span>− ${money3(loyaltyAdj)}</span></div>` : ''}
+      <div class="tot grand"><span>Total TTC</span><span>${money3(sale.total)}</span></div>
+      <div class="tot"><span>Payé (${esc3(sale.paymentMethod || 'espèces')})</span><span>${money3(sale.paid)}</span></div>
+      ${Number(sale.change) > 0 ? `<div class="tot"><span>Rendu</span><span>${money3(sale.change)}</span></div>` : ''}
+      ${due > 0 && !sale.cancelled ? `<div class="tot"><span>Reste à payer</span><strong>${money3(due)}</strong></div>` : ''}
+      ${Number(sale.loyalty?.earned) > 0 ? `<div class="tot"><span>Points fidélité gagnés</span><span>+${esc3(sale.loyalty.earned)}</span></div>` : ''}
+    </section>
+  </div>
+
+  <div class="sig"><div class="muted">Signature / cachet de la boutique</div><div class="zone"></div></div>
+
+  <footer>
+    ${esc3(s.receiptFooter || 'Merci de votre visite !')}<br/>
+    Facture ${esc3(sale.number || '')} émise le ${new Date(sale.createdAt).toLocaleString('fr-FR')} — document généré par GestiStock.
+  </footer>
+</main>
+<div class="actions"><button class="btn" onclick="window.print()">🖨️ Imprimer la facture (A4)</button></div>
+</body></html>`;
+  res.type('html').send(html);
+}));
+
+/* ------------------------------------------------------------------ */
 /*  Intelligence (prévisions, réappro, anomalies, assistant)           */
 /* ------------------------------------------------------------------ */
 const aiScope = (req) => scopeOf(req).id;

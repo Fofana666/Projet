@@ -237,6 +237,7 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
             <div><div class="brand-name">GestiStock</div>
             <div class="brand-sub">Gestion de stock &amp; caisse</div></div>
           </div>
+          ${!supportOnly && !portal && !demoCredentials?.length ? `<div class="insight info" style="margin-bottom:14px"><span class="ii">👋</span><div><strong>Bienvenue sur GestiStock.</strong> Première fois sur cet appareil ? Choisissez ci-dessous : <strong>créer un compte propriétaire</strong> ou <strong>vous connecter</strong> à votre boutique.</div></div>` : ''}
           ${!supportOnly && !portal && !demoCredentials?.length ? `<div class="segmented" style="display:flex;margin-bottom:16px">
             <button type="button" data-auth-tab="login" class="active" style="flex:1">🔑 Se connecter</button>
             <button type="button" data-auth-tab="create" style="flex:1">👑 Créer un compte propriétaire</button>
@@ -353,7 +354,9 @@ export function renderLogin(root, { onDone, demoCredentials, onDemoPick } = {}) 
         app.users = [];
       }
       if (!app.users.length) {
-        list.innerHTML = `<div class="insight warning">${ownerOnly ? 'Aucun compte propriétaire accessible.' : 'Aucun compte accessible. Rechargez la page.'}</div>`;
+        list.innerHTML = ownerOnly
+          ? `<div class="insight warning">Aucun compte propriétaire accessible.</div>`
+          : `<div class="insight warning"><div>Aucun compte accessible pour le moment. Si c’est votre <strong>première utilisation</strong> sur cet appareil, utilisez l’onglet <strong>« Créer un compte propriétaire »</strong> ci-dessus — ou rechargez la page si le serveur vient de démarrer.<div style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" onclick="location.reload()">↻ Recharger</button></div></div></div>`;
         return;
       }
       list.innerHTML = app.users.map((u) => `

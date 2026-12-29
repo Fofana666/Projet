@@ -1802,6 +1802,7 @@ app.post('/api/sales', requireAuth, requirePerm('sales.create'), wrap(async (req
     subtotal,
     discount,
     tax,
+    taxRate,
     total,
     paid,
     change: Math.max(0, (cashReceived ?? paid) - total),
@@ -2912,6 +2913,18 @@ app.get('/api/print/thermal/:saleId', requireAuth, wrap((req, res) => {
   const line = (a, b, cls = '') => `<div class="l ${cls}"><span>${a}</span><span>${b}</span></div>`;
   const esc2 = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const qrData = encodeURIComponent(`${store?.name || s.businessName}|${sale.number}|${sale.total}|${sale.createdAt}`);
+  /* Détail complet pour le client : HT, TVA avec son taux figé à la vente,
+     et l’éventuelle réduction fidélité (points utilisés) déduite après TVA —
+     de sorte que HT + TVA − fidélité = Total affiché. */
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const taxRateSnap = Number(sale.taxRate ?? s.taxRate ?? 0);
+  const htBase = Math.max(0, r2(sale.subtotal) - r2(sale.discount || 0));
+  const loyaltyAdj = r2(htBase + r2(sale.tax || 0) - r2(sale.total));
+  const legalIds = [
+    s.companyTaxId ? `IFU/NIF : ${esc2(s.companyTaxId)}` : '',
+    s.companyRccm ? `RCCM : ${esc2(s.companyRccm)}` : '',
+    s.vatNumber ? `N° TVA : ${esc2(s.vatNumber)}` : '',
+  ].filter(Boolean);
   const html = `<!DOCTYPE html>
 <html lang="fr"><head><meta charset="utf-8" />
 <title>Reçu ${esc2(sale.number)}</title>
@@ -2942,27 +2955,33 @@ app.get('/api/print/thermal/:saleId', requireAuth, wrap((req, res) => {
     <div class="name">${esc2(store?.name || s.businessName)}</div>
     ${store?.address || s.address ? `<div>${esc2(store?.address || s.address)}</div>` : ''}
     ${store?.phone || s.phone ? `<div>Tél : ${esc2(store?.phone || s.phone)}</div>` : ''}
+    ${legalIds.map((t) => `<div>${t}</div>`).join('')}
   </div>
   <div class="sep"></div>
   ${line('Reçu', esc2(sale.number), 'b')}
   ${line('Date', new Date(sale.createdAt).toLocaleString('fr-FR'))}
   ${line('Caissier', esc2(sale.cashierName))}
   ${sale.clientName ? line('Client', esc2(sale.clientName)) : ''}
+  ${sale.clientPhone ? line('Tél. client', esc2(sale.clientPhone)) : ''}
   <div class="sep"></div>
   ${sale.items.map((it) => `
     <div class="item">
       <div class="n">${esc2(it.name)}</div>
       <div class="d"><span>${it.qty} x ${money2(it.price)}</span><span>${money2(it.lineTotal)}</span></div>
+      ${Number(it.saved) > 0 ? `<div class="d muted"><span>Promotion${it.promoLabel ? ` (${esc2(it.promoLabel)})` : ''}</span><span>- ${money2(it.saved)}</span></div>` : ''}
     </div>`).join('')}
   <div class="sep"></div>
   ${line('Sous-total', money2(sale.subtotal))}
   ${sale.discount ? line('Remise', `- ${money2(sale.discount)}`) : ''}
-  ${sale.tax ? line(`TVA`, money2(sale.tax)) : ''}
+  ${line('Total HT', money2(htBase), 'b')}
+  ${sale.tax ? line(`TVA${taxRateSnap ? ` (${taxRateSnap} %)` : ''}`, money2(sale.tax)) : ''}
+  ${loyaltyAdj > 0 ? line('Réduction fidélité', `- ${money2(loyaltyAdj)}`) : ''}
   ${line('TOTAL', money2(sale.total), 'total')}
   ${line(`Payé (${esc2(sale.paymentMethod)})`, money2(sale.paid))}
   ${sale.change > 0 ? line('Rendu', money2(sale.change)) : ''}
   ${sale.total - sale.paid > 0 ? line('RESTE À PAYER', money2(sale.total - sale.paid), 'b') : ''}
-  ${s.thermalWidth === '58' && s.printQrReceipt !== false ? `
+  ${Number(sale.loyalty?.earned) > 0 ? line('Points fidélité gagnés', `+${sale.loyalty.earned}`) : ''}
+  ${s.printQrReceipt !== false ? `
   <img class="qr" alt="QR" src="https://api.qrserver.com/v1/create-qr-code/?size=120x120&data=${qrData}" />` : ''}
   <div class="foot">${esc2(s.receiptFooter || 'Merci de votre visite !')}</div>
   <div class="foot muted">GestiStock · ${new Date(sale.createdAt).toLocaleDateString('fr-FR')}</div>
@@ -4011,9 +4030,20 @@ function receiptPage(sale, db, message = '') {
       <title>Reçu</title><body style="font-family:system-ui;padding:40px;text-align:center;color:#334155">
       <h2>Reçu</h2><p>${esc(message)}</p></body></html>`;
   }
+  /* Détail complet : HT, TVA avec taux figé à la vente, réduction fidélité
+     éventuelle — HT + TVA − fidélité = Total. */
+  const r2p = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const taxRateSnapP = Number(sale.taxRate ?? s.taxRate ?? 0);
+  const htBaseP = Math.max(0, r2p(sale.subtotal) - r2p(sale.discount || 0));
+  const loyaltyAdjP = r2p(htBaseP + r2p(sale.tax || 0) - r2p(sale.total));
+  const legalIdsP = [
+    s.companyTaxId ? `IFU/NIF : ${esc(s.companyTaxId)}` : '',
+    s.companyRccm ? `RCCM : ${esc(s.companyRccm)}` : '',
+    s.vatNumber ? `N° TVA : ${esc(s.vatNumber)}` : '',
+  ].filter(Boolean);
   const rows = (sale.items || []).map((it) => `
-    <tr><td>${esc(it.name)}${it.promoLabel ? ` <span class="promo">promo</span>` : ''}</td>
-    <td class="c">${esc(it.qty)}</td><td class="r">${money(it.lineTotal)}</td></tr>`).join('');
+    <tr><td>${esc(it.name)}${it.promoLabel ? ` <span class="promo">promo</span>` : ''}${Number(it.saved) > 0 ? `<br/><span class="muted">Promotion : −${money(it.saved)}</span>` : ''}</td>
+    <td class="c">${esc(it.qty)}</td><td class="r">${money(it.price)}</td><td class="r">${money(it.lineTotal)}</td></tr>`).join('');
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>${esc(s.businessName)} — ${esc(sale.number)}</title>
@@ -4035,16 +4065,21 @@ function receiptPage(sale, db, message = '') {
   </style></head><body><div class="card">
     <h1>${esc(s.businessName)}</h1>
     <p class="muted">${esc(s.address || '')}${s.phone ? ` · ${esc(s.phone)}` : ''}</p>
+    ${legalIdsP.length ? `<p class="muted">${legalIdsP.join(' · ')}</p>` : ''}
     <p style="margin:14px 0 0"><strong>${esc(sale.number)}</strong> ·
       <span class="badge">${esc(sale.paymentMethod || 'espèces')}</span></p>
     <p class="muted">${new Date(sale.createdAt).toLocaleString('fr-FR')} · Vendeur : ${esc(sale.cashierName || '')}</p>
-    <table><thead><tr><th>Article</th><th class="c">Qté</th><th class="r">Montant</th></tr></thead>
+    ${sale.clientName ? `<p class="muted">Client : ${esc(sale.clientName)}${sale.clientPhone ? ` · Tél : ${esc(sale.clientPhone)}` : ''}</p>` : ''}
+    <table><thead><tr><th>Article</th><th class="c">Qté</th><th class="r">Prix unit.</th><th class="r">Montant</th></tr></thead>
       <tbody>${rows}</tbody></table>
     <div class="tot"><span>Sous-total</span><span>${money(sale.subtotal)}</span></div>
     ${sale.discount ? `<div class="tot"><span>Remise</span><span>-${money(sale.discount)}</span></div>` : ''}
-    ${sale.savedByPromo ? `<div class="tot"><span>Économie promotions</span><span>-${money(sale.savedByPromo)}</span></div>` : ''}
-    <div class="tot"><span>Total payé</span><span>${money(sale.paid)}</span></div>
+    <div class="tot"><span>Total HT</span><span><strong>${money(htBaseP)}</strong></span></div>
+    ${sale.tax ? `<div class="tot"><span>TVA${taxRateSnapP ? ` (${taxRateSnapP} %)` : ''}</span><span>${money(sale.tax)}</span></div>` : ''}
+    ${loyaltyAdjP > 0 ? `<div class="tot"><span>Réduction fidélité</span><span>-${money(loyaltyAdjP)}</span></div>` : ''}
     <div class="tot big"><span>Total</span><span>${money(sale.total)}</span></div>
+    <div class="tot"><span>Total payé</span><span>${money(sale.paid)}</span></div>
+    ${Number(sale.savedByPromo) > 0 ? `<p class="muted" style="margin-top:8px">Économies promotions : ${money(sale.savedByPromo)} (déjà déduites des prix)</p>` : ''}
     ${Number(sale.paid) < Number(sale.total) ? `<p class="muted" style="color:#b91c1c">Reste à payer : ${money(Number(sale.total) - Number(sale.paid))}</p>` : ''}
     ${sale.cancelled ? '<p class="badge" style="background:#fee2e2;color:#991b1b">Vente annulée</p>' : ''}
     ${sale.loyalty ? `<p class="muted" style="margin-top:12px">Fidélité : +${esc(sale.loyalty.earned)} point(s) · solde ${esc(sale.loyalty.balance)} (${esc(sale.loyalty.tier?.label || '')})</p>` : ''}

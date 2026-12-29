@@ -469,7 +469,7 @@ export function completeOnlineSale(order, { actorName = 'Paiement en ligne' } = 
     storeId: order.storeId,
     storeName: d.stores.find((s) => s.id === order.storeId)?.name || order.storeName || '',
     number: `${settings.receiptPrefix || 'VT'}-${String(seq).padStart(4, '0')}`,
-    items, subtotal, discount, tax,
+    items, subtotal, discount, tax, taxRate,
     total: total > 0 ? total : Number(order.total || 0),
     paid: total > 0 ? total : Number(order.total || 0),
     change: 0,

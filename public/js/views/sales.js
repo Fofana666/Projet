@@ -215,9 +215,11 @@ export async function renderSales(root, ctx) {
         <div style="margin-top:14px;display:grid;gap:5px;margin-left:auto;max-width:280px">
           <div class="total-line"><span>Sous-total</span><span>${money(s.subtotal)}</span></div>
           ${s.discount ? `<div class="total-line" style="color:var(--red-500)"><span>Remise</span><span>− ${money(s.discount)}</span></div>` : ''}
-          ${s.tax ? `<div class="total-line"><span>TVA</span><span>${money(s.tax)}</span></div>` : ''}
+          <div class="total-line"><span>Total HT</span><span><strong>${money(Math.max(0, Number(s.subtotal || 0) - Number(s.discount || 0)))}</strong></span></div>
+          ${s.tax ? `<div class="total-line"><span>TVA${Number(s.taxRate ?? state.settings.taxRate ?? 0) ? ` (${Number(s.taxRate ?? state.settings.taxRate ?? 0)} %)` : ''}</span><span>${money(s.tax)}</span></div>` : ''}
           <div class="total-line big"><span>Total</span><span>${money(s.total)}</span></div>
-          <div class="total-line"><span>Payé</span><span>${money(s.paid)}</span></div>
+          <div class="total-line"><span>Payé (${esc(s.paymentMethod || '')})</span><span>${money(s.paid)}</span></div>
+          ${Number(s.change) > 0 ? `<div class="total-line"><span>Rendu</span><span>${money(s.change)}</span></div>` : ''}
           ${Number(s.due) > 0 ? `<div class="total-line" style="color:var(--amber-600);font-weight:700"><span>Reste dû</span><span>${money(s.due)}</span></div>` : ''}
         </div>
         ${s.onlineOrderNumber ? `<div class="insight info" style="margin-top:12px"><span class="ii">💳</span><div>

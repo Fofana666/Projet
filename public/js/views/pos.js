@@ -669,6 +669,11 @@ export async function renderPos(root, ctx) {
     const s = res.sale;
     const curSym = res.currency || cur();
     const fmt = (n) => `${num(n)} ${curSym}`;
+    /* Détail complet sur le reçu remis au client : HT, TVA avec taux figé
+       à la vente, réduction fidélité éventuelle (HT + TVA − fidélité = Total). */
+    const htBase = Math.max(0, Number(s.subtotal || 0) - Number(s.discount || 0));
+    const taxRateVal = Number(s.taxRate ?? state.settings.taxRate ?? 0);
+    const loyaltyAdjAmt = Math.round((htBase + Number(s.tax || 0) - Number(s.total || 0)) * 100) / 100;
     /* Vente mise en attente hors connexion : le serveur n'a pas encore
        attribué de numéro définitif ni de boutique. */
     const business = res.business || {
@@ -685,6 +690,9 @@ export async function renderPos(root, ctx) {
             <div class="r-title">${esc(business.name)}</div>
             ${business.address ? `<div>${esc(business.address)}</div>` : ''}
             ${business.phone ? `<div>${esc(business.phone)}</div>` : ''}
+            ${state.settings.companyTaxId ? `<div>IFU/NIF : ${esc(state.settings.companyTaxId)}</div>` : ''}
+            ${state.settings.companyRccm ? `<div>RCCM : ${esc(state.settings.companyRccm)}</div>` : ''}
+            ${state.settings.vatNumber ? `<div>N° TVA : ${esc(state.settings.vatNumber)}</div>` : ''}
             ${offlineReceipt ? '<div class="r-sep"></div><div><strong>⏳ Vente hors connexion</strong> — sera numérotée dès le retour du réseau</div>' : ''}
             <div class="r-sep"></div>
             <div><strong>Reçu ${esc(s.number)}</strong></div>
@@ -693,16 +701,23 @@ export async function renderPos(root, ctx) {
           </div>
           <div class="r-sep"></div>
           ${s.items.map((it) => `
-            <div class="r-line"><span>${it.qty} × ${esc(it.name)}</span><span>${fmt(it.lineTotal)}</span></div>`).join('')}
+            <div class="r-item">
+              <div class="r-line"><span><strong>${esc(it.name)}</strong>${it.promoLabel ? ' <span class="r-promo">promo</span>' : ''}</span></div>
+              <div class="r-line"><span>${it.qty} × ${fmt(it.price)}</span><span>${fmt(it.lineTotal)}</span></div>
+              ${Number(it.saved) > 0 ? `<div class="r-line r-muted"><span>Promotion${it.promoLabel ? ` (${esc(it.promoLabel)})` : ''}</span><span>− ${fmt(it.saved)}</span></div>` : ''}
+            </div>`).join('')}
           <div class="r-sep"></div>
           <div class="r-line"><span>Sous-total</span><span>${fmt(s.subtotal)}</span></div>
           ${s.discount ? `<div class="r-line"><span>Remise</span><span>− ${fmt(s.discount)}</span></div>` : ''}
-          ${s.tax ? `<div class="r-line"><span>TVA</span><span>${fmt(s.tax)}</span></div>` : ''}
+          <div class="r-line"><span>Total HT</span><span><strong>${fmt(htBase)}</strong></span></div>
+          ${s.tax ? `<div class="r-line"><span>TVA${taxRateVal ? ` (${taxRateVal} %)` : ''}</span><span>${fmt(s.tax)}</span></div>` : ''}
+          ${loyaltyAdjAmt > 0 ? `<div class="r-line"><span>Réduction fidélité</span><span>− ${fmt(loyaltyAdjAmt)}</span></div>` : ''}
           <div class="r-line r-total"><span>TOTAL</span><span>${fmt(s.total)}</span></div>
           <div class="r-line"><span>Payé (${esc(s.paymentMethod)})</span><span>${fmt(s.paid)}</span></div>
           ${s.change > 0 ? `<div class="r-line"><span>Rendu</span><span>${fmt(s.change)}</span></div>` : ''}
           ${s.total - s.paid > 0 ? `<div class="r-line"><span>Reste à payer</span><span>${fmt(s.total - s.paid)}</span></div>` : ''}
-          ${s.clientName ? `<div class="r-line"><span>Client</span><span>${esc(s.clientName)}</span></div>` : ''}
+          ${Number(s.loyalty?.earned) > 0 ? `<div class="r-line"><span>Points fidélité gagnés</span><span>+${s.loyalty.earned}</span></div>` : ''}
+          ${s.clientName ? `<div class="r-line"><span>Client</span><span>${esc(s.clientName)}${s.clientPhone ? ` · ${esc(s.clientPhone)}` : ''}</span></div>` : ''}
           <div class="r-sep"></div>
           <div class="r-foot">${esc(res.receiptFooter || 'Merci de votre visite !')}</div>
         </div>`,
@@ -752,10 +767,13 @@ export async function renderPos(root, ctx) {
         `Reçu ${s.number} — ${new Date(s.createdAt).toLocaleString('fr-FR')}`,
         `Caissier : ${s.cashierName}`,
         '--------------------------------',
-        ...s.items.map((it) => `${it.qty} x ${it.name} = ${it.lineTotal}`),
+        ...s.items.map((it) => `${it.qty} x ${it.name} @ ${it.price} = ${it.lineTotal}${Number(it.saved) > 0 ? ` (promo -${it.saved})` : ''}`),
         '--------------------------------',
         `Sous-total : ${s.subtotal}`,
         s.discount ? `Remise : -${s.discount}` : '',
+        `Total HT : ${htBase}`,
+        s.tax ? `TVA${taxRateVal ? ` (${taxRateVal} %)` : ''} : ${s.tax}` : '',
+        loyaltyAdjAmt > 0 ? `Réduction fidélité : -${loyaltyAdjAmt}` : '',
         `TOTAL : ${s.total}`,
         `Payé (${s.paymentMethod}) : ${s.paid}`,
         s.total - s.paid > 0 ? `Reste : ${s.total - s.paid}` : '',
